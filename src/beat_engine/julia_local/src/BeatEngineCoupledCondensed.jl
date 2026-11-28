@@ -2124,8 +2124,11 @@ function Base.setindex!(
             "External-BEM system assembly: a block overlaps an earlier block (entries may be assigned once).",
         ))
     end
-    # `convert(S, ·)` is what `setindex!` on a SparseMatrixCSC{S} applies; sparse(...) drops exact zeros.
-    local_block = SparseMatrixCSC{S,Int}(sparse(map(value -> convert(S, value), block)))
+    # Materialise the block as CSC first, then convert each value to `S` (what `setindex!` on a
+    # SparseMatrixCSC{S} applies) and drop exact zeros on an own copy. `sparse(map(...))` is not
+    # enough: mapping over a lazy sparse view (e.g. `X'`) can keep explicit zeros, and a value may
+    # only become zero in the conversion to `S` (review REVIEW-23-f599cbb).
+    local_block = dropzeros!(copy(SparseMatrixCSC{S,Int}(sparse(block))))
     push!(assembly.blocks, (collect(Int, rows), collect(Int, columns), local_block))
     return assembly
 end
@@ -2890,6 +2893,10 @@ function build_condensed_coupled_system(
         end
         interface_elimination_s = (time_ns() - elimination_started) / 1.0e9
     end
+    if !isnothing(external_bem)
+        # The column merge is part of the assembly, not of the factorization (REVIEW-23-f599cbb).
+        coupled = _assembled_sparse(coupled)
+    end
     block_assembly_s = (time_ns() - block_assembly_started) / 1.0e9
 
     coupled_factorization_started = time_ns()
@@ -2903,7 +2910,7 @@ function build_condensed_coupled_system(
         GC.gc()
     end
     factorization = if !isnothing(external_bem)
-        external_bem.factorize(_assembled_sparse(coupled), (
+        external_bem.factorize(coupled, (
             bem_range=bem_range, flux_range=flux_range, gamma_range=gamma_range,
             mechanical_range=mechanical_range, electrical_range=electrical_range,
             bem_flux=interface_operators.bem_flux, bem_motion_flux=bem_motion_flux,

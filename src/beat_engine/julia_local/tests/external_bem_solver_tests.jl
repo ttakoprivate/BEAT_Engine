@@ -393,3 +393,39 @@ end
     @test_throws ArgumentError (overlapping[[5, 5], 5:5] = ones(ComplexF64, 2, 1))
     @test merged(Assembly{ComplexF64}(n)) == spzeros(ComplexF64, n, n)
 end
+
+@testset "external-BEM system: lazy sparse blocks store no zeros (REVIEW-23-f599cbb)" begin
+    Assembly = BeatEngineCoupledCondensed._SparseBlockAssembly
+    merged = BeatEngineCoupledCondensed._assembled_sparse
+    bytes(values) = collect(reinterpret(UInt8, values))
+    X = sparse([8], [8], ComplexF64[2 + 3im], 8, 8)
+    Y = sparse([1, 2], [1, 2], ComplexF64[-0.0 + 0im, 4 - 1im], 2, 2)   # stored signed zero
+    Y_stored_before = (copy(Y.colptr), copy(Y.rowval), bytes(Y.nzval))
+    W = sparse([1, 2], [1, 1], ComplexF64[1.0e-50 + 0im, 1 + 1im], 2, 2)  # 1e-50 underflows in Float32
+    cases = [
+        ("adjoint 8x8", 8, [(1:8, 1:8, X')]),
+        ("adjoint 2x2", 2, [(1:2, 1:2, sparse([2], [2], ComplexF64[1 + 1im], 2, 2)')]),
+        ("transpose with stored -0.0", 4, [(1:2, 1:2, transpose(Y)), (3:4, 3:4, Y)]),
+        ("zero after conversion", 2, [(1:2, 1:2, W)]),
+    ]
+    for S in (ComplexF64, ComplexF32), (name, n, blocks) in cases
+        @testset "$name ($S)" begin
+            reference = spzeros(S, n, n)
+            assembly = Assembly{S}(n)
+            for (rows, columns, block) in blocks
+                reference[rows, columns] = block
+                assembly[rows, columns] = block
+            end
+            result = merged(assembly)
+            @test result == reference
+            @test result.colptr == reference.colptr
+            @test result.rowval == reference.rowval
+            @test bytes(result.nzval) == bytes(reference.nzval)
+            @test !any(iszero, nonzeros(result))
+        end
+    end
+    @test nnz(merged(let a = Assembly{ComplexF64}(8); a[1:8, 1:8] = X'; a end)) == 1
+    # The inputs are not modified.
+    @test (Y.colptr, Y.rowval, bytes(Y.nzval)) == Y_stored_before
+    @test nnz(Y) == 2
+end
