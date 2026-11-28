@@ -2085,6 +2085,102 @@ end
 """Release an `assemble_condensed_bem_operators` result nobody consumed (host arrays only)."""
 release_condensed_bem_operators!(produced, bem_backend::Symbol) = nothing
 
+"""
+    _SparseBlockAssembly{S}(n)
+
+Collects the block assignments `assembly[rows, columns] = block` of the sparse system matrix the
+external-BEM path hands to its solver (everything but the BEM operator rows) and forms the
+`SparseMatrixCSC{S,Int}` once, in `_assembled_sparse`. Writing the dense Schur block and the other
+blocks one after another into a `spzeros` matrix with `setindex!` re-merges the stored columns on
+every assignment; here each block is kept as a sparse copy and the columns are merged a single time.
+
+The result equals the `setindex!` result entry for entry and in structure: every value is
+converted to `S` exactly as `setindex!` converts it, and exact zeros are not stored. Unlike
+`setindex!`, an entry may be assigned only once (the blocks of the condensed layout are disjoint):
+a block that overlaps an earlier one throws instead of silently overwriting it.
+"""
+struct _SparseBlockAssembly{S}
+    n::Int
+    blocks::Vector{Tuple{Vector{Int},Vector{Int},SparseMatrixCSC{S,Int}}}
+end
+_SparseBlockAssembly{S}(n::Integer) where {S} =
+    _SparseBlockAssembly{S}(Int(n), Tuple{Vector{Int},Vector{Int},SparseMatrixCSC{S,Int}}[])
+
+Base.size(assembly::_SparseBlockAssembly) = (assembly.n, assembly.n)
+Base.eltype(::Type{_SparseBlockAssembly{S}}) where {S} = S
+
+function Base.setindex!(
+    assembly::_SparseBlockAssembly{S}, block::AbstractMatrix, rows::AbstractVector{<:Integer},
+    columns::AbstractVector{<:Integer},
+) where {S}
+    size(block) == (length(rows), length(columns)) || throw(DimensionMismatch(
+        "block of size $(size(block)) assigned to $(length(rows))×$(length(columns)) indices",
+    ))
+    all(index -> 1 <= index <= assembly.n, rows) && all(index -> 1 <= index <= assembly.n, columns) ||
+        throw(BoundsError(assembly, (rows, columns)))
+    allunique(rows) && allunique(columns) || throw(ArgumentError("block rows and columns must be distinct"))
+    for (previous_rows, previous_columns, _) in assembly.blocks
+        isdisjoint(rows, previous_rows) || isdisjoint(columns, previous_columns) || throw(ArgumentError(
+            "External-BEM system assembly: a block overlaps an earlier block (entries may be assigned once).",
+        ))
+    end
+    # `convert(S, ·)` is what `setindex!` on a SparseMatrixCSC{S} applies; sparse(...) drops exact zeros.
+    local_block = SparseMatrixCSC{S,Int}(sparse(map(value -> convert(S, value), block)))
+    push!(assembly.blocks, (collect(Int, rows), collect(Int, columns), local_block))
+    return assembly
+end
+
+"""
+    _assembled_sparse(assembly) -> SparseMatrixCSC
+
+Merge the collected blocks column by column into one CSC matrix (row indices sorted, no stored
+zeros). Throws if two blocks assign the same entry.
+"""
+function _assembled_sparse(assembly::_SparseBlockAssembly{S}) where {S}
+    n = assembly.n
+    # For every global column, the (block, local column) pairs that write it.
+    writers = [Tuple{Int,Int}[] for _ in 1:n]
+    for (block_index, (_, columns, _)) in enumerate(assembly.blocks), (local_column, column) in enumerate(columns)
+        push!(writers[column], (block_index, local_column))
+    end
+    colptr = Vector{Int}(undef, n + 1)
+    colptr[1] = 1
+    for column in 1:n
+        count = 0
+        for (block_index, local_column) in writers[column]
+            count += length(nzrange(assembly.blocks[block_index][3], local_column))
+        end
+        colptr[column + 1] = colptr[column] + count
+    end
+    total = colptr[end] - 1
+    rowval = Vector{Int}(undef, total)
+    nzval = Vector{S}(undef, total)
+    for column in 1:n
+        position = colptr[column]
+        for (block_index, local_column) in writers[column]
+            rows, _, block = assembly.blocks[block_index]
+            block_rows = rowvals(block)
+            block_values = nonzeros(block)
+            for k in nzrange(block, local_column)
+                rowval[position] = rows[block_rows[k]]
+                nzval[position] = block_values[k]
+                position += 1
+            end
+        end
+        range = colptr[column]:(colptr[column + 1] - 1)
+        if length(writers[column]) > 1 || !issorted(view(rowval, range))
+            order = sortperm(view(rowval, range))
+            rowval[range] = rowval[range][order]
+            nzval[range] = nzval[range][order]
+            for k in first(range):(last(range) - 1)
+                rowval[k] == rowval[k + 1] &&
+                    error("External-BEM system assembly: entry ($(rowval[k]), $column) is assigned twice.")
+            end
+        end
+    end
+    return SparseMatrixCSC{S,Int}(n, n, colptr, rowval, nzval)
+end
+
 # External BEM solvers selectable with BLAB_COUPLED_BEM_SOLVER (roadmap step 6). The engine itself
 # carries no external solver and no dependency for one: a solver (e.g. the H-matrix solver in
 # hmatrix_dev/hmat_engine_solver.jl, which needs Krylov/FMM3D) registers a factory here after it is
@@ -2624,8 +2720,9 @@ function build_condensed_coupled_system(
                              vcat(non_bem, gamma_bem_columns))
         end
     elseif !isnothing(external_bem)
-        # Everything but the BEM operator rows; the external solver applies A and C itself.
-        spzeros(Complex{dense_type}, system_count, system_count)
+        # Everything but the BEM operator rows; the external solver applies A and C itself. Formed
+        # as one CSC matrix in `_assembled_sparse` before `factorize` (no per-block setindex!).
+        _SparseBlockAssembly{Complex{dense_type}}(system_count)
     else
         zeros(Complex{dense_type}, system_count, system_count)
     end
@@ -2806,7 +2903,7 @@ function build_condensed_coupled_system(
         GC.gc()
     end
     factorization = if !isnothing(external_bem)
-        external_bem.factorize(coupled, (
+        external_bem.factorize(_assembled_sparse(coupled), (
             bem_range=bem_range, flux_range=flux_range, gamma_range=gamma_range,
             mechanical_range=mechanical_range, electrical_range=electrical_range,
             bem_flux=interface_operators.bem_flux, bem_motion_flux=bem_motion_flux,

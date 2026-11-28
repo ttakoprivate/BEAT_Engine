@@ -348,3 +348,48 @@ with_baseline_cpu_coupled() do
         end
     end
 end
+
+@testset "external-BEM system: one CSC merge equals per-block setindex! (roadmap step 6)" begin
+    Assembly = BeatEngineCoupledCondensed._SparseBlockAssembly
+    merged = BeatEngineCoupledCondensed._assembled_sparse
+    # The condensed layout: disjoint blocks of mixed element type, explicit zeros, a Diagonal-shaped
+    # dense block and an empty range (no transducers).
+    rng = Random.MersenneTwister(23)
+    n = 17
+    with_zeros(rows, columns, T) = (block = rand(rng, T, rows, columns); block[rand(rng, rows, columns) .< 0.3] .= 0; block)
+    blocks = [
+        (1:5, 1:5, with_zeros(5, 5, ComplexF64)),          # Schur block (double precision)
+        (1:5, 9:12, -with_zeros(5, 4, ComplexF32)),        # -fem_load (single precision)
+        (9:12, 1:5, with_zeros(4, 5, ComplexF32)),         # fem_trace
+        (9:12, 6:8, ComplexF32.(zeros(4, 3))),             # an all-zero block stores nothing
+        (13:14, 13:14, Matrix(Diagonal(ComplexF64[2 + 1im, -3]))),
+        (13:14, 6:8, with_zeros(2, 3, ComplexF32)),
+        (15:17, 13:14, with_zeros(3, 2, ComplexF64)),
+        (15:16, 15:16, with_zeros(2, 2, ComplexF64)),
+        (17:17, 1:0, zeros(ComplexF64, 1, 0)),
+        ([4, 2], [16, 15], ComplexF64[1 0; -0.0 5]),       # unordered indices, signed zero
+    ]
+    for S in (ComplexF64, ComplexF32)
+        reference = spzeros(S, n, n)
+        assembly = Assembly{S}(n)
+        for (rows, columns, block) in blocks
+            reference[rows, columns] = block
+            assembly[rows, columns] = block
+        end
+        result = merged(assembly)
+        @test result isa SparseMatrixCSC{S,Int}
+        @test result == reference
+        @test result.colptr == reference.colptr
+        @test result.rowval == reference.rowval
+        @test result.nzval == reference.nzval   # bit-identical values, same conversion
+        @test nnz(result) == count(!iszero, Matrix(reference))
+    end
+    # Overlapping assignments throw instead of silently overwriting (setindex! semantics differ).
+    overlapping = Assembly{ComplexF64}(n)
+    overlapping[1:3, 1:3] = ones(ComplexF64, 3, 3)
+    @test_throws ArgumentError (overlapping[3:4, 2:2] = zeros(ComplexF64, 2, 1))
+    @test_throws DimensionMismatch (overlapping[5:6, 5:6] = ones(ComplexF64, 3, 2))
+    @test_throws BoundsError (overlapping[n:(n + 1), 5:5] = ones(ComplexF64, 2, 1))
+    @test_throws ArgumentError (overlapping[[5, 5], 5:5] = ones(ComplexF64, 2, 1))
+    @test merged(Assembly{ComplexF64}(n)) == spzeros(ComplexF64, n, n)
+end
