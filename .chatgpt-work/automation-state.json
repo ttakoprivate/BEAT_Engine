@@ -21,41 +21,41 @@
     22
   ],
   "lease": {
-    "holder": "work29-mx1jtwki-2fhlrrjnn02",
-    "acquired_at": "2026-11-29T08:00:01.314Z",
-    "expires_at": "2026-11-29T09:30:01.314Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 45
   },
   "last_completed_run": {
-    "id": "work22-mx0wdnbm-fzhbuh5uc2f",
-    "started_at": "2026-11-28T21:03:31.666Z",
-    "completed_at": "2026-11-28T21:17:11.774Z",
-    "status": "sparse_assembly_fix_verified_test_gap_reported",
+    "id": "work29-mx1jtwki-2fhlrrjnn02",
+    "started_at": "2026-11-29T08:00:01.314Z",
+    "completed_at": "2026-11-29T08:05:33.801Z",
+    "status": "signed_zero_regression_verified",
     "source_commit": "b34abee291207a13876068c99948d8ca386756fa",
     "checked_heads": {
       "9": "3d639cef853f6c60caa36fda4a8b39f28baec3f7",
       "14": "b2b756da7076cab3b32a63c822ec91af36a7e6ce",
       "19": "7afbaf4b3d88b1f15e39c12ab9a2a47473b336c9",
       "22": "df4d4a1a3ab20cc65519d6bf976e536edfe2b1f0",
-      "23": "d8a9adca3c39f5227ac5dc834ad679b760dcd940"
+      "23": "a4ed93d1945fdf5e6653220fb7de06a1a0e82976"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
         "pr": 23,
-        "commit": "d8a9adca3c39f5227ac5dc834ad679b760dcd940",
-        "review_id": 6100121584,
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/23#pullrequestreview-6100121584",
+        "commit": "a4ed93d1945fdf5e6653220fb7de06a1a0e82976",
+        "review_id": 6102015017,
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/23#pullrequestreview-6102015017",
         "review_state": "COMMENT"
       }
     ],
-    "evidence": "CPU: old 8x8 sparse adjoint stores 64, current 1; verified CSC structure and values, isolation and Float32 underflow; merge belongs to block assembly. New transpose regression uses positive zero; isolated transpose-only reversion passes 43/43. Corrected signed fixture gives 44/44 on head and 8 expected failures on mutant. Hook 444/444, driver 59/59, standalone reference 4394/4394, zero skips. Pointwise errors in review, peak 1.0694e-10 in interface flux for excitation 2 with elimination requested; exact Neumann zeros at 0 Pa/m.",
+    "evidence": "Test-only commit. Verified signed-zero fixture and differential transpose-only fault control: old fixture 43/43 even on mutant, new fixture 44/44 intact and 36 pass/8 expected fail on mutant, four each for F32/F64. Complete hook suite 445/445, exit 0, zero skips. Same solver blob as parent; full reference gate not repeated. Per-output errors reported in review; max 1.0694e-10, exact Neumann zeros 0 Pa/m.",
     "pending": [
       "PR14 N1/N2b2b756d awaits independent follow-up;row-quadrature/adjoint review and h343 qualification open.",
       "PR19 numerical/export findings and owner split/merge decision open;three ROM fixes verified.",
       "Issue12 VACS sample/format answers pending;PR17 merged;PR9 roadmap update planned.",
-      "PR23 d8a9adc: solver CSC and timing fixes verified. Signed-zero test gap at external_bem_solver_tests.jl:402 reproduced; author follow-up in review 6100121584. Hardware/h343 qualification still open.",
+      "PR23 a4ed93d: signed-zero regression independently verified in review 6102015017. Prior CSC/timing findings verified; hardware/h343/remaining roadmap work outstanding.",
       "PR22 df4d4a1 calibration fieldpath P2 fix verified6097911865;220tests+fullsweep. ActualF32fields andseparatereevaluation;undercoveragevswrongthresholddecisionscorrected;calibratedfactorsstillundercoverholdout. Priorstorage/projection/synthesis/timingfixes verifiedpreviousruns. Awaitnewwork/assembly/hardwarequalification;nooverallapproval."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
