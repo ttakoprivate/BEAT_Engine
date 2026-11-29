@@ -399,7 +399,9 @@ end
     merged = BeatEngineCoupledCondensed._assembled_sparse
     bytes(values) = collect(reinterpret(UInt8, values))
     X = sparse([8], [8], ComplexF64[2 + 3im], 8, 8)
-    Y = sparse([1, 2], [1, 2], ComplexF64[-0.0 + 0im, 4 - 1im], 2, 2)   # stored signed zero
+    Y = sparse([1, 2], [1, 2], ComplexF64[complex(-0.0, -0.0), 4 - 1im], 2, 2)   # stored signed zero
+    # `-0.0 + 0im` would store +0.0; make sure the signed zero really reaches the block
+    @test signbit(real(Y[1, 1])) && signbit(imag(Y[1, 1]))
     Y_stored_before = (copy(Y.colptr), copy(Y.rowval), bytes(Y.nzval))
     W = sparse([1, 2], [1, 1], ComplexF64[1.0e-50 + 0im, 1 + 1im], 2, 2)  # 1e-50 underflows in Float32
     cases = [
