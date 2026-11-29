@@ -21,19 +21,19 @@
     22
   ],
   "lease": {
-    "holder": "work-mx29i18o-7fae7jqkgor",
-    "acquired_at": "2026-11-29T19:58:37.512Z",
-    "expires_at": "2026-11-29T21:28:37.513Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 51
   },
   "last_completed_run": {
-    "id": "work-mx25fbdc-aj1kzdnxt0q",
-    "started_at": "2026-11-29T18:04:32.208Z",
-    "completed_at": "2026-11-29T18:07:22.802Z",
-    "status": "reviewed_roadmap_changes_requested",
+    "id": "work-mx29i18o-7fae7jqkgor",
+    "started_at": "2026-11-29T19:58:37.512Z",
+    "completed_at": "2026-11-29T20:00:42.759Z",
+    "status": "reviewed_revised_roadmap",
     "source_commit": "f386aa379f6dd656aa7265eed004570e45ce64b4",
     "checked_heads": {
-      "9": "5696abda89288191e1f3621a1e7de456c409a4a9",
+      "9": "ffb3600d684247832e8ad68a2fb8fb8165e3750e",
       "14": "b2b756da7076cab3b32a63c822ec91af36a7e6ce",
       "17": "b09247b0e641a97fbd4d9cc975658d43403ca148",
       "19": "f958cc0fdc467a598219448311a03cb0712c7823",
@@ -46,17 +46,17 @@
     "actions": [
       {
         "pr": 9,
-        "review_id": 6104118027,
+        "review_id": 6104547884,
         "review_state": "CHANGES_REQUESTED",
-        "commit": "5696abda89288191e1f3621a1e7de456c409a4a9",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/9#pullrequestreview-6104118027"
+        "commit": "ffb3600d684247832e8ad68a2fb8fb8165e3750e",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/9#pullrequestreview-6104547884"
       }
     ],
-    "evidence": "Roadmap documentation only. Six CPU arithmetic probes passed (0 skips). Point acceptance 14595/14600 with zero of five whole frequencies accepted; 0.08 dB vs surrogate can hide 0.12 dB true error. Diff and merge-tree checks passed.",
+    "evidence": "Documentation only. Five arithmetic tests passed, zero skips. Eligible frequency coverage with four missing predictions: 1/5 vs reported 1/1. Synthetic surrogate transfer gives 0.82785 dB vs 0.00869 dB bound inferred from small system. Conditional error combination verified.",
     "pending": [
       "Issue25: await response to proposed responsibility split and design; then implement assigned opt-in components in separate PRs.",
       "Issue20: owner retains Float32 for h343 at 2–20 kHz; actual production assembly-indicator comparison and cost remain open.",
-      "PR19 awaits separate ROM-gate PR from #24. PR9 awaits a frequency-level acceptance criterion and an independent substitute-reference error budget. Issue11: PR17 merged. Issue12 awaits VACS input."
+      "PR19 awaits separate ROM-gate PR from #24. PR9 awaits corrected coverage denominator and a target-applicable surrogate bound. Issue11: PR17 merged. Issue12 awaits VACS input."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
