@@ -15,6 +15,25 @@ from scipy.linalg import block_diag, solve
 from scipy.sparse.linalg import splu
 
 
+def _verified_bytes(archive, checksums, name):
+    data = archive.read(name)
+    expected = checksums.get(name)
+    if expected is None or hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError(f"Checksum mismatch for {name}")
+    return data
+
+
+def _dense(x):
+    return x.toarray() if sparse.issparse(x) else np.asarray(x)
+
+
+def _solve(matrix, rhs):
+    """Solve with the factorization that matches the stored matrix format."""
+    if sparse.issparse(matrix):
+        return splu(sparse.csc_matrix(matrix, dtype=complex)).solve(np.asarray(rhs, dtype=complex))
+    return solve(matrix, rhs)
+
+
 def _matrix(entry):
     shape = tuple(entry["shape"])
     if entry["storage"] == "coo":
@@ -30,10 +49,7 @@ class ContinuousSpeaker:
             checksums = json.loads(archive.read("checksums.json"))
 
             def read_json(name):
-                data = archive.read(name)
-                if hashlib.sha256(data).hexdigest() != checksums[name]:
-                    raise ValueError(f"Checksum mismatch for {name}")
-                return json.loads(data)
+                return json.loads(_verified_bytes(archive, checksums, name))
 
             manifest = read_json("manifest.json")
             description = (
@@ -54,7 +70,7 @@ class ContinuousSpeaker:
         self.walls = [
             (w["thickness_m"], w["flow_resistivity_pa_s_per_m2"], _matrix(w["matrix"])) for w in model["walls"]
         ]
-        self.gram = splu(self.matrices["gram"].astype(complex))
+        self.gram = splu(sparse.csc_matrix(self.matrices["gram"], dtype=complex))
 
     def evaluate(self, frequency_hz, surface_pressure_pa, port_volts):
         f = float(frequency_hz)
@@ -68,8 +84,13 @@ class ContinuousSpeaker:
         s = 2j * np.pi * f
         k = 2 * np.pi * f / self.c
         scale = -self.rho * s
+        stored = [m["K"], m["M"], m["loss"], *(wall for _, _, wall in self.walls)]
+        if any(sparse.issparse(x) for x in stored):
+            m = {key: sparse.csc_matrix(m[key]) if key in ("K", "M", "loss") else m[key] for key in m}
         a = m["K"] - k**2 * (m["M"] - 1j * m["loss"])
         for thickness, resistivity, wall in self.walls:
+            if sparse.issparse(a):
+                wall = sparse.csc_matrix(wall)
             ratio = f / resistivity
             impedance = self.rho * self.c * (1 + (0.070 - 0.107j) * ratio**-0.632)
             porous_k = k * (1 + (0.109 - 0.160j) * ratio**-0.618)
@@ -92,17 +113,19 @@ class ContinuousSpeaker:
         bl = np.diag([d["bl_n_per_a"] for d in self.drivers])
 
         ng = self.gram.shape[0]
-        gamma = m["trace"] @ p
-        inputs = np.hstack((-a[ng:, :ng] @ gamma, scale * m["surface"][ng:]))
-        free, forced = np.split(solve(a[ng:, ng:], inputs), [p.shape[1]], axis=1)
-        system = block_diag(np.diag(mechanical) - m["force"][ng:].T @ forced, np.diag(electrical))
+        gamma = _dense(m["trace"] @ p)
+        inputs = np.hstack((-_dense(a[ng:, :ng] @ gamma), scale * _dense(m["surface"][ng:])))
+        free, forced = np.split(_solve(a[ng:, ng:], inputs), [p.shape[1]], axis=1)
+        system = block_diag(np.diag(mechanical) - _dense(m["force"][ng:].T @ forced), np.diag(electrical))
         nd = len(self.drivers)
         system[:nd, nd:], system[nd:, :nd] = -bl, bl
-        load = m["force"][ng:].T @ free + m["force"][:ng].T @ gamma - m["bem_force"].T @ p
-        velocity, current = np.split(solve(system, np.vstack((load, m["drive"] @ u))), [nd])
+        load = _dense(m["force"][ng:].T @ free) + _dense(m["force"][:ng].T @ gamma) - _dense(m["bem_force"].T @ p)
+        velocity, current = np.split(solve(system, np.vstack((load, _dense(m["drive"] @ u)))), [nd])
         interior = free + forced @ velocity
-        residual = a[:ng, :ng] @ gamma + a[:ng, ng:] @ interior - scale * m["surface"][:ng] @ velocity
-        q = m["flux"] @ self.gram.solve(residual) + scale * (m["bem_velocity"] @ velocity)
+        residual = (
+            _dense(a[:ng, :ng] @ gamma) + _dense(a[:ng, ng:] @ interior) - scale * _dense(m["surface"][:ng] @ velocity)
+        )
+        q = _dense(m["flux"] @ self.gram.solve(residual)) + scale * _dense(m["bem_velocity"] @ velocity)
         return q, velocity, current
 
 
@@ -112,9 +135,11 @@ def check_sampled_traces(path, reference_voltage):
 
     speaker = ContinuousSpeaker(path)
     with zipfile.ZipFile(path) as archive:
-        manifest = json.loads(archive.read("manifest.json"))
+        checksums = json.loads(archive.read("checksums.json"))
+        manifest = json.loads(_verified_bytes(archive, checksums, "manifest.json"))
         fixed = manifest["files"]["fixed_sources"]["path"]
-        with np.load(io.BytesIO(archive.read(fixed))) as traces:
+        # Verify the stored bytes before NumPy parses them; a readable but altered NPZ must not replay.
+        with np.load(io.BytesIO(_verified_bytes(archive, checksums, fixed))) as traces:
             p, q = traces["pressure_pa"], traces["normal_derivative_pa_per_m"]
             np.testing.assert_array_equal(speaker.triangles, traces["triangles"])
             np.testing.assert_allclose(speaker.points_m, traces["points_m"], atol=1e-8, rtol=0)
