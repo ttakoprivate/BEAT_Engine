@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-mx232z9r-vmoq90x4def",
-    "acquired_at": "2026-11-29T16:58:57.423Z",
-    "expires_at": "2026-11-29T18:28:57.423Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 49
   },
   "last_completed_run": {
-    "id": "work-mx20y80j-m24vf8ebvns",
-    "started_at": "2026-11-29T15:59:16.243Z",
-    "completed_at": "2026-11-29T16:05:49.286Z",
-    "status": "ci_fix_verified_h343_diagnostic_attribution_corrected",
+    "id": "work-mx232z9r-vmoq90x4def",
+    "started_at": "2026-11-29T16:58:57.423Z",
+    "completed_at": "2026-11-29T17:03:59.197Z",
+    "status": "reviewed_error_estimation_design",
     "source_commit": "f386aa379f6dd656aa7265eed004570e45ce64b4",
     "checked_heads": {
       "9": "9fb1fc9e28426f9334eef5927e2dc57877515024",
@@ -45,24 +45,17 @@
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 19,
-        "review_id": 6103653739,
-        "review_state": "COMMENTED",
-        "commit": "f958cc0fdc467a598219448311a03cb0712c7823",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/19#pullrequestreview-6103653739"
-      },
-      {
-        "issue": 20,
-        "comment_id": 7258610077,
+        "issue": 25,
+        "comment_id": 7259390226,
         "commit": "f386aa379f6dd656aa7265eed004570e45ce64b4",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/20#issuecomment-7258610077"
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/25#issuecomment-7259390226"
       }
     ],
-    "evidence": "PR19 clean Python 3.11 dev install 287 passed / 1 Windows skip; Reader 6/6. Both optional import cases 281 passed / 2 skipped. Ruff and format exit 0. #20 attributed solver diagnostic fields and field timer to #14 in error; verified source and ran independent 2 kHz fixture calibration, 222/222, with 64/64 magnitude comparisons within factor three. No h343 or Metal measurements independently reproduced.",
+    "evidence": "Reviewed #25: Linux Julia 1.12.6, 52 existing indicator tests and 11 design probes passed, 0 skips. Exhaustive 741/780 zero-SE undershoots on synthetic stratum. Corrected two-sided dB bound. No production changes or hardware results.",
     "pending": [
-      "PR19: CI issue resolved; await separate numerical PR #24 before approval of ROM export.",
-      "Issue20: h343 comparison and timing for the actual #14 assembly indicator are still outstanding. Mac report describes solver diagnostic instead. Frequency threshold is an owner decision.",
-      "PR9: await reference mask, exact-zero policy and backend scope. Issue11: PR17 merged. Issue12: awaiting VACS sample/specification."
+      "Issue25: await response to proposed responsibility split and design; then implement assigned opt-in components in separate PRs.",
+      "Issue20: owner retains Float32 for h343 at 2–20 kHz; actual production assembly-indicator comparison and cost remain open.",
+      "PR19 awaits separate ROM-gate PR from #24. PR9 awaits updates. Issue11: PR17 merged. Issue12 awaits VACS input."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
