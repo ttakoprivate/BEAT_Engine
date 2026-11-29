@@ -29,6 +29,10 @@ Zuständigkeit: **C** = Claude (hat als Einziger Zugriff auf den Mac des Besitze
 | 8 | Großes Modell (zwei Hörner, sobald STEP vorliegt): Netz, Kosten- und Zeitabschätzung | C, B | Bericht vor jeder GPU-Miete | 1 Tag | 6 |
 | 9 | VACS-Export der Ergebnisse | G | feste Ergebnis-Fixture: exportierte Werte und Metadaten (Frequenzachse, Einheiten, Reihenfolge) mit festgelegten Toleranzen gegen die Engine-Ausgabe verglichen (Unit-Test); danach vom Besitzer in VACS geöffnet und bestätigt | 2–3 Tage | Formatentscheidung von B in #12 (Implementierung beginnt erst danach) |
 
+**Freigabeschwelle für reale Modelle (Entscheidung des Besitzers, 29.11.2026):** Polaren und Frequenzgänge
+weichen von der Float64-Referenz innerhalb von 20 dB unter dem Maximum um höchstens **0,1 dB** ab, in tieferen
+Nullstellen um höchstens **1 dB**. Diese Schwelle gilt für die Abnahme der Schritte 2, 4 und 6–8.
+
 Gesamt bis Schritt 7: etwa 3–4 Wochen. Schritte 4 und 5 laufen parallel bei G, Schritt 9 nach der Entscheidung in #12.
 
 **Genauigkeitsmaß für alle numerischen Abnahmen:** maximaler komplexer relativer Fehler je physikalischer Ausgabe
