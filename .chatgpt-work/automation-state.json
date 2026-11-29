@@ -21,21 +21,22 @@
     22
   ],
   "lease": {
-    "holder": "work29-mx1wv3mv-ee41u32yfyi",
-    "acquired_at": "2026-11-29T14:04:52.135Z",
-    "expires_at": "2026-11-29T16:05:20.236Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 47
   },
   "last_completed_run": {
-    "id": "work29-mx1unlds-aeisq8ocmu",
-    "started_at": "2026-11-29T13:03:02.656Z",
-    "completed_at": "2026-11-29T13:20:24.090Z",
-    "status": "changes_requested_upstream_rom_and_roadmap",
+    "id": "work29-mx1wv3mv-ee41u32yfyi",
+    "started_at": "2026-11-29T14:04:52.135Z",
+    "completed_at": "2026-11-29T14:39:52.063Z",
+    "status": "reader_fixes_verified_ci_and_rom_changes_requested",
     "source_commit": "f386aa379f6dd656aa7265eed004570e45ce64b4",
     "checked_heads": {
       "9": "9fb1fc9e28426f9334eef5927e2dc57877515024",
       "14": "b2b756da7076cab3b32a63c822ec91af36a7e6ce",
-      "19": "7afbaf4b3d88b1f15e39c12ab9a2a47473b336c9",
+      "17": "b09247b0e641a97fbd4d9cc975658d43403ca148",
+      "19": "bfa58aa0c30052dca8c9cabeb613e15e92b70269",
       "22": "df4d4a1a3ab20cc65519d6bf976e536edfe2b1f0",
       "23": "a4ed93d1945fdf5e6653220fb7de06a1a0e82976",
       "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426"
@@ -45,25 +46,17 @@
     "actions": [
       {
         "pr": 19,
-        "review_id": 6103048346,
+        "review_id": 6103339677,
         "review_state": "CHANGES_REQUESTED",
-        "commit": "7afbaf4b3d88b1f15e39c12ab9a2a47473b336c9",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/19#pullrequestreview-6103048346"
-      },
-      {
-        "pr": 9,
-        "review_id": 6102998421,
-        "review_state": "CHANGES_REQUESTED",
-        "commit": "9fb1fc9e28426f9334eef5927e2dc57877515024",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/9#pullrequestreview-6102998421"
+        "commit": "bfa58aa0c30052dca8c9cabeb613e15e92b70269",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/19#pullrequestreview-6103339677"
       }
     ],
-    "evidence": "PR19 merges cleanly to local tree e01c94bd82034c29da309f41f7f310a4f09d9d8f. Python 281 pass/1 Windows skip; lint and format pass. Julia ref 2527/2527; #14 52/52; #22 driver 157/157; independent dense ROM counterexample 8/8 with 311.7% current error despite gate metrics below 1%. COO and checksum issues reproduced. PR9 1e-4 confirmed; 20 dB boundary counterexample and backend scope reported.",
+    "evidence": "Local merge tree c5c4e30b0ed82a5645e8d56d6db6a75ce5d150e9. COO/dense and checksum fixes verified: 6/6 tests, 63 reader comparisons, zero-output absolute errors zero. Fresh dev installs on Python 3.11.18 and 3.12.14 fail collection (missing numpy, exit 2); with NumPy/SciPy 287 pass, 1 Windows skip. Julia 1.12.6 standalone CPU reference 2527/2527 after precompile exit 1 and retry exit 137; independent ROM counterexample 8/8, 311.71% current error. Formal review requests #24 before qualified ROM export.",
     "pending": [
-      "PR19 await revised ROM validation and reader fixes. No merge approval.",
-      "PR9 await reference mask, exact-null policy and backend qualification scope.",
-      "PR14 and PR22 merged to memory-fork; h343 and hardware qualification remain. PR23 merged to hmatrix-dev, not memory-fork.",
-      "PR17 merged to hmatrix-dev. Issue12 waiting for owner VACS sample/format."
+      "PR19: await Python test-dependency fix and ROM acceptance fix (#24) or disabling validated ROM export.",
+      "PR9: await reference mask, exact-zero policy and backend qualification scope.",
+      "Issues 10 and 11: existing PRs merged; h343 and hardware qualification outstanding. Issue12 awaits VACS sample/specification."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
