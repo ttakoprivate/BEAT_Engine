@@ -12,7 +12,9 @@ license = {file = "LICENSE"}
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff>=0.15,<0.16", "build"]
+# NumPy/SciPy are test-only: scripts/continuous_speaker_reader.py and its tests need them;
+# the public runtime modules stay standard-library only.
+dev = ["pytest", "ruff>=0.15,<0.16", "build", "numpy", "scipy"]
 
 [project.scripts]
 beat-engine = "beat_engine.__main__:main"

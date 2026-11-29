@@ -8,9 +8,10 @@ import json
 import zipfile
 from pathlib import Path
 
-import numpy as np
 import pytest
 
+# Optional outside the dev extra: skip instead of failing collection.
+np = pytest.importorskip("numpy")
 pytest.importorskip("scipy")
 
 _SPEC = importlib.util.spec_from_file_location(
