@@ -227,59 +227,107 @@ _residual_rounding(target, absolute, n) =
     (2 * sqrt(2.0) * (n + 2) * eps(Float64)) .* (_abs_entry.(target) .+ absolute)
 
 """
-    _inverse_scaled_norm(apply, apply_adjoint, f) -> Vector{Float64}
+    _inverse_scaled_norm(apply, apply_adjoint, f; rows=nothing) -> Vector{Float64}
 
-Per column j an estimate (from below, Hager 1984 / Higham 1988) of `‖M⁻¹ diag(f_j)‖_∞`, i.e. of
-`max_i (|M⁻¹| f_j)_i`, via the 1-norm of `diag(f_j) M⁻ᴴ`. Columns are scaled to max 1 inside so the
-Float32 solves neither under- nor overflow. `NaN` where `f_j` is not finite.
+Per column j an estimate (from below, Hager 1984 / Higham 1988) of `‖P M⁻¹ diag(f_j)‖_∞`, i.e. of
+`max_{i ∈ rows} (|M⁻¹| f_j)_i`, via the 1-norm of `diag(f_j) M⁻ᴴ Pᵀ` (`P` selects `rows`, all rows
+by default). Columns are scaled to max 1 inside so the Float32 solves neither under- nor overflow.
+`NaN` where `f_j` is not finite.
 """
-function _inverse_scaled_norm(apply, apply_adjoint, f::AbstractMatrix{Float64})
+function _inverse_scaled_norm(apply, apply_adjoint, f::AbstractMatrix{Float64}; rows=nothing)
     n, k = size(f)
+    selected = isnothing(rows) ? (1:n) : rows
+    m = length(selected)
+    m == 0 && return zeros(k)
     scale = [maximum(view(f, :, j); init=0.0) for j in 1:k]
     result = fill(NaN, k)
     usable = [isfinite(s) for s in scale]
     any(usable) || return result
     g = f[:, usable] ./ transpose(max.(scale[usable], floatmin(Float64)))
     unit(z) = iszero(z) ? one(z) : z / abs(z)
-    adjoint_product(X) = g .* apply_adjoint(X)          # C X with C = diag(g) M⁻ᴴ
-    product(X) = apply(g .* X)                          # Cᴴ X
+    embed(X) = isnothing(rows) ? X : (E = zeros(ComplexF64, n, size(X, 2)); E[selected, :] .= X; E)
+    adjoint_product(X) = g .* apply_adjoint(embed(X))   # C X with C = diag(g) M⁻ᴴ Pᵀ (m → n)
+    product(X) = apply(g .* X)[selected, :]             # Cᴴ X (n → m)
     best = zeros(size(g, 2))
-    X = fill(ComplexF64(1 / n), n, size(g, 2))
+    X = fill(ComplexF64(1 / m), m, size(g, 2))
     for iteration in 1:DENSE_NORM_ESTIMATE_ITERATIONS
         Y = adjoint_product(X)
         best .= max.(best, vec(sum(abs, Y; dims=1)))
         iteration == DENSE_NORM_ESTIMATE_ITERATIONS && break
         Z = product(unit.(Y))
-        X = zeros(ComplexF64, n, size(g, 2))
+        X = zeros(ComplexF64, m, size(g, 2))
         for j in axes(Z, 2)
             X[argmax(abs.(view(Z, :, j))), j] = 1
         end
     end
-    alternating = [ComplexF64((-1)^(i + 1) * (1 + (i - 1) / max(n - 1, 1))) for i in 1:n]
+    alternating = [ComplexF64((-1)^(i + 1) * (1 + (i - 1) / max(m - 1, 1))) for i in 1:m]
     Y = adjoint_product(repeat(alternating, 1, size(g, 2)))
-    best .= max.(best, 2 .* vec(sum(abs, Y; dims=1)) ./ (3n))
+    best .= max.(best, 2 .* vec(sum(abs, Y; dims=1)) ./ (3m))
     result[usable] .= ifelse.(isfinite.(best), best, NaN) .* scale[usable]
     return result
 end
 
 """
-    _dense_error_estimate(apply, multiply, solution, residual, target; apply_adjoint, rounding)
+    _exact_row_norms(apply_adjoint, f, rows) -> Matrix{Float64}
+
+`(|M⁻¹| f_j)_i` for every `i ∈ rows` and column j exactly (for the factor M), from one adjoint solve
+with the unit vectors of `rows`: `(|M⁻¹| f)_i = |M⁻ᴴ e_i|ᵀ f`. `length(rows) × size(f, 2)`.
+"""
+function _exact_row_norms(apply_adjoint, f::AbstractMatrix{Float64}, rows)
+    n = size(f, 1)
+    isempty(rows) && return zeros(0, size(f, 2))
+    units = zeros(ComplexF64, n, length(rows))
+    for (k, i) in enumerate(rows)
+        units[i, k] = 1
+    end
+    return transpose(abs.(apply_adjoint(units))) * f
+end
+
+# Blocks of at most this many unknowns get the rounding term per row exactly (_exact_row_norms):
+# the driver unknowns (2 per transducer), whose physical scale differs most from the BEM block.
+const DENSE_EXACT_ROWS_MAX = 128
+
+"""
+    _dense_error_estimate(apply, multiply, solution, residual, target; apply_adjoint, rounding, blocks)
         -> (estimates, direction_check_passed, componentwise_bound)
 
 `apply(r)` applies the solver's factor M⁻¹, `multiply(y)` returns `A y` in Float64, `residual` is
 the final residual `target - A solution`. See the comment above `DENSE_ESTIMATE_MAX_CONTRACTION`.
 `apply_adjoint(r)` applies M⁻ᴴ and `rounding` is the componentwise bound of the residual rounding
 (`_residual_rounding`); without either the componentwise bound is unknown (NaN).
+
+`blocks` partitions the unknowns into groups of one physical kind (BEM pressure, interface flux,
+diaphragm velocity, voice-coil current; issue #25 d). The global terms of the componentwise bound
+are taken in the norm scaled per block by the block's largest |x| (`c_b`) and mapped back with
+`c_b`, so a block in other units (Pa vs kPa, A vs m/s) gets the same physical statement and a
+small-valued block is no longer charged the error of the largest unknowns. The rounding term is
+estimated per block (exactly per row for blocks of at most `DENSE_EXACT_ROWS_MAX` unknowns). One
+block holding all unknowns (the default) gives the former bound. `estimates` (normwise, per column)
+and the direction check are unchanged by `blocks`.
 """
 function _dense_error_estimate(apply, multiply, solution::AbstractMatrix, residual::AbstractMatrix,
-                               target::AbstractMatrix; apply_adjoint=nothing, rounding=nothing)
+                               target::AbstractMatrix; apply_adjoint=nothing, rounding=nothing, blocks=nothing)
+    n = size(solution, 1)
+    blocks = _estimate_blocks(blocks, n)
     scales = _residual_scales(residual, target, solution)
     d = apply(residual .* transpose(scales))          # scaled d; unscaled below
     w = apply(multiply(d))
     # `rounding` may be a function, evaluated after `multiply` (which may compute |A| |x| in its pass)
     rounding = rounding isa Function ? rounding() : rounding
-    rounding_norm = (isnothing(apply_adjoint) || isnothing(rounding)) ? fill(NaN, size(solution, 2)) :
-                    _inverse_scaled_norm(apply, apply_adjoint, rounding)
+    # rounding term per unknown and column: ‖P_b M⁻¹ diag(f)‖ per block (estimated, × margin), or the
+    # exact row value for small blocks; NaN (unknown) without an adjoint solve
+    propagated = fill(NaN, size(solution))
+    if !(isnothing(apply_adjoint) || isnothing(rounding))
+        for block in blocks
+            if length(block) <= DENSE_EXACT_ROWS_MAX
+                propagated[block, :] .= _exact_row_norms(apply_adjoint, rounding, block)
+            else
+                norms = _inverse_scaled_norm(apply, apply_adjoint, rounding;
+                                             rows=length(blocks) == 1 ? nothing : block)
+                propagated[block, :] .= DENSE_NORM_ESTIMATE_MARGIN .* transpose(norms)
+            end
+        end
+    end
     estimates = Float64[]; passed = Bool[]
     bound = fill(NaN, size(solution))                 # componentwise bound, see _output_error_bound
     for j in axes(solution, 2)
@@ -302,17 +350,53 @@ function _dense_error_estimate(apply, multiply, solution::AbstractMatrix, residu
         check = ok && isfinite(estimate) && !(rn >= bn / 2 && !iszero(rn))
         push!(passed, check)
         push!(estimates, isfinite(estimate) ? estimate : NaN)
-        if check && isfinite(rounding_norm[j])
-            # With r̂ = r + δr the computed residual (r = A err, err = x* - x) and E = I - M⁻¹A:
-            #   err = (I - E)⁻¹ d - A⁻¹ δr,  (I - E)⁻¹ d - d = E (I - E)⁻¹ d, hence
-            #   |err_i| <= |d_i| + ρ/(1-ρ) ‖d‖ + ‖A⁻¹ diag(f)‖,  ‖A⁻¹ diag(f)‖ <= ‖M⁻¹ diag(f)‖/(1-ρ).
-            # ρ estimates ‖E‖ in the direction of d only and the norm is estimated (×margin), so the
-            # bound inherits the heuristic caveat above. A failed check leaves NaN (unknown).
-            propagated = DENSE_NORM_ESTIMATE_MARGIN * rounding_norm[j] / (1 - rho)
-            bound[:, j] .= (abs.(view(d, :, j)) .+ rho / (1 - rho) * e) ./ scales[j] .+ propagated
+        check || continue
+        # block scales c_b (largest |x| of the block; a block that vanishes takes the largest |x|)
+        c = similar(view(solution, :, j), Float64)
+        for block in blocks
+            cb = maximum(i -> abs(ComplexF64(solution[i, j])), block; init=0.0)
+            c[block] .= iszero(cb) ? x : cb
+        end
+        es = maximum(i -> abs(d[i, j]) / c[i], 1:n; init=0.0)
+        rho_s = iszero(es) ? 0.0 : maximum(i -> abs(w[i, j] - d[i, j]) / c[i], 1:n; init=0.0) / es
+        (isfinite(rho_s) && rho_s <= DENSE_ESTIMATE_MAX_CONTRACTION) || continue
+        if all(i -> isfinite(propagated[i, j]), 1:n)
+            # With r̂ = r + δr the computed residual (r = A err, err = x* - x), E = I - M⁻¹A and C the
+            # block scaling:  err = (I - E)⁻¹ d - A⁻¹ δr,  (I - E)⁻¹ d - d = E (I - E)⁻¹ d, hence
+            #   |err_i| <= |d_i| + c_i ρ_C/(1-ρ_C) ‖C⁻¹ d‖ + (|M⁻¹| f)_i/(1-ρ_C),  ρ_C ≈ ‖C⁻¹ E C‖.
+            # ρ_C estimates ‖C⁻¹EC‖ in the direction of d only and the block norms are estimated
+            # (× margin), so the bound stays heuristic. A failed check leaves NaN (unknown).
+            bound[:, j] .= (abs.(view(d, :, j)) .+ view(c, :) .* (rho_s / (1 - rho_s) * es)) ./ scales[j] .+
+                           view(propagated, :, j) ./ (1 - rho_s)
         end
     end
     return estimates, passed, bound
+end
+
+# Validated partition of 1:n into blocks; `nothing` is one block. Unknowns in no block form one more.
+function _estimate_blocks(blocks, n)
+    isnothing(blocks) && return UnitRange{Int}[1:n]
+    result = UnitRange{Int}[b for b in blocks if !isempty(b)]
+    covered = falses(n)
+    for b in result
+        (first(b) >= 1 && last(b) <= n) || throw(ArgumentError("error-estimate block $(b) outside 1:$(n)"))
+        any(view(covered, b)) && throw(ArgumentError("error-estimate blocks overlap at $(b)"))
+        covered[b] .= true
+    end
+    # the rest (should not occur for the coupled layouts): contiguous runs as blocks of their own
+    i = 1
+    while i <= n
+        if covered[i]
+            i += 1
+        else
+            k = i
+            while k < n && !covered[k + 1]
+                k += 1
+            end
+            push!(result, i:k); i = k + 1
+        end
+    end
+    return result
 end
 
 """
@@ -695,6 +779,9 @@ mutable struct SplitRefinedLU
     device_solve::Union{Nothing,Function}
     release_device::Union{Nothing,Function}
     fallback_refinement_steps::Int            # most Float64 refinement steps after the fallback (any solve)
+    # partition of the unknowns by physical kind for the componentwise bound (issue #25 d), set by
+    # the coupled build; `nothing` = one block
+    unknown_blocks::Union{Nothing,Vector{UnitRange{Int}}}
 end
 
 _split_componentwise_tolerance(n) = _dense_componentwise_enabled() ? _dense_componentwise_tolerance(n) : NaN
@@ -713,7 +800,8 @@ function SplitRefinedLU(matrix::SplitDenseMatrix)
     matrix_norm = _split_opnorm_inf(matrix.hi, matrix)
     store, spill_path = isnothing(spill_directory) ? (matrix.hi, nothing) : _split_spill(matrix.hi, spill_directory)
     refined = SplitRefinedLU(matrix, store, matrix_norm, nothing, nothing, 0, 0, nothing, NaN, NaN,
-                             _split_componentwise_tolerance(n), Float64[], Bool[], zeros(0, 0), nothing, nothing, spill_path, nothing, nothing, 0)
+                             _split_componentwise_tolerance(n), Float64[], Bool[], zeros(0, 0), nothing, nothing, spill_path, nothing, nothing, 0,
+                             nothing)
     if matrix.overflow
         _split_fall_back!(refined, "an entry is outside the Float32 range")
         return refined
@@ -748,7 +836,7 @@ function SplitRefinedLU(matrix::SplitDenseMatrix, device_solve::Function, releas
     isnothing(spill_path) || (matrix.hi = Matrix{ComplexF32}(undef, 0, 0))
     return SplitRefinedLU(matrix, store, matrix_norm, nothing, nothing, 0, 0, nothing, NaN, NaN,
                           _split_componentwise_tolerance(n), Float64[], Bool[], zeros(0, 0), nothing, nothing,
-                          spill_path, device_solve, release_device, 0)
+                          spill_path, device_solve, release_device, 0, nothing)
 end
 
 """Free a device-held factor (no-op for host factors)."""
@@ -875,7 +963,8 @@ function _split_solve_columns(factorization::SplitRefinedLU, target::Matrix{Comp
                         (r -> ComplexF64.(factorization.factor' \ ComplexF32.(r)))
         rounding = () -> _residual_rounding(target, absolute_solution[], size(solution, 1))
         factorization.estimated_error, factorization.estimate_direction_check, factorization.error_bound =
-            _dense_error_estimate(apply, multiply, solution, residual, target; apply_adjoint, rounding)
+            _dense_error_estimate(apply, multiply, solution, residual, target; apply_adjoint, rounding,
+                                  blocks=factorization.unknown_blocks)
     else
         factorization.estimated_error, factorization.estimate_direction_check = Float64[], Bool[]
         factorization.error_bound = zeros(0, 0)
@@ -1026,6 +1115,7 @@ mutable struct SplitGMRES
     # _store_output_estimates! (GMRES gives no componentwise bound)
     output_estimates::Union{Nothing,Dict{Symbol,Matrix{Float64}}}
     field_input_bounds::Union{Nothing,NamedTuple}
+    unknown_blocks::Union{Nothing,Vector{UnitRange{Int}}}   # passed on to the fallback
 end
 
 function SplitGMRES(matrix::SplitDenseMatrix)
@@ -1045,7 +1135,7 @@ function SplitGMRES(matrix::SplitDenseMatrix)
                       _dense_gmres_setting("BLAB_COUPLED_DENSE_GMRES_TOL", 1e-10),
                       _dense_gmres_setting("BLAB_COUPLED_DENSE_GMRES_RESTART", 100),
                       _dense_gmres_setting("BLAB_COUPLED_DENSE_GMRES_MAXITER", 2000),
-                      0, 0, NaN, 0.0, 0.0, nothing, nothing, nothing, nothing)
+                      0, 0, NaN, 0.0, 0.0, nothing, nothing, nothing, nothing, nothing)
 end
 
 Base.size(solver::SplitGMRES, dims...) = size(solver.store, dims...)
@@ -1064,6 +1154,7 @@ function Base.:\(solver::SplitGMRES, rhs::AbstractVecOrMat)
         solver.fallback_reason = "GMRES fell back to the Float32 LU with refinement: " * reason
         @warn solver.fallback_reason
         solver.fallback = SplitRefinedLU(solver.matrix)
+        solver.fallback.unknown_blocks = solver.unknown_blocks
         solution = solver.fallback \ target
     end
     return rhs isa AbstractVector ? vec(solution) : solution

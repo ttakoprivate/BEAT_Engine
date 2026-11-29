@@ -61,6 +61,46 @@ end
     end
 end
 
+@testset "issue #25 d: block-scaled bound, same statement in other units, still covering" begin
+    # Driver unknowns in other units (columns × s, values ÷ s; s a power of two so the Float32 factor
+    # scales exactly, like Pa ↔ kPa): with blocks the relative bound of the drivers is the same,
+    # without blocks (one global norm) it grows with s although the true error does not.
+    setprecision(BigFloat, 160) do
+        for condition in (1e3, 1e5), seed in 1:2
+            rng = MersenneTwister(200 + seed)
+            dense, m = oe_fixture(rng, 100, 8; condition)
+            n = size(dense, 1); drivers = (m + 1):n
+            rhs = randn(rng, ComplexF64, n, 2)
+            for (name, make) in (("split", d -> OE.SplitRefinedLU(oe_split(d, m))),
+                                 ("dense", d -> OE.RefinedDenseLU(copy(d))))
+                relative = Dict{Tuple{Float64,Bool},Matrix{Float64}}()
+                for s in (1.0, 2.0^12), blocked in (false, true)
+                    scaled = copy(dense); scaled[:, drivers] .*= s
+                    exact = Complex{BigFloat}.(scaled) \ Complex{BigFloat}.(rhs)
+                    factorization = make(scaled)
+                    factorization.unknown_blocks = blocked ? [1:m, drivers] : nothing
+                    x = factorization \ rhs
+                    @test all(factorization.estimate_direction_check)
+                    truth = Float64.(abs.(Complex{BigFloat}.(x) .- exact))
+                    @test all(factorization.error_bound .>= truth)
+                    relative[(s, blocked)] = factorization.error_bound[drivers, :] ./ abs.(x[drivers, :])
+                end
+                # equal up to the rounding of the refinement steps (a few %), not the factor ~s of one global norm
+                @test relative[(2.0^12, true)] ≈ relative[(1.0, true)] rtol = 0.05
+                @test all(relative[(1.0, true)] .<= relative[(1.0, false)] .* (1 + 1e-12))
+                condition > 1e3 &&
+                    @test maximum(relative[(2.0^12, false)]) > 100 * maximum(relative[(2.0^12, true)])
+            end
+        end
+    end
+    # the partition is validated; the coupled build falls back to one block on an invalid layout
+    @test OE.BeatEngineCoupled._estimate_blocks([1:2, 5:6], 6) == [1:2, 5:6, 3:4]
+    @test_throws ArgumentError OE.BeatEngineCoupled._estimate_blocks([1:3, 3:4], 4)
+    @test OE._coupled_unknown_blocks(6, (1:0, 1:4, 5:5, 6:6)) == [1:4, 5:5, 6:6]
+    @test isnothing(OE._coupled_unknown_blocks(6, (1:4, 4:6)))
+    @test isnothing(OE._coupled_unknown_blocks(6, (1:7,)))
+end
+
 @testset "output estimates per field and excitation, diagnostics and hint" begin
     rng = MersenneTwister(7)
     dense, m = oe_fixture(rng, 80, 6)
