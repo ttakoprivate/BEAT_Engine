@@ -46,6 +46,47 @@ function calibrate()
     voltage = (kind=:voltage, transducer_index=1, amplitude=1+0im)
     velocity = (kind=:normal_velocity, radiator_tag=m64.radiator, amplitude=0.001+0.002im)
     driver_fields = (:diaphragm_velocity, :voice_coil_current)
+    @testset "Shared sampled residuals for two excitations" begin
+        excitations = [voltage, velocity]
+        states = [capture(mixed, e) for e in excitations]
+        n = length(first(states).x)
+        # Reverse the census to exercise scatter order independently of the reduced layout.
+        rows = collect(n:-1:1)
+        census = (; rows, probability=ones(n), groups=[1:n])
+        batch = sampled_residual(mixed, ref, excitations, states; sample=census)
+        @test batch.rows == rows && batch.probability == ones(n) && batch.groups == [1:n]
+        @test size(batch.residual) == (n, 2)
+        for (j, (e, state)) in enumerate(zip(excitations, states))
+            dense_rhs = capture(full, e).rhs
+            dense_defect = dense_rhs[rows] - Indicator.factored_rows_product(full.factorization, rows, state.x)
+            stored = state.rhs[rows] - mixed.factorization.matrix[rows, :] * state.x
+            @test maximum(abs, batch.residual[:, j] + stored - dense_defect) <=
+                  1e-10 * max(norm(dense_rhs, Inf), norm(state.x, Inf), 1e-8)
+        end
+        draw = sampled_residual(mixed, ref, excitations, states; bem_budget=7, rng=MersenneTwister(12))
+        @test count(in(mixed.bem_range), draw.rows) == 7
+        @test all(==(7 / length(mixed.bem_range)), draw.probability[1:7])
+        @test all(isone, draw.probability[8:end])
+        @test draw.residual ≈ batch.residual[n .+ 1 .- draw.rows, :] rtol=1e-6 atol=1e-13
+        calls = Ref(0)
+        function stored_residual(rows, states)
+            calls[] += 1
+            return stack(s -> s.rhs[rows] - mixed.factorization.matrix[rows, :] * s.x, states)
+        end
+        single = sampled_residual(mixed, ref, excitations[2:2], states[2:2]; sample=draw, stored_residual)
+        @test calls[] == 1 && size(single.residual) == (length(draw.rows), 1)
+        @test single.residual[:, 1] ≈ draw.residual[:, 2]
+        @test_throws DimensionMismatch sampled_residual(mixed, ref, excitations, states[1:1])
+        @test_throws DimensionMismatch sampled_residual(mixed, ref, excitations, states;
+            sample=draw, stored_residual=(rows, states) -> zeros(length(rows)))
+        function low_precision_residual(rows, states)
+            matrix_rows = ComplexF32.(mixed.factorization.matrix[rows, :])
+            return stack(s -> ComplexF32.(s.rhs[rows]) - matrix_rows * ComplexF32.(s.x), states)
+        end
+        @test_throws ArgumentError sampled_residual(mixed, ref, excitations, states;
+            sample=draw, stored_residual=low_precision_residual)
+        @test_throws ArgumentError sampled_residual(mixed, ref, excitations, states; bem_budget=true)
+    end
     for (name, excitation) in (("voltage", voltage), ("velocity", velocity))
         state, stored, truth = capture(mixed, excitation), capture(same, excitation), capture(full, excitation)
         for field in physical_fields
