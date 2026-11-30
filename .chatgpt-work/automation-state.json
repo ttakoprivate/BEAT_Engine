@@ -21,17 +21,17 @@
     22
   ],
   "lease": {
-    "holder": "work-mx3r2iq8-4hjgcgcdhom",
-    "acquired_at": "2026-11-30T20:58:12.944Z",
-    "expires_at": "2026-11-30T22:28:12.944Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 64
   },
   "last_completed_run": {
-    "id": "work-mx3p7rx1-gdy1owk3ntp",
-    "started_at": "2026-11-30T20:06:18.901Z",
-    "completed_at": "2026-11-30T20:07:22.989Z",
-    "status": "verified_followup_review_awaiting_owner_merge",
-    "source_commit": "9f164caac622b87d39a55a8d2c404c853179cc32",
+    "id": "work-mx3r2iq8-4hjgcgcdhom",
+    "started_at": "2026-11-30T20:58:12.944Z",
+    "completed_at": "2026-11-30T21:02:14.391Z",
+    "status": "reproduced_five_post_merge_acceptance_findings",
+    "source_commit": "521cb167c04d9e72efb827f84a05952269c2b918",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
       "14": "b2b756da7076cab3b32a63c822ec91af36a7e6ce",
@@ -42,21 +42,21 @@
       "27": "80d5edb25c039ac028ad2e1c015b6b2511704811",
       "28": "9f164caac622b87d39a55a8d2c404c853179cc32",
       "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
-      "memory-fork": "f386aa379f6dd656aa7265eed004570e45ce64b4"
+      "memory-fork": "521cb167c04d9e72efb827f84a05952269c2b918"
     },
     "source_changes": false,
-    "tests_rerun": false,
+    "tests_rerun": true,
     "actions": [
       {
-        "pr": 28,
-        "commit": "9f164caac622b87d39a55a8d2c404c853179cc32",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/28#pullrequestreview-6119108303",
-        "review_id": 6119108303
+        "issue": 25,
+        "pr": 27,
+        "review_id": 6120187971,
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/25#issuecomment-7291815593"
       }
     ],
-    "evidence": "Inspected the source and regression at the reviewed head. The reviewer closed the precision concern and reported 236 calibration and 52 indicator checks passed on CPU. GitHub review state COMMENTED. No further code requested.",
+    "evidence": "Verified merges of #9, #27 and #28. Reproduced all five automated review observations on the integrated branch. Six constructed CLI calls, Julia exact-zero comparisons, Python suite 276 pass / 1 Windows skip, Ruff clean, Julia output acceptance suite 276 pass / 0 skipped. Posted reproductions and proposed corrections in #25.",
     "pending": [
-      "PR28 awaits owner merge. Backend integration and Metal/CUDA verification remain open.",
+      "Claude owns acceptance fixes and the production integration in #25. No hardware qualification in this run.",
       "PR19 awaits ROM gate in #24. Issue 12 awaits VACS input."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
