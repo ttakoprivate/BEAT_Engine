@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-mx3p7rx1-gdy1owk3ntp",
-    "acquired_at": "2026-11-30T20:06:18.901Z",
-    "expires_at": "2026-11-30T21:36:18.901Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 63
   },
   "last_completed_run": {
-    "id": "work-mx3kuywh-jke32djv7g",
-    "started_at": "2026-11-30T18:04:22.962Z",
-    "completed_at": "2026-11-30T18:23:53.893Z",
-    "status": "fixed_and_tested_stored_residual_precision",
+    "id": "work-mx3p7rx1-gdy1owk3ntp",
+    "started_at": "2026-11-30T20:06:18.901Z",
+    "completed_at": "2026-11-30T20:07:22.989Z",
+    "status": "verified_followup_review_awaiting_owner_merge",
     "source_commit": "9f164caac622b87d39a55a8d2c404c853179cc32",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -44,19 +44,19 @@
       "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
       "memory-fork": "f386aa379f6dd656aa7265eed004570e45ce64b4"
     },
-    "source_changes": true,
-    "tests_rerun": true,
+    "source_changes": false,
+    "tests_rerun": false,
     "actions": [
       {
         "pr": 28,
         "commit": "9f164caac622b87d39a55a8d2c404c853179cc32",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/28#issuecomment-7287785122",
-        "review_id": 6117279122
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/28#pullrequestreview-6119108303",
+        "review_id": 6119108303
       }
     ],
-    "evidence": "Reproduced the accepted ComplexF32 callback on 292cb3ed. Published and tested 9f164caa on the existing PR. CPU: 236 calibration, 52 indicator and 2482 reference checks passed, 0 skipped. Independent dense physical outputs and exact-zero errors in PR reply.",
+    "evidence": "Inspected the source and regression at the reviewed head. The reviewer closed the precision concern and reported 236 calibration and 52 indicator checks passed on CPU. GitHub review state COMMENTED. No further code requested.",
     "pending": [
-      "PR28: follow-up commit available for independent verification and owner merge. CPU/Metal wiring in #25 is Claude's work. No GPU qualification.",
+      "PR28 awaits owner merge. Backend integration and Metal/CUDA verification remain open.",
       "PR19 awaits ROM gate in #24. Issue 12 awaits VACS input."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
