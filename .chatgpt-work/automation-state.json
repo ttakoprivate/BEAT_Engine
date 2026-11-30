@@ -21,52 +21,52 @@
     22
   ],
   "lease": {
-    "holder": "work-mx2zdbj9-17wdstr7rlo",
-    "acquired_at": "2026-11-30T08:02:47.589Z",
-    "expires_at": "2026-11-30T09:46:49.561Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 53
   },
   "last_completed_run": {
-    "id": "work-mx2xbq48-tmh3paygtme",
-    "started_at": "2026-11-30T07:05:33.944Z",
-    "completed_at": "2026-11-30T07:51:04.752Z",
-    "status": "published_sampled_residual_adapter_and_reviewed_output_diagnostics",
-    "source_commit": "292cb3edbc30b141df177408ed6538cfdeeca662",
+    "id": "work-mx2zdbj9-17wdstr7rlo",
+    "started_at": "2026-11-30T08:02:47.589Z",
+    "completed_at": "2026-11-30T08:28:45.868Z",
+    "status": "reviewed_revised_roadmap_and_diagnostics",
+    "source_commit": "f386aa379f6dd656aa7265eed004570e45ce64b4",
     "checked_heads": {
-      "9": "ffb3600d684247832e8ad68a2fb8fb8165e3750e",
+      "9": "cf4942bbd50c55ad066362d1f3c66c27f11176f2",
       "14": "b2b756da7076cab3b32a63c822ec91af36a7e6ce",
       "17": "b09247b0e641a97fbd4d9cc975658d43403ca148",
       "19": "f958cc0fdc467a598219448311a03cb0712c7823",
       "22": "df4d4a1a3ab20cc65519d6bf976e536edfe2b1f0",
       "23": "a4ed93d1945fdf5e6653220fb7de06a1a0e82976",
-      "27": "628d6e4bb85c4562cfd02ffc051f7101c3b78719",
+      "27": "42216ad166a7015bb76eadad2cb97c64bedf53fd",
       "28": "292cb3edbc30b141df177408ed6538cfdeeca662",
       "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
       "memory-fork": "f386aa379f6dd656aa7265eed004570e45ce64b4"
     },
-    "source_changes": true,
+    "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 28,
-        "issue": 25,
-        "commit": "292cb3edbc30b141df177408ed6538cfdeeca662",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/28",
-        "issue_comment": "https://github.com/ttakoprivate/BEAT_Engine/issues/25#issuecomment-7271953555"
+        "pr": 9,
+        "commit": "cf4942bbd50c55ad066362d1f3c66c27f11176f2",
+        "review_id": 6108665570,
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/9#pullrequestreview-6108665570",
+        "review_state": "CHANGES_REQUESTED"
       },
       {
         "pr": 27,
-        "commit": "628d6e4bb85c4562cfd02ffc051f7101c3b78719",
-        "review_id": 6108493442,
-        "review_state": "CHANGES_REQUESTED",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/27#pullrequestreview-6108493442"
+        "commit": "42216ad166a7015bb76eadad2cb97c64bedf53fd",
+        "review_id": 6108897864,
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/27#pullrequestreview-6108897864",
+        "review_state": "CHANGES_REQUESTED"
       }
     ],
-    "evidence": "PR28 Linux CPU Julia 1.12.6: reference 2482 passed, calibration 235, indicator 52, all exit 0. 2 kHz complex pointwise maxima per physical field and excitation recorded in PR28; maximum across both was 0.0003506747, exact Neumann zeros 0 Pa/m. PR27 reference 2482, output estimates 1178, acceptance 265, split 326 passed + 3 marked broken, pytest 256 passed + 1 Windows skip, ruff clean. 3 Python and 8 independent Julia checks reproduced reported issues; four-equation ComplexF64 rounding case gave 1.95225e-14 bound vs 0.125 true in BigFloat. Initial concurrent gates exit 137, sequential retries passed. No GPU qualification or performance measurements.",
+    "evidence": "PR9: 4 arithmetic tests passed; both previous issues addressed, threshold timing independently reproduced as 1/1 vs 1/2. PR27: original 2x2 and 4x4 residual-rounding counterexamples now covered, 8 independent Julia checks. Python CLI still returns 0 for reordered physical excitation ports and mismatched units, and for separate radiation sources with a 0.5 dB error at the quieter curve peak; 3 JSON/NPZ reproductions. Python 262 pass/1 Windows skip; Ruff clean. Julia CPU gate 2482 pass, calibration 222 pass, acceptance 276 pass, diagnostic/split 1511 pass + 3 marked broken. All executed checks exit 0; per-output/excitation numerical results in review. No GPU or performance claims.",
     "pending": [
-      "PR28: independent review; issue25: Claude owns production integration, polar correction and Metal factor lifecycle.",
-      "PR27: actionable findings on missing/invalid acceptance data, per-excitation reporting and cross-equation transport of residual rounding. Await changes.",
-      "PR9 and PR19: outstanding previous reviews; issue24 remains separate. Issue12: awaits VACS inputs. Issue11: PR17 merged. Hardware-specific follow-up and project-wide accuracy remain open."
+      "PR27: compare physical excitation identifiers and units; preserve curve identity on multi-axis arrays before dB classification. Await revision.",
+      "PR9: fix qualification threshold ordering or require re-evaluation once the owner sets the threshold. Both prior counterexamples resolved.",
+      "PR28 awaits independent review. PR19 awaits separate ROM gate in #24. #12 waits for VACS input. CPU evidence does not qualify h343 Metal, CUDA or runtime/memory."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
