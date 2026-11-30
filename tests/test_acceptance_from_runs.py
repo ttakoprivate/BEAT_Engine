@@ -186,3 +186,42 @@ def test_repeated_frequency_is_checked_per_sweep_point(tmp_path):
     rows = acceptance.evaluate(acceptance._load(other), acceptance._load(ref))
     assert rows[0]["status"] == "repeated frequencies with different sweep grids"
     assert acceptance.main([str(other), str(ref)]) == 1
+
+
+def test_response_refuses_a_changing_point_layout(tmp_path):
+    # REVIEW-27-a0fbb0a P1: points A, B at 1 kHz but B, A at 2 kHz; a series by array position would
+    # join different places, so the frequency response of that output is not evaluated
+    up = 10 ** (0.5 / 20)
+    ab = {"points_m": [[10, 0, 0], [0, 10, 0]]}
+    ba = {"points_m": [[0, 10, 0], [10, 0, 0]]}
+    ref = tmp_path / "ref"
+    cand = tmp_path / "cand"
+    for root, first in ((ref, 1), (cand, up)):
+        write_run(root / "f1", {1000.0: {"r": ((1, 2), [first, 100])}}, ports=["E"], metadata=ab)
+        write_run(root / "f2", {2000.0: {"r": ((1, 2), [90, 0.8])}}, ports=["E"], metadata=ba)
+        (root / "frequencies").mkdir()
+        (root / "f1" / "frequencies" / "000000.json").rename(root / "frequencies" / "000000.json")
+        (root / "f1" / "frequencies" / "000000.npz").rename(root / "frequencies" / "000000.npz")
+        meta = json.loads((root / "f2" / "frequencies" / "000000.json").read_text())
+        meta["arrays_file"] = "000001.npz"
+        (root / "frequencies" / "000001.json").write_text(json.dumps(meta))
+        (root / "f2" / "frequencies" / "000000.npz").rename(root / "frequencies" / "000001.npz")
+    rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref))
+    assert [r["status"] for r in rows if r["kind"] == "response"] == ["point layout changes over the sweep"]
+    assert acceptance.main([str(cand), str(ref)]) == 1
+
+
+def test_json_report_is_strict(tmp_path):
+    # REVIEW-27-a0fbb0a P2: response rows carry null for the frequency, infinite levels a string
+    data = {1000.0: {"p": ((1, 2), [1, 2])}, 2000.0: {"p": ((1, 2), [1, 2])}}
+    ref = write_run(tmp_path / "ref", data, ports=["E"])
+    same = write_run(tmp_path / "same", data, ports=["E"])
+    out = tmp_path / "report.json"
+    assert acceptance.main([str(same), str(ref), "--json", str(out)]) == 0
+    rows = json.loads(out.read_text(), parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+    assert any(r["kind"] == "response" and r["freq_hz"] is None for r in rows)
+    zero = write_run(tmp_path / "zero", {1000.0: {"p": ((1, 2), [0, 2])}, 2000.0: {"p": ((1, 2), [1, 2])}},
+                     ports=["E"])
+    assert acceptance.main([str(zero), str(ref), "--json", str(out)]) == 1
+    rows = json.loads(out.read_text(), parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+    assert any(r.get("main_db") == "inf" for r in rows)

@@ -92,7 +92,7 @@ def _pair_sweeps(candidate, reference):
                   "status": "not in reference"} for f in cand_f if f not in set(ref_f)]
         return pairs, extra
     if cand_f != ref_f:
-        return [], [{"freq_hz": math.nan, "sweep_index": None, "output": "*", "unit": "", "curve": None,
+        return [], [{"freq_hz": None, "sweep_index": None, "output": "*", "unit": "", "curve": None,
                      "status": "repeated frequencies with different sweep grids"}]
     return [(i, f, candidate[i][1], arrays) for i, (f, arrays) in enumerate(reference)], []
 
@@ -230,7 +230,19 @@ def evaluate(candidate, reference, zero_abs_tolerance=None, kinds=("polar", "res
                 result.append(_judge(row, cand, refc, zero_abs_tolerance))
     if "response" in kinds:
         series = {}       # (output, curve label, point) -> ([candidate], [reference])
+        # a series joins the same array position over the sweep: only valid while the point layout
+        # (shape, axes, metadata such as points_m / source ids) stays the same (REVIEW-27-a0fbb0a P1)
+        layout, changed = {}, set()
+        for _, _, qid, ref, _ in aligned:
+            key = (tuple(ref.shape), json.dumps(ref.axes), json.dumps(ref.metadata, sort_keys=True))
+            if layout.setdefault(qid, key) != key:
+                changed.add(qid)
+        for qid in sorted(changed):
+            result.append({"kind": "response", "freq_hz": None, "sweep_index": None, "output": qid, "unit": "",
+                           "curve": None, "status": "point layout changes over the sweep"})
         for _, _, qid, ref, cand_flat in aligned:
+            if qid in changed:
+                continue
             for (index, cand), (_, refc) in zip(_curves(ref.shape, cand_flat), _curves(ref.shape, ref.flat)):
                 label = _curve_label(index, ref)
                 for point, (p, r) in enumerate(zip(cand, refc)):
@@ -240,10 +252,21 @@ def evaluate(candidate, reference, zero_abs_tolerance=None, kinds=("polar", "res
         for (qid, label, point, unit), (cand, refc) in series.items():
             if len(refc) < 2:
                 continue  # one frequency: no response curve beyond the polar statement
-            row = {"kind": "response", "freq_hz": math.nan, "sweep_index": None, "output": qid, "unit": unit,
+            row = {"kind": "response", "freq_hz": None, "sweep_index": None, "output": qid, "unit": unit,
                    "curve": f"{label}@{point}"}
             result.append(_judge(row, cand, refc, zero_abs_tolerance))
     return result
+
+
+def _json_safe(value):
+    """Strict JSON: non-finite numbers as the strings "inf", "-inf", "nan" (REVIEW-27-a0fbb0a P2)."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return "nan" if math.isnan(value) else ("inf" if value > 0 else "-inf")
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(v) for v in value]
+    return value
 
 
 def exit_code(rows):
@@ -269,7 +292,7 @@ def main(argv=None):
           f"{'max|Δ|/max':>11} {'max rel':>9} {'|Δ| at 0':>9}  status")
     for r in rows:
         curve = "-" if r["curve"] is None else r["curve"]
-        f = "all" if math.isnan(r["freq_hz"]) else f"{r['freq_hz']:.0f}"
+        f = "all" if r["freq_hz"] is None else f"{r['freq_hz']:.0f}"
         kind = r.get("kind", "-")
         if "main_db" in r:
             print(f"{kind:>8} {f:>8}  {r['output']:45} {curve:>22} {r['main_db']:9.4f} {r['null_db']:9.4f} "
@@ -280,7 +303,7 @@ def main(argv=None):
     if not rows:
         print("no comparisons")
     if args.json:
-        args.json.write_text(json.dumps(rows, indent=1))
+        args.json.write_text(json.dumps(_json_safe(rows), indent=1, allow_nan=False))
     return exit_code(rows)
 
 
