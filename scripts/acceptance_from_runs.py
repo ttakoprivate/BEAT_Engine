@@ -12,7 +12,9 @@ present in the candidate with the same shape; a missing one, non-finite values o
 comparison fail, and so do a different unit, different axes or quantity metadata (component /
 source ids) or a different set of excitation ports; excitations in another order are matched by
 port id. Each curve (index of all axes but the last, e.g. excitation × radiation source) is judged
-against its own maximum. Exit 0 only if every row passes (1: a row fails or is missing, 2: undecided rows).
+against its own maximum, per frequency over the observation points (polar) and per observation
+point over the frequencies (frequency response, --curves). Repeated frequencies are paired by sweep
+position and need the same frequency sequence in both runs. Exit 0 only if every row passes (1: a row fails or is missing, 2: undecided rows).
 Standard library only (no NumPy): the .npy members are parsed directly (complex64/complex128/
 float32/float64, little endian, C order).
 """
@@ -61,7 +63,9 @@ class Quantity:
 
 
 def _load(run: Path):
-    out = {}
+    """[(freq_hz, {output_id: Quantity})] in sweep order (file name = sweep index); a frequency may
+    repeat."""
+    out = []
     for meta_path in sorted((run / "frequencies").glob("*.json")):
         meta = json.loads(meta_path.read_text())
         ports = meta.get("excitation_port_ids")
@@ -71,8 +75,26 @@ def _load(run: Path):
                 shape, flat = _read_npy(archive.read(q["key"] + ".npy"))
                 arrays[q["id"]] = Quantity(shape, flat, q.get("unit", ""), q.get("axes"),
                                            q.get("metadata"), ports)
-        out[float(meta["freq_hz"])] = arrays
+        out.append((float(meta["freq_hz"]), arrays))
     return out
+
+
+def _pair_sweeps(candidate, reference):
+    """[(sweep index, freq, candidate arrays or None, reference arrays)] plus error rows. Unique
+    frequencies pair by value; repeated frequencies pair by sweep position and need the same
+    frequency sequence in both runs (REVIEW-27-19b782d P2)."""
+    ref_f = [f for f, _ in reference]
+    cand_f = [f for f, _ in candidate]
+    if len(set(ref_f)) == len(ref_f) and len(set(cand_f)) == len(cand_f):
+        by_f = dict(candidate)
+        pairs = [(i, f, by_f.get(f), arrays) for i, (f, arrays) in enumerate(reference)]
+        extra = [{"freq_hz": f, "sweep_index": None, "output": "*", "unit": "", "curve": None,
+                  "status": "not in reference"} for f in cand_f if f not in set(ref_f)]
+        return pairs, extra
+    if cand_f != ref_f:
+        return [], [{"freq_hz": math.nan, "sweep_index": None, "output": "*", "unit": "", "curve": None,
+                     "status": "repeated frequencies with different sweep grids"}]
+    return [(i, f, candidate[i][1], arrays) for i, (f, arrays) in enumerate(reference)], []
 
 
 def _curves(shape, flat):
@@ -141,56 +163,86 @@ def _curve_label(index, ref: Quantity):
     return ",".join(parts)
 
 
-def evaluate(candidate, reference, zero_abs_tolerance=None):
-    """One row per frequency, output and curve (excitation and further leading axes) of the
-    reference grid; the points of a curve are its last axis."""
+def _judge(row, cand, ref, zero_abs_tolerance):
+    """Fill row with the criterion for one curve (reference maximum over the curve's points)."""
     floor = 10 ** (-FLOOR_DB / 20)
-    result = []
-    for f in sorted(reference):
-        for qid, ref in reference[f].items():
-            base = {"freq_hz": f, "output": qid, "unit": ref.unit}
-            if f not in candidate or qid not in candidate[f]:
+    row.update({"main_db": 0.0, "null_db": 0.0, "normalized": 0.0, "max_relative": 0.0,
+                "zero_ref_abs": 0.0})
+    values = list(cand) + list(ref)
+    if not ref or not all(math.isfinite(v.real) and math.isfinite(v.imag) for v in values):
+        row["status"] = "non-finite or empty"
+        return row
+    peak = max(abs(v) for v in ref)
+    worst = 0.0
+    for p, r in zip(cand, ref):
+        a, delta = abs(r), abs(p - r)
+        worst = max(worst, delta)
+        if a == 0:
+            row["zero_ref_abs"] = max(row["zero_ref_abs"], delta)
+            continue
+        level = abs(20 * math.log10(abs(p) / a)) if p != 0 else math.inf
+        row["max_relative"] = max(row["max_relative"], delta / a)
+        key = "main_db" if a >= floor * peak else "null_db"
+        row[key] = max(row[key], level)
+    row["normalized"] = worst / peak if peak > 0 else (0.0 if worst == 0 else math.inf)
+    if not (row["main_db"] <= MAIN_DB and row["null_db"] <= NULL_DB):
+        row["status"] = "fail"
+    elif row["zero_ref_abs"] == 0:
+        row["status"] = "pass"
+    elif zero_abs_tolerance is None:
+        row["status"] = "undecided"
+    else:
+        row["status"] = "pass" if row["zero_ref_abs"] <= zero_abs_tolerance else "fail"
+    return row
+
+
+def evaluate(candidate, reference, zero_abs_tolerance=None, kinds=("polar", "response")):
+    """Rows for the reference grid.
+
+    `polar`: per sweep point, output and curve (index of all axes but the last), the points of the
+    last axis judged against the curve's maximum at that frequency.
+    `response`: per output, curve and observation point, the frequency response over the sweep
+    judged against its maximum over the frequencies (ROADMAP definition; REVIEW-27-19b782d P1).
+    """
+    pairs, result = _pair_sweeps(candidate, reference)
+    aligned = []          # (sweep index, freq, output id, reference quantity, candidate values)
+    for i, f, cand_arrays, ref_arrays in pairs:
+        for qid, ref in ref_arrays.items():
+            base = {"freq_hz": f, "sweep_index": i, "output": qid, "unit": ref.unit}
+            if cand_arrays is None or qid not in cand_arrays:
                 result.append({**base, "curve": None, "status": "missing"})
                 continue
-            cand_flat, reason = _align(candidate[f][qid], ref)
+            cand_flat, reason = _align(cand_arrays[qid], ref)
             if reason is not None:
                 result.append({**base, "curve": None, "status": reason})
                 continue
+            aligned.append((i, f, qid, ref, cand_flat))
+        if cand_arrays is not None:
+            for qid in cand_arrays:
+                if qid not in ref_arrays:
+                    result.append({"freq_hz": f, "sweep_index": i, "output": qid, "unit": "", "curve": None,
+                                   "status": "not in reference"})
+    if "polar" in kinds:
+        for i, f, qid, ref, cand_flat in aligned:
             for (index, cand), (_, refc) in zip(_curves(ref.shape, cand_flat), _curves(ref.shape, ref.flat)):
-                row = {**base, "curve": _curve_label(index, ref), "main_db": 0.0, "null_db": 0.0,
-                       "normalized": 0.0, "max_relative": 0.0, "zero_ref_abs": 0.0}
-                values = list(cand) + list(refc)
-                if not refc or not all(math.isfinite(v.real) and math.isfinite(v.imag) for v in values):
-                    row["status"] = "non-finite or empty"
-                    result.append(row)
-                    continue
-                peak = max(abs(v) for v in refc)
-                worst = 0.0
-                for p, r in zip(cand, refc):
-                    a, delta = abs(r), abs(p - r)
-                    worst = max(worst, delta)
-                    if a == 0:
-                        row["zero_ref_abs"] = max(row["zero_ref_abs"], delta)
-                        continue
-                    level = abs(20 * math.log10(abs(p) / a)) if p != 0 else math.inf
-                    row["max_relative"] = max(row["max_relative"], delta / a)
-                    key = "main_db" if a >= floor * peak else "null_db"
-                    row[key] = max(row[key], level)
-                row["normalized"] = worst / peak if peak > 0 else (0.0 if worst == 0 else math.inf)
-                if not (row["main_db"] <= MAIN_DB and row["null_db"] <= NULL_DB):
-                    row["status"] = "fail"
-                elif row["zero_ref_abs"] == 0:
-                    row["status"] = "pass"
-                elif zero_abs_tolerance is None:
-                    row["status"] = "undecided"
-                else:
-                    row["status"] = "pass" if row["zero_ref_abs"] <= zero_abs_tolerance else "fail"
-                result.append(row)
-    for f in sorted(candidate):
-        for qid in candidate[f]:
-            if f not in reference or qid not in reference[f]:
-                result.append({"freq_hz": f, "output": qid, "unit": "", "curve": None,
-                               "status": "not in reference"})
+                row = {"kind": "polar", "freq_hz": f, "sweep_index": i, "output": qid, "unit": ref.unit,
+                       "curve": _curve_label(index, ref)}
+                result.append(_judge(row, cand, refc, zero_abs_tolerance))
+    if "response" in kinds:
+        series = {}       # (output, curve label, point) -> ([candidate], [reference])
+        for _, _, qid, ref, cand_flat in aligned:
+            for (index, cand), (_, refc) in zip(_curves(ref.shape, cand_flat), _curves(ref.shape, ref.flat)):
+                label = _curve_label(index, ref)
+                for point, (p, r) in enumerate(zip(cand, refc)):
+                    entry = series.setdefault((qid, label, point, ref.unit), ([], []))
+                    entry[0].append(p)
+                    entry[1].append(r)
+        for (qid, label, point, unit), (cand, refc) in series.items():
+            if len(refc) < 2:
+                continue  # one frequency: no response curve beyond the polar statement
+            row = {"kind": "response", "freq_hz": math.nan, "sweep_index": None, "output": qid, "unit": unit,
+                   "curve": f"{label}@{point}"}
+            result.append(_judge(row, cand, refc, zero_abs_tolerance))
     return result
 
 
@@ -206,19 +258,25 @@ def main(argv=None):
     parser.add_argument("reference", type=Path)
     parser.add_argument("--zero-abs-tolerance", type=float, default=None,
                         help="absolute tolerance (output unit) at exact reference zeros")
+    parser.add_argument("--curves", choices=("both", "polar", "response"), default="both",
+                        help="polar: over the observation points per frequency; response: over the "
+                             "frequencies per observation point (default: both)")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args(argv)
-    rows = evaluate(_load(args.candidate), _load(args.reference), args.zero_abs_tolerance)
-    print(f"{'f [Hz]':>8}  {'output':45} {'curve':>16} {'dB ≥-20':>9} {'dB null':>9} {'max|Δ|/max':>11} "
-          f"{'max rel':>9} {'|Δ| at 0':>9}  status")
+    kinds = ("polar", "response") if args.curves == "both" else (args.curves,)
+    rows = evaluate(_load(args.candidate), _load(args.reference), args.zero_abs_tolerance, kinds)
+    print(f"{'kind':>8} {'f [Hz]':>8}  {'output':45} {'curve':>22} {'dB ≥-20':>9} {'dB null':>9} "
+          f"{'max|Δ|/max':>11} {'max rel':>9} {'|Δ| at 0':>9}  status")
     for r in rows:
-        exc = "-" if r["curve"] is None else r["curve"]
+        curve = "-" if r["curve"] is None else r["curve"]
+        f = "all" if math.isnan(r["freq_hz"]) else f"{r['freq_hz']:.0f}"
+        kind = r.get("kind", "-")
         if "main_db" in r:
-            print(f"{r['freq_hz']:8.0f}  {r['output']:45} {exc:>16} {r['main_db']:9.4f} {r['null_db']:9.4f} "
+            print(f"{kind:>8} {f:>8}  {r['output']:45} {curve:>22} {r['main_db']:9.4f} {r['null_db']:9.4f} "
                   f"{r['normalized']:11.2e} {r['max_relative']:9.2e} {r['zero_ref_abs']:9.2e} {r['unit']:>4}  "
                   f"{r['status']}")
         else:
-            print(f"{r['freq_hz']:8.0f}  {r['output']:45} {exc:>16}  {r['status']}")
+            print(f"{kind:>8} {f:>8}  {r['output']:45} {curve:>22}  {r['status']}")
     if not rows:
         print("no comparisons")
     if args.json:

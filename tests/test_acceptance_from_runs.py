@@ -28,7 +28,8 @@ def write_run(root: Path, frequencies, ports=None, unit="Pa", axes=None, metadat
     """frequencies: {freq_hz: {output_id: (shape, flat_values)}} as a worker output folder."""
     folder = root / "frequencies"
     folder.mkdir(parents=True)
-    for index, (freq, outputs) in enumerate(sorted(frequencies.items())):
+    items = sorted(frequencies.items()) if isinstance(frequencies, dict) else list(frequencies)
+    for index, (freq, outputs) in enumerate(items):
         stem = f"{index:06d}"
         quantities = []
         with zipfile.ZipFile(folder / f"{stem}.npz", "w") as archive:
@@ -153,3 +154,35 @@ def test_synthesized_output_checks_the_port_set(tmp_path):
     assert acceptance.main([str(same), str(ref)]) == 0
     assert acceptance.main([str(other), str(ref)]) == 1
     assert acceptance.main([str(swapped), str(ref)]) == 1
+
+
+def test_frequency_response_uses_its_own_maximum(tmp_path):
+    # REVIEW-27-19b782d P1: at observation 0 the 1 Pa at 1 kHz is the maximum of its frequency
+    # response; +0.5 dB there passes the polar (-40 dB in the arc) but must fail the response
+    up = 10 ** (0.5 / 20)
+    ref = write_run(tmp_path / "ref", {1000.0: {"p": ((1, 2), [1, 100])}, 2000.0: {"p": ((1, 2), [0.8, 90])}},
+                    ports=["E"])
+    cand = write_run(tmp_path / "cand", {1000.0: {"p": ((1, 2), [up, 100])}, 2000.0: {"p": ((1, 2), [0.8, 90])}},
+                     ports=["E"])
+    rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref))
+    polar = [r["status"] for r in rows if r["kind"] == "polar"]
+    response = {r["curve"]: r["status"] for r in rows if r["kind"] == "response"}
+    assert polar == ["pass", "pass"]
+    assert response == {"E@0": "fail", "E@1": "pass"}
+    assert acceptance.main([str(cand), str(ref)]) == 1
+    assert acceptance.main([str(cand), str(ref), "--curves", "polar"]) == 0
+
+
+def test_repeated_frequency_is_checked_per_sweep_point(tmp_path):
+    # REVIEW-27-19b782d P2: two sweep points at 1 kHz; the failing first one must not be overwritten
+    ref = write_run(tmp_path / "ref", [(1000.0, {"p": ((1, 1), [1])}), (1000.0, {"p": ((1, 1), [1])})], ports=["E"])
+    cand = write_run(tmp_path / "cand", [(1000.0, {"p": ((1, 1), [2])}), (1000.0, {"p": ((1, 1), [1])})], ports=["E"])
+    rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref), kinds=("polar",))
+    assert [(r["sweep_index"], r["max_relative"]) for r in rows] == [(0, 1.0), (1, 0.0)]
+    assert acceptance.main([str(cand), str(ref)]) == 1
+    # different sweep sequences with a repeated frequency are not paired
+    other = write_run(tmp_path / "other", [(1000.0, {"p": ((1, 1), [1])}), (2000.0, {"p": ((1, 1), [1])})],
+                      ports=["E"])
+    rows = acceptance.evaluate(acceptance._load(other), acceptance._load(ref))
+    assert rows[0]["status"] == "repeated frequencies with different sweep grids"
+    assert acceptance.main([str(other), str(ref)]) == 1
