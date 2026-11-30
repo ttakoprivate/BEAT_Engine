@@ -1,0 +1,329 @@
+import importlib.util
+import json
+import struct
+import zipfile
+from pathlib import Path
+
+
+def load_script(name):
+    path = Path(__file__).resolve().parents[1] / "scripts" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+acceptance = load_script("acceptance_from_runs")
+
+
+def _npy(values, shape):
+    header = repr({"descr": "<c16", "fortran_order": False, "shape": tuple(shape)}).encode("latin1")
+    pad = 64 - (10 + len(header) + 1) % 64
+    header += b" " * pad + b"\n"
+    body = b"".join(struct.pack("<dd", complex(v).real, complex(v).imag) for v in values)
+    return b"\x93NUMPY\x01\x00" + struct.pack("<H", len(header)) + header + body
+
+
+def write_run(root: Path, frequencies, ports=None, unit="Pa", axes=None, metadata=None, target_id=None,
+              quantity=None):
+    """frequencies: {freq_hz: {output_id: (shape, flat_values)}} as a worker output folder."""
+    folder = root / "frequencies"
+    folder.mkdir(parents=True)
+    items = sorted(frequencies.items()) if isinstance(frequencies, dict) else list(frequencies)
+    for index, (freq, outputs) in enumerate(items):
+        stem = f"{index:06d}"
+        quantities = []
+        with zipfile.ZipFile(folder / f"{stem}.npz", "w") as archive:
+            for k, (qid, (shape, flat)) in enumerate(outputs.items()):
+                key = f"q{k:04d}"
+                archive.writestr(key + ".npy", _npy(flat, shape))
+                q = {"id": qid, "key": key, "unit": unit, "shape": list(shape)}
+                if axes is not None:
+                    q["axes"] = axes
+                if metadata is not None:
+                    q["metadata"] = metadata
+                if target_id is not None:
+                    q["target_id"] = target_id
+                if quantity is not None:
+                    q["quantity"] = quantity
+                quantities.append(q)
+        meta = {"arrays_file": f"{stem}.npz", "freq_hz": freq, "quantities": quantities}
+        if ports is not None:
+            meta["excitation_port_ids"] = ports
+        (folder / f"{stem}.json").write_text(json.dumps(meta))
+    return root
+
+
+def test_reads_npz_and_passes_identical_runs(tmp_path):
+    data = {1000.0: {"p": ((2, 3), [1, 0.5j, 0.1, 2, 1, 0.2])}}
+    ref = write_run(tmp_path / "ref", data)
+    cand = write_run(tmp_path / "cand", data)
+    assert acceptance.main([str(cand), str(ref)]) == 0
+
+
+def test_incomplete_candidate_fails(tmp_path):
+    # REVIEW-27-628d6e4 P1: reference has p, q at 1 and 2 kHz, candidate only p at 1 kHz
+    full = {"p": ((1, 2), [1, 2]), "q": ((1, 2), [1, 3])}
+    ref = write_run(tmp_path / "ref", {1000.0: full, 2000.0: full})
+    cand = write_run(tmp_path / "cand", {1000.0: {"p": ((1, 2), [1, 2])}})
+    rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref))
+    assert sum(r["status"] == "missing" for r in rows) == 3
+    assert acceptance.main([str(cand), str(ref)]) == 1
+
+
+def test_empty_comparison_fails():
+    assert acceptance.exit_code([]) == 1
+
+
+def test_non_finite_candidate_fails(tmp_path):
+    ref = write_run(tmp_path / "ref", {1000.0: {"p": ((1, 1), [1])}})
+    cand = write_run(tmp_path / "cand", {1000.0: {"p": ((1, 1), [float("nan")])}})
+    rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref))
+    assert rows[0]["status"] == "non-finite or empty"
+    assert acceptance.main([str(cand), str(ref)]) == 1
+
+
+def test_one_row_per_excitation(tmp_path):
+    # candidate [1, -1] against [1, 1] as two excitations: complex errors 0 and 2 separately
+    ref = write_run(tmp_path / "ref", {1000.0: {"p": ((2, 1), [1, 1])}})
+    cand = write_run(tmp_path / "cand", {1000.0: {"p": ((2, 1), [1, -1])}})
+    rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref))
+    assert [r["max_relative"] for r in rows] == [0.0, 2.0]
+    assert [r["curve"] for r in rows] == ["excitation[0]", "excitation[1]"]
+
+
+
+def test_reference_zero_is_undecided_without_tolerance(tmp_path):
+    ref = write_run(tmp_path / "ref", {1000.0: {"p": ((1, 2), [1, 0])}})
+    cand = write_run(tmp_path / "cand", {1000.0: {"p": ((1, 2), [1, 10])}})
+    assert acceptance.main([str(cand), str(ref)]) == 2
+    assert acceptance.main([str(cand), str(ref), "--zero-abs-tolerance", "1e-3"]) == 1
+    assert acceptance.main([str(cand), str(ref), "--zero-abs-tolerance", "20"]) == 0
+
+
+def test_excitations_matched_by_port_id(tmp_path):
+    # REVIEW-27-42216ad P1: same array, ports in another order -> compared per port, not per index
+    data = {1000.0: {"p": ((2, 1), [1, 2])}}
+    ref = write_run(tmp_path / "ref", data, ports=["L", "R"])
+    swapped = write_run(tmp_path / "swapped", data, ports=["R", "L"])
+    rows = acceptance.evaluate(acceptance._load(swapped), acceptance._load(ref))
+    assert [r["curve"] for r in rows] == ["L", "R"]
+    assert [r["max_relative"] for r in rows] == [1.0, 0.5]
+    assert acceptance.main([str(swapped), str(ref)]) == 1
+    # same values in the right order pass; other port sets are not compared
+    reordered = write_run(tmp_path / "reordered", {1000.0: {"p": ((2, 1), [2, 1])}}, ports=["R", "L"])
+    assert acceptance.main([str(reordered), str(ref)]) == 0
+    other = write_run(tmp_path / "other", data, ports=["L", "X"])
+    assert acceptance.evaluate(acceptance._load(other), acceptance._load(ref))[0]["status"].startswith("excitation ports")
+    unknown = write_run(tmp_path / "unknown", data)
+    assert acceptance.main([str(unknown), str(ref)]) == 1
+
+
+def test_unit_axes_and_metadata_must_match(tmp_path):
+    data = {1000.0: {"p": ((1, 2), [1, 2])}}
+    ref = write_run(tmp_path / "ref", data, unit="Pa")
+    kpa = write_run(tmp_path / "kpa", data, unit="kPa")
+    assert acceptance.evaluate(acceptance._load(kpa), acceptance._load(ref))[0]["status"].startswith("unit")
+    assert acceptance.main([str(kpa), str(ref)]) == 1
+    ref_m = write_run(tmp_path / "ref_m", data, metadata={"source_ids": ["a", "b"]})
+    cand_m = write_run(tmp_path / "cand_m", data, metadata={"source_ids": ["b", "a"]})
+    assert acceptance.main([str(cand_m), str(ref_m)]) == 1
+
+
+def test_each_source_curve_has_its_own_maximum(tmp_path):
+    # REVIEW-27-42216ad P2: [excitation, radiation_source, observation]; weak source [1, 1] Pa,
+    # strong [100, 100] Pa, sum [101, 101] Pa; +0.5 dB at the weak source's maximum must fail
+    axes = ["excitation", "radiation_source", "observation"]
+    up = 10 ** (0.5 / 20)
+    ref = write_run(tmp_path / "ref", {1000.0: {"r": ((1, 3, 2), [1, 1, 100, 100, 101, 101])}},
+                    ports=["E"], axes=axes)
+    cand = write_run(tmp_path / "cand", {1000.0: {"r": ((1, 3, 2), [up, 1, 100, 100, 100 + up, 101])}},
+                     ports=["E"], axes=axes)
+    rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref))
+    assert [r["curve"] for r in rows] == ["E,radiation_source[0]", "E,radiation_source[1]",
+                                          "E,radiation_source[2]"]
+    assert [r["status"] for r in rows] == ["fail", "pass", "pass"]
+    assert abs(rows[0]["main_db"] - 0.5) < 1e-9
+    assert acceptance.main([str(cand), str(ref)]) == 1
+
+
+def test_synthesized_output_checks_the_port_set(tmp_path):
+    # REVIEW-27-7d7a8f6: an output without an excitation axis (weighted superposition) belongs to
+    # its port set: same numbers from [L, X] instead of [L, R] must not pass
+    data = {1000.0: {"exterior_pressure": ((2,), [1, 2])}}
+    meta = {"synthesized_excitation_count": 2}
+    ref = write_run(tmp_path / "ref", data, ports=["L", "R"], axes=["observation"], metadata=meta)
+    same = write_run(tmp_path / "same", data, ports=["L", "R"], axes=["observation"], metadata=meta)
+    other = write_run(tmp_path / "other", data, ports=["L", "X"], axes=["observation"], metadata=meta)
+    swapped = write_run(tmp_path / "swapped", data, ports=["R", "L"], axes=["observation"], metadata=meta)
+    assert acceptance.main([str(same), str(ref)]) == 0
+    assert acceptance.main([str(other), str(ref)]) == 1
+    assert acceptance.main([str(swapped), str(ref)]) == 1
+
+
+def test_frequency_response_uses_its_own_maximum(tmp_path):
+    # REVIEW-27-19b782d P1: at observation 0 the 1 Pa at 1 kHz is the maximum of its frequency
+    # response; +0.5 dB there passes the polar (-40 dB in the arc) but must fail the response
+    up = 10 ** (0.5 / 20)
+    ref = write_run(tmp_path / "ref", {1000.0: {"p": ((1, 2), [1, 100])}, 2000.0: {"p": ((1, 2), [0.8, 90])}},
+                    ports=["E"])
+    cand = write_run(tmp_path / "cand", {1000.0: {"p": ((1, 2), [up, 100])}, 2000.0: {"p": ((1, 2), [0.8, 90])}},
+                     ports=["E"])
+    rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref))
+    polar = [r["status"] for r in rows if r["kind"] == "polar"]
+    response = {r["curve"]: r["status"] for r in rows if r["kind"] == "response"}
+    assert polar == ["pass", "pass"]
+    assert response == {"E@0": "fail", "E@1": "pass"}
+    assert acceptance.main([str(cand), str(ref)]) == 1
+    assert acceptance.main([str(cand), str(ref), "--curves", "polar"]) == 0
+
+
+def test_repeated_frequency_is_checked_per_sweep_point(tmp_path):
+    # REVIEW-27-19b782d P2: two sweep points at 1 kHz; the failing first one must not be overwritten
+    ref = write_run(tmp_path / "ref", [(1000.0, {"p": ((1, 1), [1])}), (1000.0, {"p": ((1, 1), [1])})], ports=["E"])
+    cand = write_run(tmp_path / "cand", [(1000.0, {"p": ((1, 1), [2])}), (1000.0, {"p": ((1, 1), [1])})], ports=["E"])
+    rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref), kinds=("polar",))
+    assert [(r["sweep_index"], r["max_relative"]) for r in rows] == [(0, 1.0), (1, 0.0)]
+    assert acceptance.main([str(cand), str(ref)]) == 1
+    # different sweep sequences with a repeated frequency are not paired
+    other = write_run(tmp_path / "other", [(1000.0, {"p": ((1, 1), [1])}), (2000.0, {"p": ((1, 1), [1])})],
+                      ports=["E"])
+    rows = acceptance.evaluate(acceptance._load(other), acceptance._load(ref))
+    assert rows[0]["status"] == "repeated frequencies with different sweep grids"
+    assert acceptance.main([str(other), str(ref)]) == 1
+
+
+def test_response_refuses_a_changing_point_layout(tmp_path):
+    # REVIEW-27-a0fbb0a P1: points A, B at 1 kHz but B, A at 2 kHz; a series by array position would
+    # join different places, so the frequency response of that output is not evaluated
+    up = 10 ** (0.5 / 20)
+    ab = {"points_m": [[10, 0, 0], [0, 10, 0]]}
+    ba = {"points_m": [[0, 10, 0], [10, 0, 0]]}
+    ref = tmp_path / "ref"
+    cand = tmp_path / "cand"
+    for root, first in ((ref, 1), (cand, up)):
+        write_run(root / "f1", {1000.0: {"r": ((1, 2), [first, 100])}}, ports=["E"], metadata=ab)
+        write_run(root / "f2", {2000.0: {"r": ((1, 2), [90, 0.8])}}, ports=["E"], metadata=ba)
+        (root / "frequencies").mkdir()
+        (root / "f1" / "frequencies" / "000000.json").rename(root / "frequencies" / "000000.json")
+        (root / "f1" / "frequencies" / "000000.npz").rename(root / "frequencies" / "000000.npz")
+        meta = json.loads((root / "f2" / "frequencies" / "000000.json").read_text())
+        meta["arrays_file"] = "000001.npz"
+        (root / "frequencies" / "000001.json").write_text(json.dumps(meta))
+        (root / "f2" / "frequencies" / "000000.npz").rename(root / "frequencies" / "000001.npz")
+    rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref))
+    assert [r["status"] for r in rows if r["kind"] == "response"] == ["point layout changes over the sweep"]
+    assert acceptance.main([str(cand), str(ref)]) == 1
+
+
+def test_json_report_is_strict(tmp_path):
+    # REVIEW-27-a0fbb0a P2: response rows carry null for the frequency, infinite levels a string
+    data = {1000.0: {"p": ((1, 2), [1, 2])}, 2000.0: {"p": ((1, 2), [1, 2])}}
+    ref = write_run(tmp_path / "ref", data, ports=["E"])
+    same = write_run(tmp_path / "same", data, ports=["E"])
+    out = tmp_path / "report.json"
+    assert acceptance.main([str(same), str(ref), "--json", str(out)]) == 0
+    rows = json.loads(out.read_text(), parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+    assert any(r["kind"] == "response" and r["freq_hz"] is None for r in rows)
+    zero = write_run(tmp_path / "zero", {1000.0: {"p": ((1, 2), [0, 2])}, 2000.0: {"p": ((1, 2), [1, 2])}},
+                     ports=["E"])
+    assert acceptance.main([str(zero), str(ref), "--json", str(out)]) == 1
+    rows = json.loads(out.read_text(), parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+    assert any(r.get("main_db") == "inf" for r in rows)
+
+
+def test_target_and_quantity_must_match(tmp_path):
+    # REVIEW-27-11a3dd8: same output id and values, but another observation target
+    data = {1000.0: {"pressure": ((1, 2), [1, 100])}, 2000.0: {"pressure": ((1, 2), [0.8, 90])}}
+    common = {"ports": ["E"], "axes": ["excitation", "observation"], "quantity": "exterior_pressure"}
+    ref = write_run(tmp_path / "ref", data, target_id="domain:A", **common)
+    same = write_run(tmp_path / "same", data, target_id="domain:A", **common)
+    other = write_run(tmp_path / "other", data, target_id="domain:B", **common)
+    assert acceptance.main([str(same), str(ref)]) == 0
+    rows = acceptance.evaluate(acceptance._load(other), acceptance._load(ref))
+    assert all(r["status"].startswith("target") for r in rows)
+    assert acceptance.main([str(other), str(ref)]) == 1
+    velocity = write_run(tmp_path / "velocity", data, target_id="domain:A", **{**common, "quantity": "velocity"})
+    assert acceptance.main([str(velocity), str(ref)]) == 1
+
+
+def test_metadata_numbers_compare_at_float32_precision(tmp_path):
+    # real h343 runs (#20): represented_area_m2 written in Float32 by one run, Float64 by the other
+    data = {1000.0: {"v": ((1, 2), [1, 2])}}
+    ref = write_run(tmp_path / "ref", data, ports=["E"], metadata={"represented_area_m2": [0.001757157267576635]})
+    f32 = write_run(tmp_path / "f32", data, ports=["E"], metadata={"represented_area_m2": [0.0017571575]})
+    off = write_run(tmp_path / "off", data, ports=["E"], metadata={"represented_area_m2": [0.0018]})
+    assert acceptance.main([str(f32), str(ref)]) == 0
+    assert acceptance.main([str(off), str(ref)]) == 1
+
+
+def test_response_refuses_a_target_change_over_the_sweep(tmp_path):
+    # REVIEW-27-a334c0b P1: targets A, B, A at 1, 1.5, 2 kHz under one output id
+    up = 10 ** (0.5 / 20)
+    ref, cand = tmp_path / "ref", tmp_path / "cand"
+    steps = [(1000.0, "A", [1, 100], [up, 100]), (1500.0, "B", [100, 90], [100, 90]), (2000.0, "A", [0.8, 90], [0.8, 90])]
+    for i, (f, target, r, c) in enumerate(steps):
+        for root, values in ((ref, r), (cand, c)):
+            part = write_run(root / f"part{i}", {f: {"p": ((1, 2), values)}}, ports=["E"], target_id=target)
+            (root / "frequencies").mkdir(exist_ok=True)
+            meta = json.loads((part / "frequencies" / "000000.json").read_text())
+            meta["arrays_file"] = f"{i:06d}.npz"
+            (root / "frequencies" / f"{i:06d}.json").write_text(json.dumps(meta))
+            (part / "frequencies" / "000000.npz").rename(root / "frequencies" / f"{i:06d}.npz")
+    rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref))
+    assert [r["status"] for r in rows if r["kind"] == "response"] == ["point layout changes over the sweep"]
+    assert acceptance.main([str(cand), str(ref)]) == 1
+
+
+def test_integer_metadata_compare_exactly(tmp_path):
+    # REVIEW-27-a334c0b P2: interface offsets / counts are discrete partition data
+    data = {1000.0: {"n": ((1, 4), [1, 1, 1, 1])}}
+    ref = write_run(tmp_path / "ref", data, ports=["E"],
+                    metadata={"interface_offsets": [0, 300000], "interface_counts": [300000, 300006]})
+    moved = write_run(tmp_path / "moved", data, ports=["E"],
+                      metadata={"interface_offsets": [0, 300003], "interface_counts": [300003, 300003]})
+    same = write_run(tmp_path / "same", data, ports=["E"],
+                     metadata={"interface_offsets": [0, 300000], "interface_counts": [300000, 300006]})
+    assert acceptance.main([str(moved), str(ref)]) == 1
+    assert acceptance.main([str(same), str(ref)]) == 0
+    floaty = write_run(tmp_path / "floaty", data, ports=["E"],
+                       metadata={"interface_offsets": [0.0, 300000.0], "interface_counts": [300000, 300006]})
+    assert acceptance.main([str(floaty), str(ref)]) == 1
+
+
+def test_coordinates_written_as_integers_are_physical(tmp_path):
+    # REVIEW-27-66f166c: points_m [[10,0,0],...] and [[10.0,0.0,0.0],...] are the same points
+    data = {1000.0: {"r": ((1, 2), [1, 100])}, 2000.0: {"r": ((1, 2), [0.8, 90])}}
+    ref = write_run(tmp_path / "ref", data, ports=["E"], metadata={"points_m": [[10, 0, 0], [0, 10, 0]]})
+    cand = write_run(tmp_path / "cand", data, ports=["E"],
+                     metadata={"points_m": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0]]})
+    assert acceptance.main([str(cand), str(ref)]) == 0
+    moved = write_run(tmp_path / "moved", data, ports=["E"], metadata={"points_m": [[10, 0, 0], [0, 11, 0]]})
+    assert acceptance.main([str(moved), str(ref)]) == 1
+    assert acceptance._is_discrete("interface_offsets") and acceptance._is_discrete("physical_driver_orbit_counts")
+    assert not acceptance._is_discrete("points_m") and not acceptance._is_discrete("represented_area_m2")
+
+
+def test_close_points_swapped_over_the_sweep_are_refused(tmp_path):
+    # REVIEW-27-bab4ae8: A = 10 m, B = 10.00006103515625 m (64 Float32 steps apart), order A,B at
+    # 1 kHz and B,A at 2 kHz: a swap, not the same layout
+    up = 10 ** (0.5 / 20)
+    a, b = [10, 0, 0], [10.00006103515625, 0, 0]
+    ref, cand = tmp_path / "ref", tmp_path / "cand"
+    steps = [(1000.0, [a, b], [1, 100], [up, 100]), (2000.0, [b, a], [90, 0.8], [90, 0.8])]
+    for i, (f, points, r, c) in enumerate(steps):
+        for root, values in ((ref, r), (cand, c)):
+            part = write_run(root / f"part{i}", {f: {"p": ((1, 2), values)}}, ports=["E"],
+                             metadata={"points_m": points})
+            (root / "frequencies").mkdir(exist_ok=True)
+            meta = json.loads((part / "frequencies" / "000000.json").read_text())
+            meta["arrays_file"] = f"{i:06d}.npz"
+            (root / "frequencies" / f"{i:06d}.json").write_text(json.dumps(meta))
+            (part / "frequencies" / "000000.npz").rename(root / "frequencies" / f"{i:06d}.npz")
+    rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref))
+    assert [r["status"] for r in rows if r["kind"] == "response"] == ["point layout changes over the sweep"]
+    assert acceptance.main([str(cand), str(ref)]) == 1
+    # across the two runs a location is exact too: B written for A in the candidate is refused
+    near = write_run(tmp_path / "near", {1000.0: {"p": ((1, 2), [1, 100])}}, ports=["E"], metadata={"points_m": [b, a]})
+    same = write_run(tmp_path / "same", {1000.0: {"p": ((1, 2), [1, 100])}}, ports=["E"], metadata={"points_m": [a, b]})
+    assert acceptance.main([str(near), str(same)]) == 1

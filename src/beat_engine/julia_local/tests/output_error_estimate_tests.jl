@@ -61,6 +61,65 @@ end
     end
 end
 
+@testset "issue #25 d: block-scaled bound, same statement in other units, still covering" begin
+    # Driver unknowns in other units (columns × s, values ÷ s; s a power of two so the Float32 factor
+    # scales exactly, like Pa ↔ kPa): with blocks the relative bound of the drivers is the same,
+    # without blocks (one global norm) it grows with s although the true error does not.
+    setprecision(BigFloat, 160) do
+        for condition in (1e3, 1e5), seed in 1:2
+            rng = MersenneTwister(200 + seed)
+            dense, m = oe_fixture(rng, 100, 8; condition)
+            n = size(dense, 1); drivers = (m + 1):n
+            rhs = randn(rng, ComplexF64, n, 2)
+            for (name, make) in (("split", d -> OE.SplitRefinedLU(oe_split(d, m))),
+                                 ("dense", d -> OE.RefinedDenseLU(copy(d))))
+                relative = Dict{Tuple{Float64,Bool},Matrix{Float64}}()
+                for s in (1.0, 2.0^12), blocked in (false, true)
+                    scaled = copy(dense); scaled[:, drivers] .*= s
+                    exact = Complex{BigFloat}.(scaled) \ Complex{BigFloat}.(rhs)
+                    factorization = make(scaled)
+                    factorization.unknown_blocks = blocked ? [1:m, drivers] : nothing
+                    x = factorization \ rhs
+                    @test all(factorization.estimate_direction_check)
+                    truth = Float64.(abs.(Complex{BigFloat}.(x) .- exact))
+                    @test all(factorization.error_bound .>= truth)
+                    relative[(s, blocked)] = factorization.error_bound[drivers, :] ./ abs.(x[drivers, :])
+                end
+                # equal up to the rounding of the refinement steps (a few %), not the factor ~s of one global norm
+                @test relative[(2.0^12, true)] ≈ relative[(1.0, true)] rtol = 0.05
+                @test all(relative[(1.0, true)] .<= relative[(1.0, false)] .* (1 + 1e-12))
+                condition > 1e3 &&
+                    @test maximum(relative[(2.0^12, false)]) > 100 * maximum(relative[(2.0^12, true)])
+            end
+        end
+    end
+    # the partition is validated; the coupled build falls back to one block on an invalid layout
+    @test OE.BeatEngineCoupled._estimate_blocks([1:2, 5:6], 6) == [1:2, 5:6, 3:4]
+    @test_throws ArgumentError OE.BeatEngineCoupled._estimate_blocks([1:3, 3:4], 4)
+    @test OE._coupled_unknown_blocks(6, (1:0, 1:4, 5:5, 6:6)) == [1:4, 5:5, 6:6]
+    @test isnothing(OE._coupled_unknown_blocks(6, (1:4, 4:6)))
+    @test isnothing(OE._coupled_unknown_blocks(6, (1:7,)))
+end
+
+@testset "REVIEW-27-628d6e4 P2: a large rounding of another equation reaches every entry" begin
+    # Reviewer's 4×4 case: M = I, ρ = ‖I - A‖∞ = 0.25 exactly; the defect of equation 1 rounds from
+    # -1 to 0. Without the Neumann tail of the rounding term entry 2 got 1.95e-14 against a true
+    # error of 0.125.
+    A = ComplexF64[1 0 0.25 0; -0.125 1 0 0; 0 0 1 0; 0 0 0 0.75]
+    x = reshape(ComplexF64[1, 1, 2.0^55, 1], :, 1)
+    b = reshape(ComplexF64[2.0^53, 0.875, 2.0^55, 0.75 + 2.0^-45], :, 1)
+    r = b - A * x
+    f = OE._residual_rounding(b, abs.(A) * abs.(x), 4)
+    truth = Float64.(abs.(BigFloat.(real.(A)) \ BigFloat.(real.(b)) - BigFloat.(real.(x))))
+    @test truth[2] == 0.125
+    for blocks in ([1:4], [1:1, 2:2, 3:3, 4:4], nothing)
+        _, checked, bound = OE._dense_error_estimate(identity, y -> A * y, x, r, b;
+                                                     apply_adjoint=identity, rounding=f, blocks)
+        @test checked == [true]
+        @test all(bound[:, 1] .>= truth)
+    end
+end
+
 @testset "output estimates per field and excitation, diagnostics and hint" begin
     rng = MersenneTwister(7)
     dense, m = oe_fixture(rng, 80, 6)

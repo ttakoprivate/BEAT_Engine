@@ -227,12 +227,13 @@ mutable struct RefinedDenseLU
     output_estimates::Union{Nothing,Dict{Symbol,Matrix{Float64}}}   # set by the coupled solve
     field_input_bounds::Union{Nothing,NamedTuple}   # set by the coupled solve, see _store_field_input_bounds!
     fallback_refinement_steps::Int     # most Float64 refinement steps after the fallback (any solve)
+    unknown_blocks::Union{Nothing,Vector{UnitRange{Int}}}   # see SplitRefinedLU
 end
 
 function RefinedDenseLU(matrix::Matrix{ComplexF64})
     all(isfinite, matrix) || throw(ArgumentError("dense coupled matrix has non-finite entries"))
     tolerance = _dense_componentwise_enabled() ? _dense_componentwise_tolerance(size(matrix, 1)) : NaN
-    refined = RefinedDenseLU(matrix, opnorm(matrix, Inf), nothing, nothing, 0, nothing, NaN, NaN, tolerance, Float64[], Bool[], zeros(0, 0), nothing, nothing, 0)
+    refined = RefinedDenseLU(matrix, opnorm(matrix, Inf), nothing, nothing, 0, nothing, NaN, NaN, tolerance, Float64[], Bool[], zeros(0, 0), nothing, nothing, 0, nothing)
     if maximum(abs, matrix; init=0.0) > floatmax(Float32)
         _dense_fall_back!(refined, "an entry is outside the Float32 range")
     else
@@ -298,7 +299,8 @@ function Base.:\(factorization::RefinedDenseLU, rhs::AbstractVecOrMat)
         x, b = _as_matrix(solution), _as_matrix(target)
         rounding = _residual_rounding(b, _dense_abs_product(factorization.matrix, x), size(x, 1))
         factorization.estimated_error, factorization.estimate_direction_check, factorization.error_bound =
-            _dense_error_estimate(apply, multiply, x, _as_matrix(residual), b; apply_adjoint, rounding)
+            _dense_error_estimate(apply, multiply, x, _as_matrix(residual), b; apply_adjoint, rounding,
+                                  blocks=factorization.unknown_blocks)
     else
         factorization.estimated_error, factorization.estimate_direction_check = Float64[], Bool[]
         factorization.error_bound = zeros(0, 0)
@@ -391,6 +393,18 @@ end
 # owner sets the threshold) or is unknown. The estimate is a complex error, so a phase flip at equal
 # level counts fully. Solver error for the assembled system only: the Float32 assembly error (step 4)
 # is not included, so nothing is released automatically on this basis.
+
+# Blocks of unknowns of one physical kind for the componentwise bound (issue #25 d): the given
+# ranges if they are disjoint and inside 1:n, else `nothing` (one block, the former bound).
+function _coupled_unknown_blocks(n::Integer, ranges)
+    blocks = UnitRange{Int}[r for r in ranges if !isempty(r)]
+    covered = falses(n)
+    for b in blocks
+        (first(b) >= 1 && last(b) <= n && !any(view(covered, b))) || return nothing
+        covered[b] .= true
+    end
+    return blocks
+end
 
 function _output_error_hint_threshold()
     raw = strip(get(ENV, "BLAB_OUTPUT_ERROR_HINT", ""))
@@ -3035,6 +3049,8 @@ function build_condensed_coupled_system(
         bem_range = 1:bem_count
         acoustic_system_count = bem_count
     end
+    # retained FEM pressures p_Γ are unknowns of their own only without interface elimination
+    gamma_unknowns = interface_elimination == :none ? gamma_range : (1:0)
     mechanical_range = transducer_count == 0 ?
                        (1:0) :
                        ((acoustic_system_count + 1):(acoustic_system_count + transducer_count))
@@ -3261,6 +3277,9 @@ function build_condensed_coupled_system(
         lu!(coupled)
     end
     coupled = nothing
+    hasproperty(factorization, :unknown_blocks) &&
+        (factorization.unknown_blocks = _coupled_unknown_blocks(size(factorization, 1),
+            (gamma_unknowns, bem_range, flux_range, mechanical_range, electrical_range)))
     coupled_factorization_s = (time_ns() - coupled_factorization_started) / 1.0e9
 
     return (
