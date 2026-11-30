@@ -118,22 +118,32 @@ def _curves(shape, flat):
 METADATA_RTOL = 1e-5   # numbers in metadata carry the run's precision (Float32 vs Float64)
 
 
-def _same_metadata(a, b):
-    """Equal ids, strings, integers and structure; floating-point numbers equal within METADATA_RTOL
-    (e.g. represented areas written in Float32 by one run and Float64 by the other)."""
+_DISCRETE_SUFFIXES = ("offsets", "offset", "counts", "count", "index", "indices", "ids", "id")
+
+
+def _is_discrete(key):
+    """Partition and index data by field name (interface_offsets, interface_counts,
+    physical_driver_orbit_counts, ..._indices, ..._ids): compared exactly. Everything else numeric
+    is physical (areas, points_m, ...) and compared within METADATA_RTOL, 10 and 10.0 alike."""
+    return key is not None and key.lower().split("_")[-1] in _DISCRETE_SUFFIXES
+
+
+def _same_metadata(a, b, key=None):
+    """Equal ids, strings and structure; discrete fields (by name) exactly; other numbers within
+    METADATA_RTOL (Float32 vs Float64 writing; REVIEW-27-a334c0b P2, REVIEW-27-66f166c)."""
     if isinstance(a, bool) or isinstance(b, bool):
-        return a == b
-    if isinstance(a, int) or isinstance(b, int):
-        # integers are discrete data (mesh indices, offsets, counts): exact (REVIEW-27-a334c0b P2)
         return type(a) is type(b) and a == b
-    if isinstance(a, float) and isinstance(b, float):
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        if _is_discrete(key):
+            return type(a) is type(b) and a == b
+        a, b = float(a), float(b)
         if not (math.isfinite(a) and math.isfinite(b)):
             return a == b or (math.isnan(a) and math.isnan(b))
         return abs(a - b) <= METADATA_RTOL * max(abs(a), abs(b))
     if isinstance(a, dict) and isinstance(b, dict):
-        return a.keys() == b.keys() and all(_same_metadata(a[k], b[k]) for k in a)
+        return a.keys() == b.keys() and all(_same_metadata(a[k], b[k], k) for k in a)
     if isinstance(a, list) and isinstance(b, list):
-        return len(a) == len(b) and all(_same_metadata(x, y) for x, y in zip(a, b))
+        return len(a) == len(b) and all(_same_metadata(x, y, key) for x, y in zip(a, b))
     return a == b
 
 
@@ -264,9 +274,9 @@ def evaluate(candidate, reference, zero_abs_tolerance=None, kinds=("polar", "res
         # same (REVIEW-27-a0fbb0a P1, REVIEW-27-a334c0b P1)
         layout, changed = {}, set()
         for _, _, qid, ref, _ in aligned:
-            key = (tuple(ref.shape), json.dumps(ref.axes), json.dumps(ref.metadata, sort_keys=True),
-                   ref.target_id, ref.quantity, ref.unit)     # REVIEW-27-a334c0b P1
-            if layout.setdefault(qid, key) != key:
+            key = (tuple(ref.shape), json.dumps(ref.axes), ref.target_id, ref.quantity, ref.unit)
+            first = layout.setdefault(qid, (key, ref.metadata))   # REVIEW-27-a334c0b P1
+            if first[0] != key or not _same_metadata(first[1], ref.metadata):
                 changed.add(qid)
         for qid in sorted(changed):
             result.append({"kind": "response", "freq_hz": None, "sweep_index": None, "output": qid, "unit": "",

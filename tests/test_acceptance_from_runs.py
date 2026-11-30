@@ -289,3 +289,16 @@ def test_integer_metadata_compare_exactly(tmp_path):
     floaty = write_run(tmp_path / "floaty", data, ports=["E"],
                        metadata={"interface_offsets": [0.0, 300000.0], "interface_counts": [300000, 300006]})
     assert acceptance.main([str(floaty), str(ref)]) == 1
+
+
+def test_coordinates_written_as_integers_are_physical(tmp_path):
+    # REVIEW-27-66f166c: points_m [[10,0,0],...] and [[10.0,0.0,0.0],...] are the same points
+    data = {1000.0: {"r": ((1, 2), [1, 100])}, 2000.0: {"r": ((1, 2), [0.8, 90])}}
+    ref = write_run(tmp_path / "ref", data, ports=["E"], metadata={"points_m": [[10, 0, 0], [0, 10, 0]]})
+    cand = write_run(tmp_path / "cand", data, ports=["E"],
+                     metadata={"points_m": [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0]]})
+    assert acceptance.main([str(cand), str(ref)]) == 0
+    moved = write_run(tmp_path / "moved", data, ports=["E"], metadata={"points_m": [[10, 0, 0], [0, 11, 0]]})
+    assert acceptance.main([str(moved), str(ref)]) == 1
+    assert acceptance._is_discrete("interface_offsets") and acceptance._is_discrete("physical_driver_orbit_counts")
+    assert not acceptance._is_discrete("points_m") and not acceptance._is_discrete("represented_area_m2")
