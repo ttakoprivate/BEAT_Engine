@@ -21,17 +21,17 @@
     22
   ],
   "lease": {
-    "holder": "work-mx2xbq48-tmh3paygtme",
-    "acquired_at": "2026-11-30T07:05:33.944Z",
-    "expires_at": "2026-11-30T09:19:02.228Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 52
   },
   "last_completed_run": {
-    "id": "work-mx29i18o-7fae7jqkgor",
-    "started_at": "2026-11-29T19:58:37.512Z",
-    "completed_at": "2026-11-29T20:00:42.759Z",
-    "status": "reviewed_revised_roadmap",
-    "source_commit": "f386aa379f6dd656aa7265eed004570e45ce64b4",
+    "id": "work-mx2xbq48-tmh3paygtme",
+    "started_at": "2026-11-30T07:05:33.944Z",
+    "completed_at": "2026-11-30T07:51:04.752Z",
+    "status": "published_sampled_residual_adapter_and_reviewed_output_diagnostics",
+    "source_commit": "292cb3edbc30b141df177408ed6538cfdeeca662",
     "checked_heads": {
       "9": "ffb3600d684247832e8ad68a2fb8fb8165e3750e",
       "14": "b2b756da7076cab3b32a63c822ec91af36a7e6ce",
@@ -39,24 +39,34 @@
       "19": "f958cc0fdc467a598219448311a03cb0712c7823",
       "22": "df4d4a1a3ab20cc65519d6bf976e536edfe2b1f0",
       "23": "a4ed93d1945fdf5e6653220fb7de06a1a0e82976",
-      "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426"
+      "27": "628d6e4bb85c4562cfd02ffc051f7101c3b78719",
+      "28": "292cb3edbc30b141df177408ed6538cfdeeca662",
+      "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
+      "memory-fork": "f386aa379f6dd656aa7265eed004570e45ce64b4"
     },
-    "source_changes": false,
+    "source_changes": true,
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 9,
-        "review_id": 6104547884,
+        "pr": 28,
+        "issue": 25,
+        "commit": "292cb3edbc30b141df177408ed6538cfdeeca662",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/28",
+        "issue_comment": "https://github.com/ttakoprivate/BEAT_Engine/issues/25#issuecomment-7271953555"
+      },
+      {
+        "pr": 27,
+        "commit": "628d6e4bb85c4562cfd02ffc051f7101c3b78719",
+        "review_id": 6108493442,
         "review_state": "CHANGES_REQUESTED",
-        "commit": "ffb3600d684247832e8ad68a2fb8fb8165e3750e",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/9#pullrequestreview-6104547884"
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/27#pullrequestreview-6108493442"
       }
     ],
-    "evidence": "Documentation only. Five arithmetic tests passed, zero skips. Eligible frequency coverage with four missing predictions: 1/5 vs reported 1/1. Synthetic surrogate transfer gives 0.82785 dB vs 0.00869 dB bound inferred from small system. Conditional error combination verified.",
+    "evidence": "PR28 Linux CPU Julia 1.12.6: reference 2482 passed, calibration 235, indicator 52, all exit 0. 2 kHz complex pointwise maxima per physical field and excitation recorded in PR28; maximum across both was 0.0003506747, exact Neumann zeros 0 Pa/m. PR27 reference 2482, output estimates 1178, acceptance 265, split 326 passed + 3 marked broken, pytest 256 passed + 1 Windows skip, ruff clean. 3 Python and 8 independent Julia checks reproduced reported issues; four-equation ComplexF64 rounding case gave 1.95225e-14 bound vs 0.125 true in BigFloat. Initial concurrent gates exit 137, sequential retries passed. No GPU qualification or performance measurements.",
     "pending": [
-      "Issue25: await response to proposed responsibility split and design; then implement assigned opt-in components in separate PRs.",
-      "Issue20: owner retains Float32 for h343 at 2–20 kHz; actual production assembly-indicator comparison and cost remain open.",
-      "PR19 awaits separate ROM-gate PR from #24. PR9 awaits corrected coverage denominator and a target-applicable surrogate bound. Issue11: PR17 merged. Issue12 awaits VACS input."
+      "PR28: independent review; issue25: Claude owns production integration, polar correction and Metal factor lifecycle.",
+      "PR27: actionable findings on missing/invalid acceptance data, per-excitation reporting and cross-equation transport of residual rounding. Await changes.",
+      "PR9 and PR19: outstanding previous reviews; issue24 remains separate. Issue12: awaits VACS inputs. Issue11: PR17 merged. Hardware-specific follow-up and project-wide accuracy remain open."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
