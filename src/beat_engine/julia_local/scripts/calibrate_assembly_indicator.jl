@@ -79,6 +79,12 @@ function calibrate()
         @test_throws DimensionMismatch sampled_residual(mixed, ref, excitations, states[1:1])
         @test_throws DimensionMismatch sampled_residual(mixed, ref, excitations, states;
             sample=draw, stored_residual=(rows, states) -> zeros(length(rows)))
+        function low_precision_residual(rows, states)
+            matrix_rows = ComplexF32.(mixed.factorization.matrix[rows, :])
+            return stack(s -> ComplexF32.(s.rhs[rows]) - matrix_rows * ComplexF32.(s.x), states)
+        end
+        @test_throws ArgumentError sampled_residual(mixed, ref, excitations, states;
+            sample=draw, stored_residual=low_precision_residual)
         @test_throws ArgumentError sampled_residual(mixed, ref, excitations, states; bem_budget=true)
     end
     for (name, excitation) in (("voltage", voltage), ("velocity", velocity))

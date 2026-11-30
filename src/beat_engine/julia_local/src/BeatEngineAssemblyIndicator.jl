@@ -270,7 +270,9 @@ By default sample BEM rows uniformly without replacement and take every driver r
 Pass an explicit sample from `sample_equations` to reuse a draw or stratify differently.
 For other stored-matrix backends supply `stored_residual(rows, states)` returning a host
 matrix of the stored residuals at exactly those rows, in that order, for all columns.
-The callback must retain stored coefficients and evaluate the products in ComplexF64.
+For GPU storage, copy the sampled coefficient rows to the host and evaluate the products
+and RHS subtraction in ComplexF64 there. Return a matrix with ComplexF64 elements;
+widening a residual after a Float32 calculation cannot recover the lost precision.
 """
 function sampled_residual(mixed, reference, excitations, states;
                           bem_budget=32, rng=Random.default_rng(), sample=nothing, stored_residual=nothing)
@@ -303,6 +305,8 @@ function sampled_residual(mixed, reference, excitations, states;
     end
     mixed_defects isa AbstractMatrix && size(mixed_defects) == (length(rows), k) ||
         throw(DimensionMismatch("Expected stored residuals of size (sampled rows, excitations)."))
+    eltype(mixed_defects) === ComplexF64 ||
+        throw(ArgumentError("Stored residuals must be computed and returned in ComplexF64."))
     equations = reference_rows(reference, rows)
     residual = Matrix{ComplexF64}(undef, length(rows), k)
     for (j, (excitation, state)) in enumerate(zip(excitations, states))
