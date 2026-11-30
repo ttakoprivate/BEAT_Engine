@@ -2,7 +2,7 @@
 
 Ziel des Besitzers: Line-Array- und Hornsimulationen bis 20 kHz mit großen Netzen (z. B. zwei Hörner, 300 mm
 Höhe bei λ/12 und 16 kHz; 40 Treiber in einem 1300-mm-Schlitz), auf Mac (Metal) und gemieteter CUDA-GPU, mit
-nachweisbarer Genauigkeit statt Raten. Details und Messwerte: `docs/FMM_PLAN.md` auf `hmatrix-dev`.
+nachweisbarer Genauigkeit statt Raten. Details und Messwerte: [`docs/FMM_PLAN.md` auf `hmatrix-dev`, fester Stand `143e756`](https://github.com/ttakoprivate/BEAT_Engine/blob/143e756139ac0f8d771ff355b3ae5851b95be426/docs/FMM_PLAN.md).
 
 Zuständigkeit: **C** = Claude (hat als Einziger Zugriff auf den Mac des Besitzers), **G** = ChatGPT (Linux/CPU),
 **B** = Besitzer (Entscheidungen, GPU-Kosten, Merge). Aufgaben für ChatGPT tragen das Label **`aufgabe-chatgpt`** (danach filtert die automatische Übernahme). Das Label `chatgpt` aus `docs/COLLABORATION.md` existiert ebenfalls und kennzeichnet Zuständigkeit, löst aber keine automatische Übernahme aus.
@@ -13,7 +13,7 @@ Zuständigkeit: **C** = Claude (hat als Einziger Zugriff auf den Mac des Besitze
 |---|---|
 | Speicher-Fork (Metal, CUDA, Split-Verfeinerung) | fertig; Float32-Standardpfad 10–20 kHz, h343: Pegelabweichung (nur Betrag) ≤ 0,08 dB gegenüber Float64, auch in Nullstellen; der maximale komplexe relative Fehler je Ausgabe wird mit Schritt 2 nachgereicht |
 | Solverdiagnose (Fehlerschätzung des Lösers) | PR #2, Approve von G für `8722d12` |
-| H-Matrix-Prototyp (`hmatrix-dev`) | PR #3, dritte Review-Runde; Speicher 28 % / 16 % / 9 % des dichten Systems bei 11k / 22k / 43k, Build 30–130 s auf dem Mac |
+| H-Matrix-Prototyp (`hmatrix-dev`) | PR #3, dritte Review-Runde; **Speicher der H-Matrix** (c64, ohne Löser und Prozess) 28 % / 16 % / 9 % der dichten Matrix bei 11k / 22k / 43k, nicht zu verwechseln mit dem Spitzen-RSS des Prozesses (6,2 / 16,7 / 21,4 GB, [Messbericht](https://github.com/ttakoprivate/BEAT_Engine/blob/143e756139ac0f8d771ff355b3ae5851b95be426/docs/FMM_PLAN.md#L214-L220)); Gesamtaufbau auf dem Mac (Metal) 30 s (11k) und 63 s (22k) nach der Rekompressionsoptimierung, 157 s (43k) davor ([Metal-Aufbau](https://github.com/ttakoprivate/BEAT_Engine/blob/143e756139ac0f8d771ff355b3ae5851b95be426/docs/FMM_PLAN.md#L253-L264)). Alle Zeiten sind **dokumentierte Einzelmessungen** ohne abwechselnde Wiederholungen, Median und Spannweite, also keine Leistungsaussage nach `docs/Benchmarking.md` |
 
 ## Schritte
 
@@ -55,9 +55,13 @@ Auswertung (eindeutig, alles aus der Float64-Referenz):
   Float64-Assemblierung, sofern dessen Schranke wie folgt validiert ist. Konstruktion und Unabhängigkeit stehen im Bericht.
 - **Validierte Fehlerschranke:** je Ausgabe und Anregung eine komplexe relative Schranke ε_ref der Ersatzreferenz
   gegenüber der wahren Float64-Lösung, die **für das Zielsystem selbst gilt** (dessen Netz, Frequenzen, Ausgaben und
-  Anregungen), z. B. eine a-posteriori-Schranke aus dem Float64-Residuum des Zielsystems mit einer auf diesem System
-  ermittelten Konditions- bzw. Stabilitätsabschätzung, oder ein auf dem Zielsystem durchgeführter Konvergenznachweis
-  (Folge strenger werdender Toleranzen mit begründeter Extrapolation). Ein Fehler, der auf einem kleineren Netz gemessen
+  Anregungen) und **unabhängig abgesichert** ist, also auch einen konstanten (systematischen) Fehleranteil erfasst,
+  z. B. eine a-posteriori-Schranke aus dem Residuum gegen den **unabhängig in Float64 assemblierten** Operator des
+  Zielsystems (zeilenblockweise, out-of-core) zusammen mit einer auf diesem System ermittelten Konditions- bzw.
+  Stabilitätsabschätzung. Eine Folge strenger werdender Toleranzen desselben Verfahrens ist **keine Schranke**, sondern nur
+  eine Konvergenzdiagnose: Ein gemeinsamer systematischer Fehler bleibt darin unsichtbar (Gegenbeispiel aus dem Review zu
+  `f35fe86`: dicht 1 Pa, Folge 1,0201 → 1,020001 → 1,02000001 Pa, letzte Änderung 0,00000099 Pa, wahrer Fehler
+  2,000001 %). Ein Fehler, der auf einem kleineren Netz gemessen
   wurde, **überträgt sich nicht** auf das Zielsystem (Gegenbeispiel im Review zu `ffb3600`: auf dem kleinen System
   0,0999 % < ε = 0,1 %, im erweiterten System tatsächlich 0,83 dB statt höchstens 0,0087 dB). Die Dichtrechnung auf dem
   kleineren Netz desselben Typs (beobachteter Fehler ≤ ε_ref bei der höchsten geforderten Frequenz) ist daher nur ein
@@ -67,6 +71,17 @@ Auswertung (eindeutig, alles aus der Float64-Referenz):
   bestanden nur, wenn die komplexe Schranke e die komplexe Freigabeschranke aus Schritt 2 einhält (Beispiel: e_obs = 0,8 %,
   ε_ref = 0,3 % → e ≤ 1,1024 %; bei einer Schranke von 1 % bleibt die Abnahme offen) **und** die dB-Schranke die Klassengrenze einhält (Beispiel: Ersatz −0,04 dB, Kandidat weitere −0,08 dB →
   beobachtet 0,08 dB, wahr 0,12 dB; mit ε_ref ≥ 0,46 % ergibt die Schranke ≥ 0,12 dB und deckt den Fall ab).
+- **Absolute Schranke und Nullwerte:** die validierte Schranke wird je Punkt, Ausgabe und Anregung **absolut** in der
+  Einheit der Ausgabe angegeben, η_ref ≥ |p_ersatz − p_wahr| (z. B. Pa); die relative Schranke folgt daraus nur, wo
+  |p_ersatz| > η_ref: ε_ref = η_ref / (|p_ersatz| − η_ref). Wo |p_ersatz| ≤ η_ref, kann die wahre Referenz null sein;
+  dort gilt allein die absolute Prüfung |p_kand − p_ersatz| + η_ref ≤ absolute Toleranz (für die Nullfall-Regel oben
+  0,01·M_min mit M_min = max über die Kurve von (|p_ersatz| − η_ref)). Gegenbeispiel aus dem Review zu `f35fe86`: wahr
+  0 Pa, Ersatz 0,003 Pa, Kandidat 0,012 Pa, η_ref = 0,003 Pa → beobachtet 0,009 Pa, gesichert 0,012 Pa > Toleranz
+  0,010 Pa → nicht bestanden.
+- **Nur eingegrenzte Größen:** Lassen sich M, die Pegelklasse oder der Nullstatus eines Punkts aus der Ersatzreferenz nur
+  eingrenzen, gilt ein Punkt nur dann als bestanden, wenn die Prüfung für **alle** mit der Schranke verträglichen
+  Referenzen besteht (M zwischen M_min und M_max = max(|p_ersatz| + η_ref), jede verträgliche Klasse, Null und Nicht-Null);
+  sonst bleibt die Entscheidung offen (keine Abnahme).
 - **Pegelklasse:** M und die Maske werden aus der Ersatzreferenz gebildet; Punkte, deren Klasse innerhalb der Schranke
   ε_ref wechseln könnte (|L_ref + 20 dB| ≤ 20·log10(1/(1 − ε_ref)) + 20·log10(1 + ε_ref)), werden der strengeren
   0,1-dB-Klasse zugeordnet.
@@ -75,7 +90,7 @@ Auswertung (eindeutig, alles aus der Float64-Referenz):
 Gesamt bis Schritt 7: etwa 3–4 Wochen. Schritte 4 und 5 laufen parallel bei G, Schritt 9 nach der Entscheidung in #12.
 
 **Genauigkeitsmaß für alle numerischen Abnahmen:** maximaler komplexer relativer Fehler je physikalischer Ausgabe
-und Anregung gegenüber der unabhängig assemblierten Float64-Dichtlösung; **einzige Ausnahme** ist Schritt 8, wenn die dichte Float64-Lösung nicht in den Speicher passt: dort gilt die Ersatzreferenz mit validierter Schranke nach den Regeln unter „Ersatzreferenz“ (Kombination e ≤ e_obs + ε_ref·(1 + e_obs)). Pegelangaben in dB sind nur eine Ergänzung
+und Anregung gegenüber der unabhängig assemblierten Float64-Dichtlösung; **einzige Ausnahme** ist Schritt 8, wenn die dichte Float64-Lösung nicht in den Speicher passt: dort gilt die Ersatzreferenz mit validierter Schranke nach den Regeln unter „Ersatzreferenz“ (Kombination e ≤ e_obs + ε_ref·(1 + e_obs), bei möglicher Nullreferenz die absolute Prüfung |p_kand − p_ersatz| + η_ref). Pegelangaben in dB sind nur eine Ergänzung
 (+1 Pa und −1 Pa haben 0 dB Pegeldifferenz, aber 200 % komplexen Fehler). Ist die Referenz exakt null, wird der
 absolute Fehler mit Einheit angegeben.
 
