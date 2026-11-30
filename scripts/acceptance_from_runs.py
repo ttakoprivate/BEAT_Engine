@@ -9,9 +9,12 @@ in deeper nulls (criterion 1 dB), the normalized error max|Δ|/max|ref|, the lar
 complex relative error, and |Δ| at exact reference zeros (in the output's unit; it passes only under
 --zero-abs-tolerance, else the row is undecided). Every (frequency, output) of the reference must be
 present in the candidate with the same shape; a missing one, non-finite values or an empty
-comparison fail. Exit 0 only if every row passes (1: a row fails or is missing, 2: undecided rows).
+comparison fail, and so do a different unit, different axes or quantity metadata (component /
+source ids) or a different set of excitation ports; excitations in another order are matched by
+port id. Each curve (index of all axes but the last, e.g. excitation × radiation source) is judged
+against its own maximum. Exit 0 only if every row passes (1: a row fails or is missing, 2: undecided rows).
 Standard library only (no NumPy): the .npy members are parsed directly (complex64/complex128/
-float32/float64, little endian, C order); the first array axis is the excitation.
+float32/float64, little endian, C order).
 """
 
 import argparse
@@ -45,53 +48,118 @@ def _read_npy(data: bytes):
     return shape, flat
 
 
+class Quantity:
+    """One output of one frequency: values (row-major), shape, unit, axes, metadata, port ids."""
+
+    def __init__(self, shape, flat, unit, axes, metadata, ports):
+        self.shape, self.flat, self.unit, self.axes, self.metadata, self.ports = \
+            shape, flat, unit, axes, metadata, ports
+
+    @property
+    def has_excitation_axis(self):
+        return len(self.shape) >= 2 and (not self.axes or self.axes[0] == "excitation")
+
+
 def _load(run: Path):
     out = {}
     for meta_path in sorted((run / "frequencies").glob("*.json")):
         meta = json.loads(meta_path.read_text())
+        ports = meta.get("excitation_port_ids")
         with zipfile.ZipFile(meta_path.parent / meta["arrays_file"]) as archive:
             arrays = {}
             for q in meta["quantities"]:
                 shape, flat = _read_npy(archive.read(q["key"] + ".npy"))
-                arrays[q["id"]] = (shape, flat, q.get("unit", ""))
+                arrays[q["id"]] = Quantity(shape, flat, q.get("unit", ""), q.get("axes"),
+                                           q.get("metadata"), ports)
         out[float(meta["freq_hz"])] = arrays
     return out
 
 
-def _columns(shape, flat):
-    """Split into excitations (first axis) of points."""
-    if len(shape) < 2:
-        return [flat]
-    rows = shape[0]
-    per = len(flat) // rows
-    return [flat[r * per:(r + 1) * per] for r in range(rows)]
+def _curves(shape, flat):
+    """Curves along the last axis, one per index of all leading axes (excitation, radiation source,
+    ...): [(leading index tuple, values)]. Each curve has its own maximum."""
+    if len(shape) <= 1:
+        return [((), list(flat))]
+    points = shape[-1]
+    leading = shape[:-1]
+    curves = []
+    for c in range(math.prod(leading)):
+        index, rest = [], c
+        for size in reversed(leading):
+            index.append(rest % size)
+            rest //= size
+        curves.append((tuple(reversed(index)), flat[c * points:(c + 1) * points]))
+    return curves
+
+
+def _align(cand: Quantity, ref: Quantity):
+    """Candidate values in the reference's excitation order, or (None, reason)."""
+    if cand.unit != ref.unit:
+        return None, f"unit {cand.unit!r} vs {ref.unit!r}"
+    if cand.axes != ref.axes:
+        return None, f"axes {cand.axes} vs {ref.axes}"
+    if cand.metadata != ref.metadata:
+        return None, "metadata differ (component / source ids)"
+    if cand.shape != ref.shape:
+        return None, f"shape {cand.shape} vs {ref.shape}"
+    if not ref.has_excitation_axis:
+        return cand.flat, None
+    if ref.ports is None and cand.ports is None:
+        return cand.flat, None
+    if ref.ports is None or cand.ports is None:
+        return None, "excitation port ids missing in one run"
+    if len(set(ref.ports)) != len(ref.ports) or sorted(cand.ports) != sorted(ref.ports) \
+            or len(ref.ports) != ref.shape[0]:
+        return None, f"excitation ports {cand.ports} vs {ref.ports}"
+    per = len(cand.flat) // cand.shape[0]
+    position = {port: i for i, port in enumerate(cand.ports)}
+    flat = []
+    for port in ref.ports:
+        i = position[port]
+        flat.extend(cand.flat[i * per:(i + 1) * per])
+    return flat, None
+
+
+def _curve_label(index, ref: Quantity):
+    if not index:
+        return "-"
+    parts = []
+    for axis, i in enumerate(index):
+        name = ref.axes[axis] if ref.axes and axis < len(ref.axes) else \
+            ("excitation" if axis == 0 and ref.has_excitation_axis else f"axis{axis}")
+        if name == "excitation" and ref.ports:
+            parts.append(str(ref.ports[i]))
+        else:
+            parts.append(f"{name}[{i}]")
+    return ",".join(parts)
 
 
 def evaluate(candidate, reference, zero_abs_tolerance=None):
-    """One row per frequency, output and excitation of the reference grid."""
+    """One row per frequency, output and curve (excitation and further leading axes) of the
+    reference grid; the points of a curve are its last axis."""
     floor = 10 ** (-FLOOR_DB / 20)
     result = []
     for f in sorted(reference):
-        for qid, (shape, ref_flat, unit) in reference[f].items():
-            base = {"freq_hz": f, "output": qid, "unit": unit}
+        for qid, ref in reference[f].items():
+            base = {"freq_hz": f, "output": qid, "unit": ref.unit}
             if f not in candidate or qid not in candidate[f]:
-                result.append({**base, "excitation": None, "status": "missing"})
+                result.append({**base, "curve": None, "status": "missing"})
                 continue
-            c_shape, cand_flat, _ = candidate[f][qid]
-            if c_shape != shape:
-                result.append({**base, "excitation": None, "status": f"shape {c_shape} vs {shape}"})
+            cand_flat, reason = _align(candidate[f][qid], ref)
+            if reason is not None:
+                result.append({**base, "curve": None, "status": reason})
                 continue
-            for e, (cand, ref) in enumerate(zip(_columns(shape, cand_flat), _columns(shape, ref_flat))):
-                row = {**base, "excitation": e, "main_db": 0.0, "null_db": 0.0, "normalized": 0.0,
-                       "max_relative": 0.0, "zero_ref_abs": 0.0}
-                values = list(cand) + list(ref)
-                if not ref or not all(math.isfinite(v.real) and math.isfinite(v.imag) for v in values):
+            for (index, cand), (_, refc) in zip(_curves(ref.shape, cand_flat), _curves(ref.shape, ref.flat)):
+                row = {**base, "curve": _curve_label(index, ref), "main_db": 0.0, "null_db": 0.0,
+                       "normalized": 0.0, "max_relative": 0.0, "zero_ref_abs": 0.0}
+                values = list(cand) + list(refc)
+                if not refc or not all(math.isfinite(v.real) and math.isfinite(v.imag) for v in values):
                     row["status"] = "non-finite or empty"
                     result.append(row)
                     continue
-                peak = max(abs(v) for v in ref)
+                peak = max(abs(v) for v in refc)
                 worst = 0.0
-                for p, r in zip(cand, ref):
+                for p, r in zip(cand, refc):
                     a, delta = abs(r), abs(p - r)
                     worst = max(worst, delta)
                     if a == 0:
@@ -114,7 +182,7 @@ def evaluate(candidate, reference, zero_abs_tolerance=None):
     for f in sorted(candidate):
         for qid in candidate[f]:
             if f not in reference or qid not in reference[f]:
-                result.append({"freq_hz": f, "output": qid, "unit": "", "excitation": None,
+                result.append({"freq_hz": f, "output": qid, "unit": "", "curve": None,
                                "status": "not in reference"})
     return result
 
@@ -134,16 +202,16 @@ def main(argv=None):
     parser.add_argument("--json", type=Path)
     args = parser.parse_args(argv)
     rows = evaluate(_load(args.candidate), _load(args.reference), args.zero_abs_tolerance)
-    print(f"{'f [Hz]':>8}  {'output':45} {'exc':>4} {'dB ≥-20':>9} {'dB null':>9} {'max|Δ|/max':>11} "
+    print(f"{'f [Hz]':>8}  {'output':45} {'curve':>16} {'dB ≥-20':>9} {'dB null':>9} {'max|Δ|/max':>11} "
           f"{'max rel':>9} {'|Δ| at 0':>9}  status")
     for r in rows:
-        exc = "-" if r["excitation"] is None else str(r["excitation"])
+        exc = "-" if r["curve"] is None else r["curve"]
         if "main_db" in r:
-            print(f"{r['freq_hz']:8.0f}  {r['output']:45} {exc:>4} {r['main_db']:9.4f} {r['null_db']:9.4f} "
+            print(f"{r['freq_hz']:8.0f}  {r['output']:45} {exc:>16} {r['main_db']:9.4f} {r['null_db']:9.4f} "
                   f"{r['normalized']:11.2e} {r['max_relative']:9.2e} {r['zero_ref_abs']:9.2e} {r['unit']:>4}  "
                   f"{r['status']}")
         else:
-            print(f"{r['freq_hz']:8.0f}  {r['output']:45} {exc:>4}  {r['status']}")
+            print(f"{r['freq_hz']:8.0f}  {r['output']:45} {exc:>16}  {r['status']}")
     if not rows:
         print("no comparisons")
     if args.json:

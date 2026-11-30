@@ -24,7 +24,7 @@ def _npy(values, shape):
     return b"\x93NUMPY\x01\x00" + struct.pack("<H", len(header)) + header + body
 
 
-def write_run(root: Path, frequencies):
+def write_run(root: Path, frequencies, ports=None, unit="Pa", axes=None, metadata=None):
     """frequencies: {freq_hz: {output_id: (shape, flat_values)}} as a worker output folder."""
     folder = root / "frequencies"
     folder.mkdir(parents=True)
@@ -35,8 +35,15 @@ def write_run(root: Path, frequencies):
             for k, (qid, (shape, flat)) in enumerate(outputs.items()):
                 key = f"q{k:04d}"
                 archive.writestr(key + ".npy", _npy(flat, shape))
-                quantities.append({"id": qid, "key": key, "unit": "Pa", "shape": list(shape)})
+                q = {"id": qid, "key": key, "unit": unit, "shape": list(shape)}
+                if axes is not None:
+                    q["axes"] = axes
+                if metadata is not None:
+                    q["metadata"] = metadata
+                quantities.append(q)
         meta = {"arrays_file": f"{stem}.npz", "freq_hz": freq, "quantities": quantities}
+        if ports is not None:
+            meta["excitation_port_ids"] = ports
         (folder / f"{stem}.json").write_text(json.dumps(meta))
     return root
 
@@ -76,7 +83,8 @@ def test_one_row_per_excitation(tmp_path):
     cand = write_run(tmp_path / "cand", {1000.0: {"p": ((2, 1), [1, -1])}})
     rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref))
     assert [r["max_relative"] for r in rows] == [0.0, 2.0]
-    assert [r["excitation"] for r in rows] == [0, 1]
+    assert [r["curve"] for r in rows] == ["excitation[0]", "excitation[1]"]
+
 
 
 def test_reference_zero_is_undecided_without_tolerance(tmp_path):
@@ -85,3 +93,49 @@ def test_reference_zero_is_undecided_without_tolerance(tmp_path):
     assert acceptance.main([str(cand), str(ref)]) == 2
     assert acceptance.main([str(cand), str(ref), "--zero-abs-tolerance", "1e-3"]) == 1
     assert acceptance.main([str(cand), str(ref), "--zero-abs-tolerance", "20"]) == 0
+
+
+def test_excitations_matched_by_port_id(tmp_path):
+    # REVIEW-27-42216ad P1: same array, ports in another order -> compared per port, not per index
+    data = {1000.0: {"p": ((2, 1), [1, 2])}}
+    ref = write_run(tmp_path / "ref", data, ports=["L", "R"])
+    swapped = write_run(tmp_path / "swapped", data, ports=["R", "L"])
+    rows = acceptance.evaluate(acceptance._load(swapped), acceptance._load(ref))
+    assert [r["curve"] for r in rows] == ["L", "R"]
+    assert [r["max_relative"] for r in rows] == [1.0, 0.5]
+    assert acceptance.main([str(swapped), str(ref)]) == 1
+    # same values in the right order pass; other port sets are not compared
+    reordered = write_run(tmp_path / "reordered", {1000.0: {"p": ((2, 1), [2, 1])}}, ports=["R", "L"])
+    assert acceptance.main([str(reordered), str(ref)]) == 0
+    other = write_run(tmp_path / "other", data, ports=["L", "X"])
+    assert acceptance.evaluate(acceptance._load(other), acceptance._load(ref))[0]["status"].startswith("excitation ports")
+    unknown = write_run(tmp_path / "unknown", data)
+    assert acceptance.main([str(unknown), str(ref)]) == 1
+
+
+def test_unit_axes_and_metadata_must_match(tmp_path):
+    data = {1000.0: {"p": ((1, 2), [1, 2])}}
+    ref = write_run(tmp_path / "ref", data, unit="Pa")
+    kpa = write_run(tmp_path / "kpa", data, unit="kPa")
+    assert acceptance.evaluate(acceptance._load(kpa), acceptance._load(ref))[0]["status"].startswith("unit")
+    assert acceptance.main([str(kpa), str(ref)]) == 1
+    ref_m = write_run(tmp_path / "ref_m", data, metadata={"source_ids": ["a", "b"]})
+    cand_m = write_run(tmp_path / "cand_m", data, metadata={"source_ids": ["b", "a"]})
+    assert acceptance.main([str(cand_m), str(ref_m)]) == 1
+
+
+def test_each_source_curve_has_its_own_maximum(tmp_path):
+    # REVIEW-27-42216ad P2: [excitation, radiation_source, observation]; weak source [1, 1] Pa,
+    # strong [100, 100] Pa, sum [101, 101] Pa; +0.5 dB at the weak source's maximum must fail
+    axes = ["excitation", "radiation_source", "observation"]
+    up = 10 ** (0.5 / 20)
+    ref = write_run(tmp_path / "ref", {1000.0: {"r": ((1, 3, 2), [1, 1, 100, 100, 101, 101])}},
+                    ports=["E"], axes=axes)
+    cand = write_run(tmp_path / "cand", {1000.0: {"r": ((1, 3, 2), [up, 1, 100, 100, 100 + up, 101])}},
+                     ports=["E"], axes=axes)
+    rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref))
+    assert [r["curve"] for r in rows] == ["E,radiation_source[0]", "E,radiation_source[1]",
+                                          "E,radiation_source[2]"]
+    assert [r["status"] for r in rows] == ["fail", "pass", "pass"]
+    assert abs(rows[0]["main_db"] - 0.5) < 1e-9
+    assert acceptance.main([str(cand), str(ref)]) == 1
