@@ -102,15 +102,22 @@ def _align(cand: Quantity, ref: Quantity):
         return None, "metadata differ (component / source ids)"
     if cand.shape != ref.shape:
         return None, f"shape {cand.shape} vs {ref.shape}"
-    if not ref.has_excitation_axis:
-        return cand.flat, None
+    # the port set belongs to every output, also to one synthesized from weighted excitations
+    # without an excitation axis of its own (REVIEW-27-7d7a8f6)
     if ref.ports is None and cand.ports is None:
         return cand.flat, None
     if ref.ports is None or cand.ports is None:
         return None, "excitation port ids missing in one run"
-    if len(set(ref.ports)) != len(ref.ports) or sorted(cand.ports) != sorted(ref.ports) \
-            or len(ref.ports) != ref.shape[0]:
+    if len(set(ref.ports)) != len(ref.ports) or len(set(cand.ports)) != len(cand.ports) \
+            or sorted(cand.ports) != sorted(ref.ports):
         return None, f"excitation ports {cand.ports} vs {ref.ports}"
+    if not ref.has_excitation_axis:
+        # a synthesized output: its weights follow the port order, so the order must agree too
+        if cand.ports != ref.ports:
+            return None, f"synthesized from ports in another order: {cand.ports} vs {ref.ports}"
+        return cand.flat, None
+    if len(ref.ports) != ref.shape[0]:
+        return None, f"excitation axis of {ref.shape[0]} for {len(ref.ports)} ports"
     per = len(cand.flat) // cand.shape[0]
     position = {port: i for i, port in enumerate(cand.ports)}
     flat = []

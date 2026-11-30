@@ -139,3 +139,17 @@ def test_each_source_curve_has_its_own_maximum(tmp_path):
     assert [r["status"] for r in rows] == ["fail", "pass", "pass"]
     assert abs(rows[0]["main_db"] - 0.5) < 1e-9
     assert acceptance.main([str(cand), str(ref)]) == 1
+
+
+def test_synthesized_output_checks_the_port_set(tmp_path):
+    # REVIEW-27-7d7a8f6: an output without an excitation axis (weighted superposition) belongs to
+    # its port set: same numbers from [L, X] instead of [L, R] must not pass
+    data = {1000.0: {"exterior_pressure": ((2,), [1, 2])}}
+    meta = {"synthesized_excitation_count": 2}
+    ref = write_run(tmp_path / "ref", data, ports=["L", "R"], axes=["observation"], metadata=meta)
+    same = write_run(tmp_path / "same", data, ports=["L", "R"], axes=["observation"], metadata=meta)
+    other = write_run(tmp_path / "other", data, ports=["L", "X"], axes=["observation"], metadata=meta)
+    swapped = write_run(tmp_path / "swapped", data, ports=["R", "L"], axes=["observation"], metadata=meta)
+    assert acceptance.main([str(same), str(ref)]) == 0
+    assert acceptance.main([str(other), str(ref)]) == 1
+    assert acceptance.main([str(swapped), str(ref)]) == 1
