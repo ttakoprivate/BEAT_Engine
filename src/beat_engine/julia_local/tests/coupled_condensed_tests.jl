@@ -1,5 +1,6 @@
 include(joinpath(@__DIR__, "coupled_condensed_test_setup.jl"))
 include(joinpath(@__DIR__, "condensed_backend_tests.jl"))
+include(joinpath(@__DIR__, "cuda_condensed_host_tests.jl"))
 
 @testset "ROCm automatic transducer condensation preserves existing cache layouts" begin
     select = BeatEngineCoupled._rocm_transducer_condensation_enabled

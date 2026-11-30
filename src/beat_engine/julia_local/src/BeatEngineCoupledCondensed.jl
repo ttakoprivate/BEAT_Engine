@@ -106,6 +106,22 @@ function _schur_block_width(requested::Int, retained_count::Int)
 end
 
 """
+`BLAB_CUDA_CONDENSED=off|on` (default `off`, issue #21): route CUDA coupled solves through this
+condensed solver like Metal -- BEM operators assembled on the GPU (combined A and compact C) and
+downloaded once, FEM condensation and interface elimination on the host, the dense ComplexF32 LU on
+the GPU with host refinement. `off` keeps the established cuDSS path in `BeatEngineCoupled`. With
+`on`, CUDA takes the Metal defaults of every unset condensed switch.
+"""
+function _cuda_condensed_enabled()
+    value = lowercase(strip(get(ENV, "BLAB_CUDA_CONDENSED", "off")))
+    value in ("on", "off") || error("Unsupported BLAB_CUDA_CONDENSED value: $value. Expected on or off.")
+    return value == "on"
+end
+
+# The backend whose defaults an unset switch takes: CUDA on the condensed path behaves like Metal.
+_defaults_backend(bem_backend::Symbol) = bem_backend == :cuda && _cuda_condensed_enabled() ? :metal : bem_backend
+
+"""
     _coupled_mode(name, bem_backend=:cpu; metal_default=:auto, cpu_default=:off) -> :off | :on | :auto
 
 Resolve a condensed-coupled optimization switch.
@@ -122,6 +138,7 @@ precondition `auto` and `on` behave the same.
 """
 function _coupled_mode(name::AbstractString, bem_backend::Symbol=:cpu; metal_default::Symbol=:auto,
                        cpu_default::Symbol=:off)
+    bem_backend = _defaults_backend(bem_backend)
     value = lowercase(strip(get(ENV, name, "")))
     isempty(value) && return bem_backend == :metal ? metal_default : bem_backend == :cpu ? cpu_default : :off
     value in ("1", "on", "true", "yes") && return :on
@@ -140,6 +157,7 @@ A named choice (`BLAB_COUPLED_FEM_SOLVER`, `BLAB_COUPLED_INTERFACE_MASS_SOLVER`)
 backend's default, otherwise one of `choices`.
 """
 function _coupled_choice(name::AbstractString, bem_backend::Symbol, choices, cpu_default::Symbol, metal_default::Symbol)
+    bem_backend = _defaults_backend(bem_backend)
     value = lowercase(strip(get(ENV, name, "")))
     isempty(value) && return bem_backend == :metal ? metal_default : cpu_default
     Symbol(value) in choices && return Symbol(value)
@@ -383,6 +401,7 @@ function dense_solver_diagnostics(system)
     diagnostics = _dense_solver_diagnostics(system)
     merge!(diagnostics, _output_estimate_diagnostics(system))
     hasproperty(system, :dense_lhs_adopted) && (diagnostics["dense_lhs_adopted"] = system.dense_lhs_adopted)
+    hasproperty(system, :dense_lu_device) && (diagnostics["dense_lu_device"] = system.dense_lu_device)
     return diagnostics
 end
 
@@ -2231,8 +2250,9 @@ function prepare_condensed_coupled_cache(
 ) where {T<:AbstractFloat}
     # The condensed solver's linear algebra is CPU-only; the BEM operators may
     # come from the CPU or from Metal, which hands them back as host matrices.
-    bem_backend in (:cpu, :metal) ||
-        error("Condensed coupled BEM backend must be :cpu or :metal; got $bem_backend.")
+    # CUDA (BLAB_CUDA_CONDENSED=on) downloads its combined A and C the same way.
+    _condensed_backend_supported(bem_backend) ||
+        error("Condensed coupled BEM backend must be :cpu or :metal, or :cuda with BLAB_CUDA_CONDENSED=on; got $bem_backend.")
     base = prepare_coupled_cache(
         fem_mesh,
         bem_mesh,
@@ -2268,6 +2288,8 @@ function prepare_condensed_coupled_cache(
         identity_p1_dp0=base.identity_p1_dp0,
         field_cache=base.field_cache,
     )
+    bem_backend == :cuda && length(orders) > 1 && error(
+        "The condensed CUDA path supports one regular quadrature order per sweep (regular_quadrature_mode=fixed).")
     for order in orders
         order == quadrature_order && continue
         bundles[order] = _condensed_quadrature_bundle(
@@ -2372,7 +2394,7 @@ function _stage_overlap_enabled(bem_backend::Symbol)
     requested == "off" && return false
     Threads.nthreads() > 1 || return false
     requested == "on" && return true
-    return bem_backend == :metal
+    return bem_backend in (:metal, :cuda)
 end
 
 """
@@ -2500,7 +2522,20 @@ With a `combined_identity` (`_condensed_bem_assembly_plan`), Metal instead assem
 Burton-Miller A and C directly, returned as `(combined=...,)` device storage.
 """
 function _assemble_condensed_bem_operators(bem_mesh, prepared, wavenumber, singular_order::Int; combined_identity=nothing,
-                                           adopt_order::Int=0)
+                                           adopt_order::Int=0, active_columns=nothing)
+    if prepared.bem_backend == :cuda
+        # Combined A and (compact) C on the GPU, downloaded once and freed there before anything
+        # else is allocated on the device; the condensed algebra below is host code.
+        device = _cuda_condensed_assemble(bem_mesh, prepared, wavenumber; active_columns=active_columns)
+        cuda = _cuda_condensed_module()
+        host = try
+            _host_combined_operators(device.a, device.c, device.active_columns, device.dp0_count, adopt_order)
+        finally
+            cuda.unsafe_free!(device.a)
+            cuda.unsafe_free!(device.c)
+        end
+        return (host_combined=host,)
+    end
     isnothing(combined_identity) || return (combined=BeatEngineCore.assemble_coupled_burton_miller_metal(
         bem_mesh, prepared, wavenumber; identity_cache=combined_identity, adopt_order=adopt_order,
     ),)
@@ -2551,6 +2586,77 @@ The Burton-Miller combination of one frequency's four operators and the interfac
 # `BLAB_METAL_COUPLED_ADOPT_A`: `on` (default) lets the split dense system take over the host memory
 # Metal assembled A into (restrided in place), so A and the dense system never coexist; `off` copies
 # A into a separately allocated dense system, as before.
+# Test seam for the two CUDA calls of the condensed path: `nothing` uses CUDA. CPU tests substitute
+# `(assemble=..., cuda=...)` with host implementations (`tests/cuda_condensed_host_tests.jl`).
+const CUDA_CONDENSED_HOOKS = Ref{Any}(nothing)
+_cuda_condensed_assemble(args...; kwargs...) = CUDA_CONDENSED_HOOKS[] === nothing ?
+    BeatEngineCore.assemble_coupled_burton_miller_cuda(args...; kwargs...) : CUDA_CONDENSED_HOOKS[].assemble(args...; kwargs...)
+_cuda_condensed_module() = CUDA_CONDENSED_HOOKS[] === nothing ? BeatEngineCore.cuda_module() : CUDA_CONDENSED_HOOKS[].cuda
+
+_condensed_backend_supported(bem_backend::Symbol) =
+    bem_backend in (:cpu, :metal) || (bem_backend == :cuda && _cuda_condensed_enabled())
+
+_cuda_compact_flux_enabled() =
+    lowercase(strip(get(ENV, "BLAB_CUDA_COUPLED_COMPACT_FLUX", "auto"))) in ("auto", "1", "on", "true")
+
+"""
+`BLAB_CUDA_COUPLED_ADOPT_A=on|off` (default `on`): on the condensed CUDA path, A is downloaded into
+host memory with room for the whole dense system, which then grows out of it in place
+(`adopt_square_storage`), as `BLAB_METAL_COUPLED_ADOPT_A` does on Metal.
+"""
+function _adopt_enabled(bem_backend::Symbol)
+    bem_backend == :cuda || return _metal_adopt_enabled()
+    setting = lowercase(strip(get(ENV, "BLAB_CUDA_COUPLED_ADOPT_A", "on")))
+    setting in ("on", "off") || error("BLAB_CUDA_COUPLED_ADOPT_A must be on or off; got $(repr(setting)).")
+    return setting == "on"
+end
+
+"""
+    _host_combined_operators(a, c, active_columns, dp0_count, adopt_order) -> NamedTuple
+
+Host copies of a device-assembled combined A (n x n) and C (n x |active| or n x F). With
+`adopt_order >= n` and ComplexF32 entries, A lands in `malloc`'d memory with room for
+`adopt_order^2` elements so the split dense system can adopt it (`adopt(order) -> (pointer, n)`,
+ownership moves to the caller); `release()` frees that memory unless it was adopted. Plain
+`copyto!`, so it works for any device array type and for host arrays (CPU tests).
+"""
+function _host_combined_operators(a, c, active_columns, dp0_count, adopt_order::Int)
+    E = eltype(a)
+    n = size(a, 1)
+    size(a, 2) == n || throw(DimensionMismatch("Combined A must be square; got $(size(a))."))
+    capacity = (adopt_order >= n && E === ComplexF32) ? adopt_order : 0
+    address = Ref{Ptr{Cvoid}}(C_NULL)
+    host_a = if capacity > 0
+        address[] = Libc.malloc(sizeof(E) * capacity^2)
+        address[] == C_NULL && throw(OutOfMemoryError())
+        unsafe_wrap(Array, Ptr{E}(address[]), (n, n); own=false)
+    else
+        Matrix{E}(undef, n, n)
+    end
+    try
+        copyto!(host_a, a)
+    catch
+        address[] == C_NULL || Libc.free(address[])
+        address[] = C_NULL
+        rethrow()
+    end
+    host_c = Matrix{eltype(c)}(undef, size(c))
+    copyto!(host_c, c)
+    release = () -> begin
+        address[] == C_NULL || Libc.free(address[])
+        address[] = C_NULL
+        return nothing
+    end
+    adopt = order -> begin
+        (address[] == C_NULL || order > capacity) && return nothing
+        held = address[]
+        address[] = C_NULL
+        return (held, n)
+    end
+    return (a=host_a, c=host_c, active_columns=active_columns, dp0_count=dp0_count, release=release, adopt=adopt,
+            adoptable=capacity > 0)
+end
+
 function _metal_adopt_enabled()
     setting = lowercase(strip(get(ENV, "BLAB_METAL_COUPLED_ADOPT_A", "on")))
     setting in ("on", "off") || error("BLAB_METAL_COUPLED_ADOPT_A must be on or off; got $(repr(setting)).")
@@ -2565,6 +2671,19 @@ function _combined_flux_operator(host, matrix)
 end
 
 function _combine_condensed_bem_operators!(operators, prepared, wavenumber; keep_device::Bool=false)
+    if hasproperty(operators, :host_combined)
+        # CUDA: A and C are already owned host arrays (`_host_combined_operators`). The interface
+        # block is C Q; the right-hand-side operator is -C, negated in place (no second copy).
+        host = operators.host_combined
+        bem_flux = prepared.interface_operators.bem_flux
+        positive = _combined_flux_operator(host, host.c)
+        size(positive, 2) == size(bem_flux, 1) || error("CUDA combined flux map must have one row per DP0 dof.")
+        interface_block = positive * Complex{typeof(wavenumber)}.(bem_flux)
+        host.c .*= -one(eltype(host.c))
+        negative = _combined_flux_operator(host, host.c)
+        keep_device && return host.a, negative, interface_block, host.release, host.adopt
+        return host.a, negative, interface_block
+    end
     if hasproperty(operators, :combined)
         # A = 0.5Mpp - D + alpha H and C = S + alpha (adjD + 0.5Mpq); the operator path's
         # right-hand-side operator is -C. Owned host copies, then the device storage is freed.
@@ -2725,8 +2844,8 @@ function build_condensed_coupled_system(
     # An uncached request must retain the backend selected by its driver.
     bem_backend = isnothing(bem_backend) ?
                   (isnothing(cache) ? :cpu : cache.base.bem_backend) : bem_backend
-    bem_backend in (:cpu, :metal) ||
-        error("Condensed coupled BEM backend must be :cpu or :metal; got $bem_backend.")
+    _condensed_backend_supported(bem_backend) ||
+        error("Condensed coupled BEM backend must be :cpu or :metal, or :cuda with BLAB_CUDA_CONDENSED=on; got $bem_backend.")
     !isnothing(cache) && cache.base.bem_backend != bem_backend &&
         error("Condensed coupled cache backend does not match the requested BEM backend.")
     optimization_fallbacks = String[]
@@ -2779,15 +2898,16 @@ function build_condensed_coupled_system(
     # The selected bundle's fields shadow the base cache's, so everything below reads the cache
     # exactly as it did before per-order quadrature existed.
     prepared = merge(condensed_cache.base, bundle)
-    prepared.bem_backend in (:cpu, :metal) ||
-        error("Condensed coupled cache must be built for the CPU or Metal BEM backend.")
+    _condensed_backend_supported(prepared.bem_backend) ||
+        error("Condensed coupled cache must be built for the CPU, Metal or CUDA BEM backend.")
     prepared.symmetry_mode == BeatEngineCore.normalized_symmetry_mode(symmetry_mode) ||
         error("Coupled cache symmetry mode does not match requested symmetry.")
     prepared.retained_fem_vertices == retained_fem_vertices ||
         error("Coupled cache retained FEM vertices do not match the current moving surfaces.")
 
     # Flux-carrying DP0 faces: only these C columns are ever multiplied by a nonzero flux.
-    active_flux_columns = if prepared.bem_backend == :metal && _metal_compact_flux_enabled()
+    active_flux_columns = if (prepared.bem_backend == :metal && _metal_compact_flux_enabled()) ||
+                             (prepared.bem_backend == :cuda && _cuda_compact_flux_enabled())
         motion_map = isempty(transducers) ? nothing : resolved_transducer_operators.bem_normal_velocity
         _active_flux_rows(prepared.dp0.global_dof_count, prepared.interface_operators.bem_flux, motion_map,
                           prescribed_bem_normal_velocity)
@@ -2953,7 +3073,7 @@ function build_condensed_coupled_system(
     bem_adopt = order -> nothing
     # Flux elimination puts the BEM block first ([p_B, y]); the dense system is A bordered by the
     # transducer rows and columns, so it can grow out of A's own host memory.
-    adopt_order = (keep_device && interface_elimination == :flux && _metal_adopt_enabled()) ?
+    adopt_order = (keep_device && interface_elimination == :flux && _adopt_enabled(bem_backend)) ?
                   length(bem_mesh.vertices) + 2 * transducer_count : 0
     try
         bem_operator_started = time_ns()
@@ -2961,7 +3081,7 @@ function build_condensed_coupled_system(
         operators = if isnothing(bem_operators)
             _assemble_condensed_bem_operators(
                 bem_mesh, prepared, wavenumber, singular_order; combined_identity=combined_identity,
-                adopt_order=adopt_order,
+                adopt_order=adopt_order, active_columns=active_flux_columns,
             )
         else
             # Assembled and combined ahead by the sweep pipeline (`assemble_condensed_bem_operators`);
@@ -3269,7 +3389,12 @@ function build_condensed_coupled_system(
         bem_release()
         GC.gc()
     end
-    factorization = if coupled isa SplitDenseMatrix
+    dense_lu_device = "host"
+    factorization = if coupled isa SplitDenseMatrix && _dense_solver_mode() != "gmres" &&
+                       bem_backend == :cuda && _cuda_condensed_dense_lu() == :device
+        factor, dense_lu_device = _cuda_split_device_lu(coupled, optimization_fallbacks)
+        factor
+    elseif coupled isa SplitDenseMatrix
         _dense_solver_mode() == "gmres" ? SplitGMRES(coupled) : SplitRefinedLU(coupled)
     elseif dense_type === Float64 && T !== Float64 && _dense_refinement_enabled(bem_backend)
         RefinedDenseLU(coupled)
@@ -3299,6 +3424,7 @@ function build_condensed_coupled_system(
         coupled=nothing,
         factorization=factorization,
         dense_lhs_adopted=lhs_adopted,
+        dense_lu_device=dense_lu_device,
         formulation=:fem_interface_condensed,
         # The order the assembly actually used, so diagnostics report what ran, not what was asked.
         regular_quadrature_order=selected_quadrature_order,
@@ -3331,7 +3457,7 @@ function build_condensed_coupled_system(
         prescribed_bem_rhs=bem_prescribed_rhs,
         prescribed_bem_neumann=bem_prescribed_neumann,
         bem_backend=prepared.bem_backend,
-        coupled_bem_assembly=assembly_plan.mode,
+        coupled_bem_assembly=prepared.bem_backend == :cuda ? :combined : assembly_plan.mode,
         coupled_bem_assembly_fallback_reason=assembly_plan.fallback_reason,
         linear_backend=:cpu,
         symmetry_mode=prepared.symmetry_mode,
@@ -3364,7 +3490,69 @@ function build_condensed_coupled_system(
     )
 end
 
+"""
+`BLAB_CUDA_CONDENSED_DENSE_LU=device|host` (default `device`): where the condensed CUDA path factors
+the ComplexF32 dense system. `device` uploads it, factors it in place on the GPU (cuSOLVER getrf)
+and refines on the host (`SplitRefinedLU(matrix, device_solve, release_device)`); when the GPU
+cannot hold it, the host factors it instead and the fallback is recorded. `host` always factors
+on the host.
+"""
+function _cuda_condensed_dense_lu()
+    value = lowercase(strip(get(ENV, "BLAB_CUDA_CONDENSED_DENSE_LU", "device")))
+    value in ("device", "host") ||
+        error("Unsupported BLAB_CUDA_CONDENSED_DENSE_LU value: $value. Expected device or host.")
+    return Symbol(value)
+end
+
+function _cuda_split_device_lu(coupled::SplitDenseMatrix, optimization_fallbacks)
+    cuda = _cuda_condensed_module()
+    coupled.overflow && return SplitRefinedLU(coupled), "host"   # the host path records the fallback
+    d_matrix = nothing
+    device_factor = nothing
+    try
+        d_matrix = cuda.CuArray(coupled.hi)
+        device_factor = lu!(d_matrix; check=false)
+        cuda.synchronize()
+    catch err
+        d_matrix === nothing || cuda.unsafe_free!(d_matrix)
+        err isa cuda.OutOfGPUMemoryError || rethrow()
+        push!(optimization_fallbacks, "cuda dense LU: the GPU cannot hold the $(size(coupled, 1))-order system; factored on the host")
+        GC.gc()
+        return SplitRefinedLU(coupled), "host"
+    end
+    release_device = () -> begin
+        cuda.unsafe_free!(device_factor.factors)
+        cuda.unsafe_free!(device_factor.ipiv)
+        nothing
+    end
+    if !issuccess(device_factor)
+        release_device()
+        push!(optimization_fallbacks, "cuda dense LU: the ComplexF32 factor is singular; factored on the host")
+        return SplitRefinedLU(coupled), "host"
+    end
+    device_solve = x -> begin
+        d_x = cuda.CuArray(x)
+        d_y = nothing
+        try
+            d_y = device_factor \ d_x
+            cuda.synchronize()
+            ComplexF64.(Array(d_y))
+        finally
+            cuda.unsafe_free!(d_x)
+            d_y === nothing || d_y === d_x || cuda.unsafe_free!(d_y)
+        end
+    end
+    try
+        return SplitRefinedLU(coupled, device_solve, release_device), "cuda"
+    catch
+        release_device()
+        rethrow()
+    end
+end
+
 function release_condensed_coupled_system!(system)
+    # A device-held factor (CUDA) is freed here too, also when a sweep stops early.
+    system.factorization isa SplitRefinedLU && release_split_factor!(system.factorization)
     _release_condensation!(system.condensation)
     system.owns_cache && release_condensed_coupled_cache!(system.cache)
     return nothing

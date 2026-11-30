@@ -3070,7 +3070,10 @@ function solve_request_impl(request; event_mode=false)
     # continues to use cuDSS and ROCm continues to use the hybrid CPU-Schur/ROCm-dense path in
     # BeatEngineCoupled. Metal has no GPU LU, so it uses the CPU condensed solver with its
     # BEM operators assembled on the GPU.
-    use_condensed_solver = static_condensation && bem_backend in (:cpu, :metal)
+    # BLAB_CUDA_CONDENSED=on (issue #21) sends CUDA through the condensed solver as well: GPU BEM
+    # assembly, host condensation and interface elimination, GPU dense LU with host refinement.
+    use_condensed_solver = static_condensation && (bem_backend in (:cpu, :metal) ||
+        (bem_backend == :cuda && BeatEngineCoupledCondensed._cuda_condensed_enabled()))
     quadrature_selections = if use_condensed_solver || bem_backend == :rocm
         mode = lowercase(String(get(solver_options, "regular_quadrature_mode", "fixed")))
         mode in ("fixed", "wavelength") || error(
@@ -3175,7 +3178,10 @@ function solve_request_impl(request; event_mode=false)
         length(bem_mesh.vertices) + length(bem_mesh.faces) + length(interface_map.fem_vertex_indices)
     )
     metal_field_points = nothing
-    pipeline_candidate = use_condensed_solver && coupled_cache !== nothing && length(pipeline_frequencies) > 1
+    # The condensed CUDA path assembles inside the build only: its producer would need the compact
+    # flux columns, and a full C does not fit beside A.
+    pipeline_candidate = use_condensed_solver && bem_backend != :cuda && coupled_cache !== nothing &&
+                         length(pipeline_frequencies) > 1
     try
         if metal_field_batch !== nothing
             metal_field_points = BeatEngineCore.prepare_metal_field_output_points(metal_field_batch.point_sets)
@@ -3762,7 +3768,11 @@ function solve_request_impl(request; event_mode=false)
                 "interface_transfer_normalized_eigenvalue_floor" =>
                     max(sqrt(eps(Float64)), 1024 * Float64(eps(FloatType))),
                 "linear_solver" => if coupled_system.formulation == :fem_interface_condensed
-                    if coupled_system.linear_backend == :rocm
+                    if use_condensed_solver && bem_backend == :cuda
+                        # BLAB_CUDA_CONDENSED=on: host Schur, dense LU on the GPU (or the host fallback).
+                        "cuda_condensed_" * (coupled_system.condensation.backend == :mumps_seq ? "mumps_seq" : "umfpack") *
+                        "_schur_plus_" * (coupled_system.dense_lu_device == "cuda" ? "cuda" : "host") * "_dense_lu"
+                    elseif coupled_system.linear_backend == :rocm
                         "rocm_hybrid_cpu_sparse_schur_plus_rocsolver_dense_lu"
                     elseif coupled_system.linear_backend == :cuda
                         "cuda_cudss_schur_plus_dense_lu"

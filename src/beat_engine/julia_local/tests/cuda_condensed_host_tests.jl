@@ -1,0 +1,161 @@
+# Issue #21: the condensed CUDA path (BLAB_CUDA_CONDENSED=on) on the CPU. The two CUDA calls go
+# through `CUDA_CONDENSED_HOOKS`: the "device" assembly returns the CPU Burton-Miller A and compact C,
+# and the "device" arrays are host copies, so everything after the GPU kernels -- download, adopt-A,
+# flux elimination, upload, factor release -- runs exactly as on CUDA.
+module FakeCondensedCuda
+using LinearAlgebra
+struct OutOfGPUMemoryError <: Exception end
+const uploads = Ref(0)
+const freed = Ref(0)
+const refuse_upload = Ref(false)
+function CuArray(x)
+    refuse_upload[] && throw(OutOfGPUMemoryError())
+    uploads[] += 1
+    return copy(x)
+end
+unsafe_free!(x) = (freed[] += 1; nothing)
+synchronize() = nothing
+end
+
+@testset "CUDA condensed switch and defaults (issue #21)" begin
+    CC = BeatEngineCoupledCondensed
+    names = ("BLAB_CUDA_CONDENSED", "BLAB_COUPLED_TRANSDUCER_CONDENSATION", "BLAB_COUPLED_INTERFACE_FLUX_ELIMINATION",
+             "BLAB_COUPLED_FEM_SOLVER", "BLAB_COUPLED_DENSE_REFINEMENT", "BLAB_COUPLED_DENSE_FLOAT64",
+             "BLAB_CUDA_CONDENSED_DENSE_LU", "BLAB_CUDA_COUPLED_ADOPT_A")
+    withenv((name => nothing for name in names)...) do
+        @test !CC._cuda_condensed_enabled() && !CC._condensed_backend_supported(:cuda)
+        @test CC._interface_elimination_request(:cuda) == (:none, false)
+        @test CC._fem_solver_selection(:cuda) == :umfpack
+        withenv("BLAB_CUDA_CONDENSED" => "on") do
+            @test CC._condensed_backend_supported(:cuda)
+            # Unset switches take the Metal defaults.
+            @test CC._transducer_condensation_mode(:cuda) == CC._transducer_condensation_mode(:metal)
+            @test CC._interface_elimination_request(:cuda) == CC._interface_elimination_request(:metal) == (:flux, false)
+            @test CC._fem_solver_selection(:cuda) == :mumps
+            @test CC._dense_refinement_enabled(:cuda) && CC._dense_double_assembly(:cuda)
+            @test CC._cuda_condensed_dense_lu() == :device && CC._adopt_enabled(:cuda)
+            @test CC._defaults_backend(:rocm) == :rocm
+        end
+        @test_throws "BLAB_CUDA_CONDENSED" withenv(CC._cuda_condensed_enabled, "BLAB_CUDA_CONDENSED" => "auto")
+        @test_throws "BLAB_CUDA_CONDENSED_DENSE_LU" withenv(CC._cuda_condensed_dense_lu, "BLAB_CUDA_CONDENSED_DENSE_LU" => "gpu")
+        @test_throws "BLAB_CUDA_COUPLED_ADOPT_A" withenv(() -> CC._adopt_enabled(:cuda), "BLAB_CUDA_COUPLED_ADOPT_A" => "1")
+    end
+end
+
+@testset "CUDA combined download: adopt and release own the memory once" begin
+    CC = BeatEngineCoupledCondensed
+    a = ComplexF32[1 2im; 3 4]
+    c = ComplexF32[5; 6im;;]
+    host = CC._host_combined_operators(a, c, [2], 3, 4)
+    @test host.adoptable && host.a == a && host.c == c && host.a !== a
+    @test host.adopt(5) === nothing                      # larger than the reserved room
+    address, n = host.adopt(4)
+    @test n == 2 && host.adopt(4) === nothing            # ownership moved once
+    host.release()                                       # no double free after adoption
+    grown = CC.adopt_square_storage(address, 2, 4)
+    @test grown[1:2, 1:2] == a && iszero(grown[3:4, :]) && iszero(grown[:, 3:4])
+    plain = CC._host_combined_operators(ComplexF64.(a), c, nothing, 1, 4)
+    @test !plain.adoptable && plain.adopt(4) === nothing && plain.a == a
+    small = CC._host_combined_operators(a, c, nothing, 1, 0)
+    @test !small.adoptable
+    unadopted = CC._host_combined_operators(a, c, nothing, 1, 3)
+    unadopted.release(); unadopted.release()             # idempotent
+    @test unadopted.adopt(3) === nothing
+    @test_throws DimensionMismatch CC._host_combined_operators(ComplexF32[1 2], c, nothing, 1, 0)
+end
+
+function cuda_condensed_case(::Type{T}) where {T}
+    fem = load_gmsh41_volume(joinpath(CONDENSED_FIXTURE_ROOT, "femvolume.msh"), T(0.001))
+    bem = load_gmsh22_with_tags(joinpath(CONDENSED_FIXTURE_ROOT, "exterior_conforming.msh"), T(0.001))
+    map = build_conforming_interface_map(fem, bem, physical_tag(fem, 2, "Interface"), 2)
+    radiator = physical_tag(fem, 2, "Radiator")
+    transducer = ElectrodynamicTransducer{T}("component:test", [radiator], T[1], [1], T[-1], SVector{3,T}(0, 0, 1),
+        T(2), 1, T(6), T(0.0005), T(7), T(0.015), T(0.0005), T(1))
+    return fem, bem, map, transducer
+end
+
+# The "GPU" Burton-Miller assembly: CPU operators, A and C = -(right-hand-side operator) restricted to
+# the active columns, exactly what `assemble_coupled_burton_miller_cuda` returns as device arrays.
+function fake_cuda_combined(bem_mesh, prepared, wavenumber; active_columns=nothing)
+    CC = BeatEngineCoupledCondensed
+    host = merge(prepared, (bem_backend=:cpu,))
+    operators = CC._assemble_condensed_bem_operators(bem_mesh, host, wavenumber, CONDENSED_SINGULAR_ORDER)
+    a, rhs = burton_miller_neumann_matrices(operators, prepared.identity_p1_p1, prepared.identity_p1_dp0, wavenumber)
+    c = -Matrix(rhs)
+    active = active_columns === nothing ? nothing : sort!(unique!(collect(Int, active_columns)))
+    return (a=Matrix(a), c=active === nothing ? c : c[:, active], active_columns=active, dp0_count=size(c, 2))
+end
+
+@testset "CUDA condensed path matches the CPU condensed path (simulated device)" begin
+    CC = BeatEngineCoupledCondensed
+    T = Float32
+    fem, bem, map, transducer = cuda_condensed_case(T)
+    common = ("BLAB_COUPLED_TRANSDUCER_CONDENSATION" => "1", "BLAB_COUPLED_INTERFACE_FLUX_ELIMINATION" => "1",
+              "BLAB_COUPLED_INTERFACE_PRESSURE_ELIMINATION" => "0", "BLAB_COUPLED_FEM_SOLVER" => "umfpack",
+              "BLAB_COUPLED_DENSE_REFINEMENT" => "1", "BLAB_COUPLED_DENSE_FLOAT64" => "0", "BLAB_COUPLED_FEM_FLOAT64" => "0",
+              "BLAB_COUPLED_DENSE_SPLIT" => "auto", "BLAB_COUPLED_DENSE_SOLVER" => "lu", "BLAB_COUPLED_STAGE_OVERLAP" => "off",
+              "BLAB_CUDA_CONDENSED" => "on", "BLAB_COUPLED_INTERFACE_BLOCKS" => "0", "BLAB_COUPLED_DEMAND_RECONSTRUCTION" => "0",
+              "BLAB_METAL_COUPLED_ADOPT_A" => "on", "BLAB_CUDA_COUPLED_ADOPT_A" => "on")
+    excitations = [(kind=:voltage, radiator_tag=0, transducer_index=1, amplitude=Complex{T}(1, 0)),
+                   (kind=:voltage, radiator_tag=0, transducer_index=1, amplitude=Complex{T}(0, 2))]
+    operators = assemble_transducer_operators(fem, bem, [transducer])
+    retained = sort(unique(vcat(map.fem_vertex_indices, unique(findnz(operators.fem_surface)[1]))))
+    cache = prepare_condensed_coupled_cache(fem, bem, map; quadrature_order=CONDENSED_QUADRATURE_ORDER,
+        singular_order=CONDENSED_SINGULAR_ORDER, retained_fem_vertices=retained, bem_backend=:cpu)
+    cuda_cache = merge(cache, (base=merge(cache.base, (bem_backend=:cuda,)),))
+    build(backend, c) = build_condensed_coupled_system(fem, bem, map, T(2000), T(343), T(1.21);
+        transducers=[transducer], transducer_operators=operators, cache=c, bem_backend=backend, quadrature_order=CONDENSED_QUADRATURE_ORDER,
+        singular_order=CONDENSED_SINGULAR_ORDER)
+    outputs(x) = (bem_pressure=x.bem_pressure, interface_flux=x.interface_flux,
+                  diaphragm_velocity=x.diaphragm_velocity, voice_coil_current=x.voice_coil_current)
+    maxrel(a, b) = maximum(abs.(a .- b) ./ abs.(b))
+    hooks = (assemble=fake_cuda_combined, cuda=FakeCondensedCuda)
+    CC.CUDA_CONDENSED_HOOKS[] = hooks
+    try
+        withenv(common...) do
+            reference = build(:cpu, cache)
+            ref_solutions = solve_condensed_coupled_excitations(reference, excitations)
+            FakeCondensedCuda.uploads[] = 0; FakeCondensedCuda.freed[] = 0
+            system = build(:cuda, cuda_cache)
+            @test system.dense_lhs_adopted                   # A's host memory became the dense system
+            @test system.dense_lu_device == "cuda" && system.coupled_bem_assembly == :combined
+            @test system.interface_elimination == :flux
+            @test CC.dense_solver_diagnostics(system)["dense_lu_device"] == "cuda"
+            @test FakeCondensedCuda.uploads[] == 1           # the dense system, once
+            @test FakeCondensedCuda.freed[] == 2             # device A and C after the download
+            @test reference.dense_lhs_adopted == false       # the CPU path has no device A to adopt
+            solutions = solve_condensed_coupled_excitations(system, excitations)
+            for (x, y) in zip(solutions, ref_solutions), (name, value) in pairs(outputs(x))
+                reference_value = getproperty(y, name)
+                @test all(!iszero, reference_value)
+                @test maxrel(value, reference_value) < 1e-5
+            end
+            before = FakeCondensedCuda.freed[]               # solves free their own device vectors
+            release_condensed_coupled_system!(system)
+            @test FakeCondensedCuda.freed[] == before + 2    # factors and pivots
+            @test system.factorization.release_device === nothing
+            CC.release_split_factor!(system.factorization)
+            @test FakeCondensedCuda.freed[] == before + 2    # once
+            release_condensed_coupled_system!(reference)
+
+            # A GPU that cannot hold the dense system: host LU, recorded, same answers.
+            FakeCondensedCuda.refuse_upload[] = true
+            fallback = build(:cuda, cuda_cache)
+            @test fallback.dense_lu_device == "host"
+            @test any(contains("cuda dense LU"), fallback.optimization_fallback_reasons)
+            for (x, y) in zip(solve_condensed_coupled_excitations(fallback, excitations), ref_solutions)
+                @test maxrel(x.voice_coil_current, y.voice_coil_current) < 1e-5
+            end
+            release_condensed_coupled_system!(fallback)
+            FakeCondensedCuda.refuse_upload[] = false
+
+            # Without the switch the condensed solver still refuses CUDA.
+            withenv("BLAB_CUDA_CONDENSED" => "off") do
+                @test_throws "BLAB_CUDA_CONDENSED=on" build(:cuda, cuda_cache)
+            end
+        end
+    finally
+        CC.CUDA_CONDENSED_HOOKS[] = nothing
+        FakeCondensedCuda.refuse_upload[] = false
+    end
+end
