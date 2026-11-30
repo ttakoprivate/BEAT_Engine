@@ -9,7 +9,7 @@ in deeper nulls (criterion 1 dB), the normalized error max|Δ|/max|ref|, the lar
 complex relative error, and |Δ| at exact reference zeros (in the output's unit; it passes only under
 --zero-abs-tolerance, else the row is undecided). Every (frequency, output) of the reference must be
 present in the candidate with the same shape; a missing one, non-finite values or an empty
-comparison fail, and so do a different unit, different axes or quantity metadata (component /
+comparison fail, and so do a different target id or physical quantity, a different unit, different axes or quantity metadata (component /
 source ids) or a different set of excitation ports; excitations in another order are matched by
 port id. Each curve (index of all axes but the last, e.g. excitation × radiation source) is judged
 against its own maximum, per frequency over the observation points (polar) and per observation
@@ -53,9 +53,10 @@ def _read_npy(data: bytes):
 class Quantity:
     """One output of one frequency: values (row-major), shape, unit, axes, metadata, port ids."""
 
-    def __init__(self, shape, flat, unit, axes, metadata, ports):
+    def __init__(self, shape, flat, unit, axes, metadata, ports, target_id=None, quantity=None):
         self.shape, self.flat, self.unit, self.axes, self.metadata, self.ports = \
             shape, flat, unit, axes, metadata, ports
+        self.target_id, self.quantity = target_id, quantity
 
     @property
     def has_excitation_axis(self):
@@ -74,7 +75,7 @@ def _load(run: Path):
             for q in meta["quantities"]:
                 shape, flat = _read_npy(archive.read(q["key"] + ".npy"))
                 arrays[q["id"]] = Quantity(shape, flat, q.get("unit", ""), q.get("axes"),
-                                           q.get("metadata"), ports)
+                                           q.get("metadata"), ports, q.get("target_id"), q.get("quantity"))
         out.append((float(meta["freq_hz"]), arrays))
     return out
 
@@ -114,13 +115,38 @@ def _curves(shape, flat):
     return curves
 
 
+METADATA_RTOL = 1e-5   # numbers in metadata carry the run's precision (Float32 vs Float64)
+
+
+def _same_metadata(a, b):
+    """Equal ids, strings and structure; numbers equal within METADATA_RTOL (e.g. represented
+    areas written in Float32 by one run and Float64 by the other)."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        if not (math.isfinite(a) and math.isfinite(b)):
+            return a == b or (math.isnan(a) and math.isnan(b))
+        return abs(a - b) <= METADATA_RTOL * max(abs(a), abs(b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same_metadata(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same_metadata(x, y) for x, y in zip(a, b))
+    return a == b
+
+
 def _align(cand: Quantity, ref: Quantity):
     """Candidate values in the reference's excitation order, or (None, reason)."""
+    # the output id is a name; target and physical quantity identify what was observed
+    # (REVIEW-27-11a3dd8)
+    if cand.target_id != ref.target_id:
+        return None, f"target {cand.target_id!r} vs {ref.target_id!r}"
+    if cand.quantity != ref.quantity:
+        return None, f"quantity {cand.quantity!r} vs {ref.quantity!r}"
     if cand.unit != ref.unit:
         return None, f"unit {cand.unit!r} vs {ref.unit!r}"
     if cand.axes != ref.axes:
         return None, f"axes {cand.axes} vs {ref.axes}"
-    if cand.metadata != ref.metadata:
+    if not _same_metadata(cand.metadata, ref.metadata):
         return None, "metadata differ (component / source ids)"
     if cand.shape != ref.shape:
         return None, f"shape {cand.shape} vs {ref.shape}"

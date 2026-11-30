@@ -24,7 +24,8 @@ def _npy(values, shape):
     return b"\x93NUMPY\x01\x00" + struct.pack("<H", len(header)) + header + body
 
 
-def write_run(root: Path, frequencies, ports=None, unit="Pa", axes=None, metadata=None):
+def write_run(root: Path, frequencies, ports=None, unit="Pa", axes=None, metadata=None, target_id=None,
+              quantity=None):
     """frequencies: {freq_hz: {output_id: (shape, flat_values)}} as a worker output folder."""
     folder = root / "frequencies"
     folder.mkdir(parents=True)
@@ -41,6 +42,10 @@ def write_run(root: Path, frequencies, ports=None, unit="Pa", axes=None, metadat
                     q["axes"] = axes
                 if metadata is not None:
                     q["metadata"] = metadata
+                if target_id is not None:
+                    q["target_id"] = target_id
+                if quantity is not None:
+                    q["quantity"] = quantity
                 quantities.append(q)
         meta = {"arrays_file": f"{stem}.npz", "freq_hz": freq, "quantities": quantities}
         if ports is not None:
@@ -225,3 +230,28 @@ def test_json_report_is_strict(tmp_path):
     assert acceptance.main([str(zero), str(ref), "--json", str(out)]) == 1
     rows = json.loads(out.read_text(), parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
     assert any(r.get("main_db") == "inf" for r in rows)
+
+
+def test_target_and_quantity_must_match(tmp_path):
+    # REVIEW-27-11a3dd8: same output id and values, but another observation target
+    data = {1000.0: {"pressure": ((1, 2), [1, 100])}, 2000.0: {"pressure": ((1, 2), [0.8, 90])}}
+    common = {"ports": ["E"], "axes": ["excitation", "observation"], "quantity": "exterior_pressure"}
+    ref = write_run(tmp_path / "ref", data, target_id="domain:A", **common)
+    same = write_run(tmp_path / "same", data, target_id="domain:A", **common)
+    other = write_run(tmp_path / "other", data, target_id="domain:B", **common)
+    assert acceptance.main([str(same), str(ref)]) == 0
+    rows = acceptance.evaluate(acceptance._load(other), acceptance._load(ref))
+    assert all(r["status"].startswith("target") for r in rows)
+    assert acceptance.main([str(other), str(ref)]) == 1
+    velocity = write_run(tmp_path / "velocity", data, target_id="domain:A", **{**common, "quantity": "velocity"})
+    assert acceptance.main([str(velocity), str(ref)]) == 1
+
+
+def test_metadata_numbers_compare_at_float32_precision(tmp_path):
+    # real h343 runs (#20): represented_area_m2 written in Float32 by one run, Float64 by the other
+    data = {1000.0: {"v": ((1, 2), [1, 2])}}
+    ref = write_run(tmp_path / "ref", data, ports=["E"], metadata={"represented_area_m2": [0.001757157267576635]})
+    f32 = write_run(tmp_path / "f32", data, ports=["E"], metadata={"represented_area_m2": [0.0017571575]})
+    off = write_run(tmp_path / "off", data, ports=["E"], metadata={"represented_area_m2": [0.0018]})
+    assert acceptance.main([str(f32), str(ref)]) == 0
+    assert acceptance.main([str(off), str(ref)]) == 1
