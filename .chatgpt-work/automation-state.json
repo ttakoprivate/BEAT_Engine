@@ -21,25 +21,25 @@
     22
   ],
   "lease": {
-    "holder": "work-mx3ghgqm-pteyw01uteq",
-    "acquired_at": "2026-11-30T16:01:54.430Z",
-    "expires_at": "2026-11-30T17:31:54.430Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 61
   },
   "last_completed_run": {
-    "id": "work-mx3efz5z-w0vhb7x1wxj",
-    "started_at": "2026-11-30T15:04:45.767Z",
-    "completed_at": "2026-11-30T15:07:53.186Z",
-    "status": "reviewed_physical_metadata_identity",
+    "id": "work-mx3ghgqm-pteyw01uteq",
+    "started_at": "2026-11-30T16:01:54.430Z",
+    "completed_at": "2026-11-30T16:06:21.392Z",
+    "status": "reviewed_and_approved_roadmap_and_diagnostics",
     "source_commit": "f386aa379f6dd656aa7265eed004570e45ce64b4",
     "checked_heads": {
-      "9": "f35fe862afb1210a251d87527d36d0b6932c762d",
+      "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
       "14": "b2b756da7076cab3b32a63c822ec91af36a7e6ce",
       "17": "b09247b0e641a97fbd4d9cc975658d43403ca148",
       "19": "f958cc0fdc467a598219448311a03cb0712c7823",
       "22": "df4d4a1a3ab20cc65519d6bf976e536edfe2b1f0",
       "23": "a4ed93d1945fdf5e6653220fb7de06a1a0e82976",
-      "27": "bab4ae84cdbb23bc7e633c95fb0921f53b795822",
+      "27": "80d5edb25c039ac028ad2e1c015b6b2511704811",
       "28": "292cb3edbc30b141df177408ed6538cfdeeca662",
       "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
       "memory-fork": "f386aa379f6dd656aa7265eed004570e45ce64b4"
@@ -48,18 +48,24 @@
     "tests_rerun": true,
     "actions": [
       {
+        "pr": 9,
+        "commit": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/9#pullrequestreview-6115762977",
+        "review_id": 6115762977,
+        "review_state": "APPROVED"
+      },
+      {
         "pr": 27,
-        "commit": "bab4ae84cdbb23bc7e633c95fb0921f53b795822",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/27#pullrequestreview-6114652147",
-        "review_id": 6114652147,
-        "review_state": "CHANGES_REQUESTED"
+        "commit": "80d5edb25c039ac028ad2e1c015b6b2511704811",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/27#pullrequestreview-6115753452",
+        "review_id": 6115753452,
+        "review_state": "APPROVED"
       }
     ],
-    "evidence": "Verified int/float point coordinates no longer cause false rejection and discrete partitions still fail on mismatch. Reproduced false pass introduced by applying physical metadata tolerance to ordered point identities: swap of two exactly Float32-representable coordinates masks a 0.5 dB response error. 14 head/parent CLI probes; 275 Python passes, 1 Windows skip, 19 targeted passes, Ruff clean.",
+    "evidence": "PR 27: reproduced parent false pass with swapped coordinates; head rejects it. 14 CLI probes (7 per version); 276 Python passes, 1 Windows skip, 20 targeted passes; Ruff and diff checks clean. CLI level acceptance alone does not enforce T. PR 9: independently checked 3 surrogate-reference arithmetic examples and pinned benchmark documentation. Both reviews confirmed.",
     "pending": [
-      "PR27: preserve distinct observation points and reject ambiguous coordinate matching. Field qualification pending.",
-      "PR9: bound surrogate bias and combine absolute uncertainty at zeros; clarify benchmark sources.",
-      "PR28 awaits independent review. PR19 awaits separate ROM gate in #24. #12 waits for VACS input. No GPU qualification this run."
+      "PR28 awaits independent review. PR19 awaits ROM gate in #24. Issue 12 awaits VACS input.",
+      "Owner decides merges. Step 2 not qualified at T=0.001 on h343; follow-ups in #25. Metal/CUDA not tested in this run."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
