@@ -213,6 +213,17 @@ def outputs_of(result, *, requested_frequency=None, frequency_index=0) -> dict:
     return packed
 
 
+def warmup_frequencies(frequencies, requested=None):
+    """Warm-up request frequencies: two from the sweep by default, `requested` when given ([] skips it).
+
+    On large GPU models one sweep frequency costs minutes and dollars, so a cheap low frequency
+    (or no warm-up) can stand in; sweep 1 then carries the compilation cost, as on a fresh worker.
+    """
+    if requested is not None:
+        return list(requested)
+    return [frequencies[len(frequencies) // 4], frequencies[3 * len(frequencies) // 4]]
+
+
 def submit(worker, request, path: Path):
     path.write_text(json.dumps(request))
     rows, started = [], time.perf_counter()
@@ -240,6 +251,13 @@ def main():
         "--advertise-metal", action="store_true", help="for workers that run Metal but predate advertising it"
     )
     parser.add_argument("--repeats", type=int, default=1, help="timed sweeps in the one warm worker")
+    parser.add_argument(
+        "--warmup-frequencies",
+        type=float,
+        nargs="*",
+        default=None,
+        help="warm-up request frequencies (default: two from --frequencies); give none to skip the warm-up",
+    )
     parser.add_argument(
         "--out", type=Path, required=True, help="run JSON; with --repeats N > 1, one file per sweep as <out>_r<i>.json"
     )
@@ -275,9 +293,8 @@ def main():
                 "metal", {"available": True, "reason": "", "phasor_conventions": ["exp(-i omega t)"]}
             )
         freqs = list(args.frequencies)
-        warmup_s, _ = submit(
-            worker, build([freqs[len(freqs) // 4], freqs[3 * len(freqs) // 4]]), scratch / "warmup.json"
-        )
+        warmup = warmup_frequencies(freqs, args.warmup_frequencies)
+        warmup_s = submit(worker, build(warmup), scratch / "warmup.json")[0] if warmup else 0.0
         sweeps = []
         for repeat in range(args.repeats):
             memory = PeakMemory(worker._process.pid)

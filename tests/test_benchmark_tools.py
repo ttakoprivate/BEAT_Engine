@@ -254,3 +254,11 @@ def test_cli_labels_memory_and_does_not_mix_measurements(tmp_path, monkeypatch, 
         else:
             assert "working_set; worker_process; sampled_within_sweep" in output
             assert "dedicated GPU: not_measured" in output
+
+
+def test_warmup_frequencies_default_requested_and_skipped():
+    sweep = [100.0, 200.0, 300.0, 400.0, 500.0]
+    assert benchmark.warmup_frequencies(sweep) == [200.0, 400.0]
+    assert benchmark.warmup_frequencies([10000.0]) == [10000.0, 10000.0]
+    assert benchmark.warmup_frequencies([10000.0], [1000.0]) == [1000.0]
+    assert benchmark.warmup_frequencies([10000.0], []) == []
