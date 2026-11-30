@@ -7,7 +7,7 @@ const CoreBEM = BeatEngineCore
 const Condensed = BeatEngineCoupledCondensed
 
 export sample_equations, sample_bem_rows, build_indicator_reference, capture_coupled_state,
-    assembly_indicator, physical_fields
+    assembly_indicator, sampled_residual, physical_fields
 
 const physical_fields = (:fem_pressure, :bem_pressure, :interface_flux, :bem_neumann, :diaphragm_velocity, :voice_coil_current)
 
@@ -218,23 +218,9 @@ function driver_sample(rng, system, state, dual, budget)
                             (take, count-take, length(mechanical), length(electrical)))
 end
 
-"""
-    assembly_indicator(mixed, reference, excitation, state, sample=nothing; bem_budget=32, rng, output_indices)
-
-Estimate complex assembly errors in diaphragm velocity and voice-coil current for
-one excitation. Use the existing split factor for the adjoints and independently
-assemble the selected Float64 equations, including the RHS. The returned
-per-driver corrections and sampling standard errors are diagnostic estimates.
-Pressure and flux require an independent dense check at the control frequencies.
-An explicit probability sample supports calibration against all equations.
-"""
-function assembly_indicator(mixed, reference, excitation, state, sample=nothing;
-                            bem_budget=32, rng=Random.default_rng(), output_indices=nothing)
+function validate_reference_layout(mixed, reference)
     mixed.interface_elimination === reference.interface_elimination === :flux ||
         throw(ArgumentError("The prototype requires matching flux-eliminated systems."))
-    f = mixed.factorization
-    f isa Condensed.SplitRefinedLU && isnothing(f.spill_path) && !isnothing(f.factor) &&
-        isnothing(f.fallback) || throw(ArgumentError("Requires an active, in-memory CPU split LU."))
     reference.scalar_type === Float64 && reference.factorization isa LU{ComplexF64} ||
         throw(ArgumentError("An independent Float64 CPU reference is required."))
     reference.condensation.backend === :mumps_seq && throw(ArgumentError("UMFPACK FEM recovery is required."))
@@ -250,6 +236,98 @@ function assembly_indicator(mixed, reference, excitation, state, sample=nothing;
         isfinite(a) && isfinite(b) && isapprox(a, b; rtol=8eps(Float32)) ||
             throw(ArgumentError("Mismatched model input $key."))
     end
+    return nothing
+end
+
+function reference_rows(reference, rows)
+    isbem = in.(rows, Ref(reference.bem_range))
+    a, c = sample_bem_rows(reference, rows[isbem])
+    return (; isbem, other=rows[.!isbem], a, c)
+end
+
+function reference_defect(reference, excitation, x, equations)
+    at_x = replay(reference, excitation, x)
+    (; isbem, other, a, c) = equations
+    defect = zeros(ComplexF64, length(isbem))
+    defect[isbem] = -(a * at_x.fields.bem_pressure + c * at_x.fields.bem_neumann)
+    defect[.!isbem] = at_x.rhs[other] - factored_rows_product(reference.factorization, other, x)
+    return defect, at_x.fields
+end
+
+"""
+    sampled_residual(mixed, reference, excitations, states; bem_budget=32, rng, sample, stored_residual)
+
+Compute unweighted assembly defects at the supplied reduced states. The result contains
+`rows`, `probability` (first-order inclusion probabilities), `groups` (positions in rows)
+and a ComplexF64 `residual` matrix indexed by sampled position and excitation. Each entry
+is (b64 - A64*x) - (b_stored - A_stored*x). Evaluate Float64 BEM rows once for all columns.
+For a primal estimate, scatter residual[k,:] / probability[k] to row rows[k] of a zero RHS;
+sampling by itself supplies no error bound.
+
+Both systems must use matching flux elimination. Supply the independently built CPU Float64
+reference, one excitation and one state with host vectors `x` and `rhs` per column.
+By default sample BEM rows uniformly without replacement and take every driver row.
+Pass an explicit sample from `sample_equations` to reuse a draw or stratify differently.
+For other stored-matrix backends supply `stored_residual(rows, states)` returning a host
+matrix of the stored residuals at exactly those rows, in that order, for all columns.
+The callback must retain stored coefficients and evaluate the products in ComplexF64.
+"""
+function sampled_residual(mixed, reference, excitations, states;
+                          bem_budget=32, rng=Random.default_rng(), sample=nothing, stored_residual=nothing)
+    validate_reference_layout(mixed, reference)
+    k = length(excitations)
+    k == length(states) || throw(DimensionMismatch("One state is required per excitation."))
+    k > 0 || throw(ArgumentError("At least one excitation is required."))
+    n = size(reference.factorization, 1)
+    for state in states
+        state.x isa AbstractVector && state.rhs isa AbstractVector &&
+            length(state.x) == length(state.rhs) == n || throw(DimensionMismatch("Invalid reduced state."))
+    end
+    if isnothing(sample)
+        bem_budget isa Integer && !(bem_budget isa Bool) && bem_budget > 0 ||
+            throw(ArgumentError("The BEM budget must be a positive integer."))
+        strata = (mixed.bem_range, mixed.mechanical_range, mixed.electrical_range)
+        counts = (min(bem_budget, length(strata[1])), length(strata[2]), length(strata[3]))
+        sample = sample_equations(rng, n, strata, counts)
+    end
+    validate_sample(sample, n)
+    (; rows, probability, groups) = sample
+    if isnothing(stored_residual)
+        f = mixed.factorization
+        f isa Condensed.SplitRefinedLU && isnothing(f.spill_path) ||
+            throw(ArgumentError("Supply stored_residual for this matrix backend."))
+        matrix_rows = f.matrix[rows, :]
+        mixed_defects = stack(s -> s.rhs[rows] - matrix_rows * ComplexF64.(s.x), states)
+    else
+        mixed_defects = stored_residual(rows, states)
+    end
+    mixed_defects isa AbstractMatrix && size(mixed_defects) == (length(rows), k) ||
+        throw(DimensionMismatch("Expected stored residuals of size (sampled rows, excitations)."))
+    equations = reference_rows(reference, rows)
+    residual = Matrix{ComplexF64}(undef, length(rows), k)
+    for (j, (excitation, state)) in enumerate(zip(excitations, states))
+        defect, _ = reference_defect(reference, excitation, ComplexF64.(state.x), equations)
+        residual[:, j] .= defect .- view(mixed_defects, :, j)
+    end
+    return (; rows, probability, groups, residual)
+end
+
+"""
+    assembly_indicator(mixed, reference, excitation, state, sample=nothing; bem_budget=32, rng, output_indices)
+
+Estimate complex assembly errors in diaphragm velocity and voice-coil current for
+one excitation. Use the existing split factor for the adjoints and independently
+assemble the selected Float64 equations, including the RHS. The returned
+per-driver corrections and sampling standard errors are diagnostic estimates.
+Pressure and flux require an independent dense check at the control frequencies.
+An explicit probability sample supports calibration against all equations.
+"""
+function assembly_indicator(mixed, reference, excitation, state, sample=nothing;
+                            bem_budget=32, rng=Random.default_rng(), output_indices=nothing)
+    validate_reference_layout(mixed, reference)
+    f = mixed.factorization
+    f isa Condensed.SplitRefinedLU && isnothing(f.spill_path) && !isnothing(f.factor) &&
+        isnothing(f.fallback) || throw(ArgumentError("Requires an active, in-memory CPU split LU."))
     ranges = (; diaphragm_velocity=mixed.mechanical_range, voice_coil_current=mixed.electrical_range)
     if !isnothing(output_indices)
         all(k -> haskey(ranges, k), keys(output_indices)) ||
@@ -275,21 +353,15 @@ function assembly_indicator(mixed, reference, excitation, state, sample=nothing;
     end
     validate_sample(sample, length(state.x))
     rows, pi = sample.rows, sample.probability
-    isbem = in.(rows, Ref(reference.bem_range))
-    bem = rows[isbem]
-    ref_at_x = replay(reference, excitation, state.x)
-    a, c = sample_bem_rows(reference, bem)
-    defect = zeros(ComplexF64, length(rows))
-    defect[isbem] = -(a * ref_at_x.fields.bem_pressure + c * ref_at_x.fields.bem_neumann)
-    other = rows[.!isbem]
-    defect[.!isbem] = ref_at_x.rhs[other] - factored_rows_product(reference.factorization, other, state.x)
+    equations = reference_rows(reference, rows)
+    defect, reference_fields = reference_defect(reference, excitation, state.x, equations)
     mixed_residual = state.rhs[rows] - f.matrix[rows, :] * state.x
     assembly_residual = defect - mixed_residual
     fields = Dict{Symbol,NamedTuple}()
     per_driver = Dict(field => NamedTuple[] for field in keys(ranges))
     for (j, (field, index, _)) in enumerate(targets)
         old = getproperty(state.fields, field)[index]
-        direct = getproperty(ref_at_x.fields, field)[index] - old
+        direct = getproperty(reference_fields, field)[index] - old
         delta, stderr = project_output(sample, view(dual, :, j), assembly_residual, direct)
         predicted = old + delta
         item = (; index, delta, relative=relative_change(delta, predicted), absolute=abs(delta), direct,
