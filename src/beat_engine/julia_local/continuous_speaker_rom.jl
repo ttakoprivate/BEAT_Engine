@@ -123,25 +123,57 @@ function continuous_project(full, lift, modes, rank)
 end
 
 function continuous_check(candidate, V, reference, chambers, f)
-    p,u,field,q,v = reference
+    p,u,field,q,v,current = reference
     b = continuous_response(candidate,f,p,u)
     estimated = V*vcat(candidate.trace*p,b.internal)
-    return continuous_errors(estimated, b.q, b.v, field, q, v, chambers, f)
+    return continuous_errors(estimated, b.q, b.v, b.current, field, q, v, current, chambers, f)
 end
 
-function continuous_errors(estimated, flux, velocity, field, q, v, chambers, f)
-    field_error,flux_error,velocity_error = 0.,0.,0.
+# Largest pointwise complex relative error over entries with a nonzero reference,
+# and the largest absolute error over entries whose reference is exactly zero.
+function continuous_pointwise(estimate, reference)
+    relative, zero_absolute = 0., 0.
+    for (e,r) in zip(estimate,reference)
+        d = abs(e-r)
+        iszero(r) ? (zero_absolute = max(zero_absolute,d)) : (relative = max(relative,d/abs(r)))
+    end
+    return relative, zero_absolute
+end
+
+# Acceptance uses, per excitation column, the pointwise complex relative error of
+# every exported output (interface flux q, diaphragm velocity, coil current) and
+# the chamber energy-norm error of the interior field. Where a reference entry is
+# exactly zero, its absolute error (reported with unit) is gated relative to the
+# largest magnitude in that column (zero_reference_error).
+function continuous_errors(estimated, flux, velocity, current, field, q, v, I, chambers, f)
+    field_error,field_pointwise_error = 0.,0.
+    flux_error,velocity_error,current_error,zero_reference_error = 0.,0.,0.,0.
+    zero_abs = Dict(:q=>0.,:v=>0.,:current=>0.)
     for j in axes(field,2)
         for (idx,mass) in chambers
             x = field[idx,j]
             d = estimated[idx,j]-x
             field_error = max(field_error,sqrt(abs(dot(d,mass*d))/max(abs(dot(x,mass*x)),1e-28)))
         end
-        flux_error = max(flux_error,norm(flux[:,j]-q[:,j])/max(norm(q[:,j]),1e-12))
-        velocity_error = max(velocity_error,norm(velocity[:,j]-v[:,j])/max(norm(v[:,j]),1e-12))
+        field_pointwise_error = max(field_pointwise_error,first(continuous_pointwise(estimated[:,j],field[:,j])))
+        for (key,est,ref) in ((:q,flux,q),(:v,velocity,v),(:current,current,I))
+            rel,zabs = continuous_pointwise(est[:,j],ref[:,j])
+            key == :q && (flux_error = max(flux_error,rel))
+            key == :v && (velocity_error = max(velocity_error,rel))
+            key == :current && (current_error = max(current_error,rel))
+            zero_abs[key] = max(zero_abs[key],zabs)
+            scale = maximum(abs,ref[:,j];init=0.)
+            zabs > 0 && (zero_reference_error = max(zero_reference_error,zabs/max(scale,floatmin())))
+        end
     end
-    return (;frequency_hz=f,field_error,flux_error,velocity_error)
+    return (;frequency_hz=f,field_error,flux_error,velocity_error,current_error,zero_reference_error,
+        field_pointwise_error,flux_zero_abs_pa_per_m=zero_abs[:q],velocity_zero_abs_m_per_s=zero_abs[:v],
+        current_zero_abs_a=zero_abs[:current])
 end
+
+const CONTINUOUS_GATED_METRICS = (:field_error,:flux_error,:velocity_error,:current_error,:zero_reference_error)
+
+continuous_gate_error(row) = maximum(getproperty(row,m) for m in CONTINUOUS_GATED_METRICS)
 
 # Independent coupled audit. The two monopoles are off-axis, one beyond the
 # front of the cabinet and one beside it. Solve for total surface pressure with
@@ -176,7 +208,7 @@ function continuous_loaded_response(m, V, f, A, B, rhs, active, inputs, workspac
     p = coupled \ rhs
     response = continuous_response(m, f, p, zeros(length(m.ports),size(p,2)),workspace)
     state = vcat(m.trace*p,response.internal)
-    return (isnothing(V) ? state : V*state),response.q,response.v
+    return (isnothing(V) ? state : V*state),response.q,response.v,response.current
 end
 
 function continuous_coupled_check(full, m, V, mesh, chambers, f, workspace)
@@ -195,7 +227,8 @@ function continuous_coupled_check(full, m, V, mesh, chambers, f, workspace)
     end
     reference = continuous_loaded_response(full,nothing,f,A,B,rhs,active,inputs,workspace)
     candidate = continuous_loaded_response(m,V,f,A,B,rhs,active,inputs)
-    return continuous_errors(candidate...,reference...,chambers,f)
+    estimated,flux,velocity,current = candidate
+    return continuous_errors(estimated,flux,velocity,current,reference...,chambers,f)
 end
 
 function train_continuous_speaker(request, cancelled, bem_backend)
@@ -250,17 +283,17 @@ function train_continuous_speaker_model(request, cancelled, workspace)
                 reference = get!(references,f) do
                     p,u = continuous_probes(full,mesh.vertices,f,6,101)
                     a = continuous_response(full,f,p,u,workspace)
-                    (p,u,vcat(full.trace*p,a.internal),a.q,a.v)
+                    (p,u,vcat(full.trace*p,a.internal),a.q,a.v,a.current)
                 end
                 push!(rows,continuous_check(m,V,reference,chambers,f))
             end
-            errors = [max(a.field_error,a.flux_error,a.velocity_error) for a in rows]
+            errors = [continuous_gate_error(a) for a in rows]
             all(isfinite,errors) || error("Nonfinite continuous ROM validation error")
             if maximum(errors)<=target
                 # Choose stress points from this design plus a frequency strictly
                 # inside its largest gap. These coupled loads never generate snapshots.
                 largest = argmax(diff(training))
-                metrics = (:field_error, :flux_error, :velocity_error)
+                metrics = CONTINUOUS_GATED_METRICS
                 audit = [argmax(row -> getproperty(row, metric), rows).frequency_hz for metric in metrics]
                 push!(audit, training[largest]+0.37*(training[largest+1]-training[largest]))
                 unique!(audit)
@@ -270,7 +303,7 @@ function train_continuous_speaker_model(request, cancelled, workspace)
                     cancelled() && return nothing
                     push!(external,continuous_coupled_check(full,m,V,mesh,chambers,f,workspace))
                 end
-                external_errors = [max(a.field_error,a.flux_error,a.velocity_error) for a in external]
+                external_errors = [continuous_gate_error(a) for a in external]
                 all(isfinite,external_errors) || error("Nonfinite coupled external-source validation error")
                 if maximum(external_errors)>target
                     failures = audit[filter(i -> external_errors[i]>target,sortperm(external_errors;rev=true))]
@@ -279,7 +312,7 @@ function train_continuous_speaker_model(request, cancelled, workspace)
                 metadata = (;format="continuous-speaker-v1",phasor=phasor_convention(),rank,training,
                     interior_factorization=isnothing(workspace) ? "cpu_fp64" : "cuda_cudss_fp64",
                     meshes=[(;id=t["id"],sha256=t["sha256"]) for t in RUN_MESH_PROVENANCE[]],validation=(;kind="prescribed_and_external_loading",
-                    relative_tolerance=target, checks=rows, external_source_checks=external))
+                    relative_tolerance=target, gated_metrics=CONTINUOUS_GATED_METRICS, checks=rows, external_source_checks=external))
                 return continuous_model_payload(metadata,m,mesh)
             end
             failures = checks[filter(i -> errors[i]>target,sortperm(errors;rev=true))]
