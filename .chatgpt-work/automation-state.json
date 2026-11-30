@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-mx31e3ci-dmwaa4f6wif",
-    "acquired_at": "2026-11-30T08:59:22.866Z",
-    "expires_at": "2026-11-30T10:29:22.866Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 54
   },
   "last_completed_run": {
-    "id": "work-mx2zdbj9-17wdstr7rlo",
-    "started_at": "2026-11-30T08:02:47.589Z",
-    "completed_at": "2026-11-30T08:28:45.868Z",
-    "status": "reviewed_revised_roadmap_and_diagnostics",
+    "id": "work-mx31e3ci-dmwaa4f6wif",
+    "started_at": "2026-11-30T08:59:22.866Z",
+    "completed_at": "2026-11-30T09:03:04.896Z",
+    "status": "reviewed_revised_acceptance_cli",
     "source_commit": "f386aa379f6dd656aa7265eed004570e45ce64b4",
     "checked_heads": {
       "9": "cf4942bbd50c55ad066362d1f3c66c27f11176f2",
@@ -39,7 +39,7 @@
       "19": "f958cc0fdc467a598219448311a03cb0712c7823",
       "22": "df4d4a1a3ab20cc65519d6bf976e536edfe2b1f0",
       "23": "a4ed93d1945fdf5e6653220fb7de06a1a0e82976",
-      "27": "42216ad166a7015bb76eadad2cb97c64bedf53fd",
+      "27": "7d7a8f672038f9b964c1ee25c3ce11ae18e945e9",
       "28": "292cb3edbc30b141df177408ed6538cfdeeca662",
       "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
       "memory-fork": "f386aa379f6dd656aa7265eed004570e45ce64b4"
@@ -48,23 +48,16 @@
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 9,
-        "commit": "cf4942bbd50c55ad066362d1f3c66c27f11176f2",
-        "review_id": 6108665570,
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/9#pullrequestreview-6108665570",
-        "review_state": "CHANGES_REQUESTED"
-      },
-      {
         "pr": 27,
-        "commit": "42216ad166a7015bb76eadad2cb97c64bedf53fd",
-        "review_id": 6108897864,
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/27#pullrequestreview-6108897864",
+        "commit": "7d7a8f672038f9b964c1ee25c3ce11ae18e945e9",
+        "review_id": 6109311344,
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/27#pullrequestreview-6109311344",
         "review_state": "CHANGES_REQUESTED"
       }
     ],
-    "evidence": "PR9: 4 arithmetic tests passed; both previous issues addressed, threshold timing independently reproduced as 1/1 vs 1/2. PR27: original 2x2 and 4x4 residual-rounding counterexamples now covered, 8 independent Julia checks. Python CLI still returns 0 for reordered physical excitation ports and mismatched units, and for separate radiation sources with a 0.5 dB error at the quieter curve peak; 3 JSON/NPZ reproductions. Python 262 pass/1 Windows skip; Ruff clean. Julia CPU gate 2482 pass, calibration 222 pass, acceptance 276 pass, diagnostic/split 1511 pass + 3 marked broken. All executed checks exit 0; per-output/excitation numerical results in review. No GPU or performance claims.",
+    "evidence": "PR27: swapped excitation ports, unit mismatch and weak source curve now handled correctly. Different source port sets on synthesized exterior_pressure still receive exit 0. Six independent JSON/NPZ CLI probes; Python 265 passed, 1 Windows skip; Ruff clean. Python-only revision, no hardware measurements.",
     "pending": [
-      "PR27: compare physical excitation identifiers and units; preserve curve identity on multi-axis arrays before dB classification. Await revision.",
+      "PR27: validate port sets for synthesized pressure before the non-excitation-axis return; await update.",
       "PR9: fix qualification threshold ordering or require re-evaluation once the owner sets the threshold. Both prior counterexamples resolved.",
       "PR28 awaits independent review. PR19 awaits separate ROM gate in #24. #12 waits for VACS input. CPU evidence does not qualify h343 Metal, CUDA or runtime/memory."
     ],
