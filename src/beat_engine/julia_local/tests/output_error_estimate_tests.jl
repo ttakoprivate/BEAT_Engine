@@ -101,6 +101,25 @@ end
     @test isnothing(OE._coupled_unknown_blocks(6, (1:7,)))
 end
 
+@testset "REVIEW-27-628d6e4 P2: a large rounding of another equation reaches every entry" begin
+    # Reviewer's 4×4 case: M = I, ρ = ‖I - A‖∞ = 0.25 exactly; the defect of equation 1 rounds from
+    # -1 to 0. Without the Neumann tail of the rounding term entry 2 got 1.95e-14 against a true
+    # error of 0.125.
+    A = ComplexF64[1 0 0.25 0; -0.125 1 0 0; 0 0 1 0; 0 0 0 0.75]
+    x = reshape(ComplexF64[1, 1, 2.0^55, 1], :, 1)
+    b = reshape(ComplexF64[2.0^53, 0.875, 2.0^55, 0.75 + 2.0^-45], :, 1)
+    r = b - A * x
+    f = OE._residual_rounding(b, abs.(A) * abs.(x), 4)
+    truth = Float64.(abs.(BigFloat.(real.(A)) \ BigFloat.(real.(b)) - BigFloat.(real.(x))))
+    @test truth[2] == 0.125
+    for blocks in ([1:4], [1:1, 2:2, 3:3, 4:4], nothing)
+        _, checked, bound = OE._dense_error_estimate(identity, y -> A * y, x, r, b;
+                                                     apply_adjoint=identity, rounding=f, blocks)
+        @test checked == [true]
+        @test all(bound[:, 1] .>= truth)
+    end
+end
+
 @testset "output estimates per field and excitation, diagnostics and hint" begin
     rng = MersenneTwister(7)
     dense, m = oe_fixture(rng, 80, 6)

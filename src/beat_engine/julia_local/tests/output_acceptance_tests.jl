@@ -28,12 +28,14 @@ end
     @test r.null_db_error[1] ≈ 0.5 rtol = 1e-9
     @test r.zero_reference_abs_error[1] == 1e-6
     @test r.main_points[1] == 3                # 1, 0.5 and 0.1 (exactly -20 dB counts as main)
-    @test r.pass == [true]
+    @test ismissing(r.pass[1])                 # the 1e-6 Pa at the reference zero: undecided
+    @test offline_acceptance(candidate, reference; zero_abs_tolerance=1e-5).pass == [true]
     # a phase flip at equal level: 0 dB but complex relative error 2 stays visible
     flipped = offline_acceptance(-reference[1:3], reference[1:3])
     @test flipped.main_db_error[1] < 1e-12 && flipped.max_relative_error[1] ≈ 2
     # two excitations, the second fails in the main region
-    both = offline_acceptance(hcat(candidate, reference .* 1.02), hcat(reference, reference))
+    both = offline_acceptance(hcat(candidate, reference .* 1.02), hcat(reference, reference);
+                              zero_abs_tolerance=1e-5)
     @test both.pass == [true, false]
     @test both.normalized_error[2] ≈ 0.02
 end
@@ -73,4 +75,21 @@ end
         @test truth.main_db_error[1] <= online.main_db_bound[1] * (1 + 1e-12)
         online.released[1] && @test truth.pass[1]
     end
+end
+
+@testset "REVIEW-27-628d6e4 P3: invalid bounds, exact reference zeros, non-finite values" begin
+    @test_throws ArgumentError online_acceptance([1.0], [-0.1])
+    @test_throws ArgumentError online_acceptance(Float64[], Float64[])
+    @test ismissing(online_acceptance([1.0, NaN], [1e-6, 1e-6]).released[1])
+    @test ismissing(online_acceptance([1.0, 0.5], [1e-6, Inf]).released[1])
+    # 10 Pa at an exact reference zero: no dB statement, undecided without an absolute tolerance
+    r = offline_acceptance([1.0, 10.0], [1.0, 0.0])
+    @test ismissing(r.pass[1]) && r.zero_reference_abs_error[1] == 10
+    @test offline_acceptance([1.0, 10.0], [1.0, 0.0]; zero_abs_tolerance=1e-3).pass == [false]
+    @test offline_acceptance([1.0, 1e-4], [1.0, 0.0]; zero_abs_tolerance=1e-3).pass == [true]
+    @test offline_acceptance([NaN], [1.0]).pass == [false]
+    @test_throws ArgumentError offline_acceptance(Float64[], Float64[])
+    # per excitation: candidate [1, -1] against [1, 1] as two excitations gives 0 and 2 separately
+    split = offline_acceptance([1.0 -1.0], [1.0 1.0])
+    @test split.max_relative_error == [0.0, 2.0]
 end

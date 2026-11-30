@@ -361,13 +361,19 @@ function _dense_error_estimate(apply, multiply, solution::AbstractMatrix, residu
         rho_s = iszero(es) ? 0.0 : maximum(i -> abs(w[i, j] - d[i, j]) / c[i], 1:n; init=0.0) / es
         (isfinite(rho_s) && rho_s <= DENSE_ESTIMATE_MAX_CONTRACTION) || continue
         if all(i -> isfinite(propagated[i, j]), 1:n)
-            # With r̂ = r + δr the computed residual (r = A err, err = x* - x), E = I - M⁻¹A and C the
-            # block scaling:  err = (I - E)⁻¹ d - A⁻¹ δr,  (I - E)⁻¹ d - d = E (I - E)⁻¹ d, hence
-            #   |err_i| <= |d_i| + c_i ρ_C/(1-ρ_C) ‖C⁻¹ d‖ + (|M⁻¹| f)_i/(1-ρ_C),  ρ_C ≈ ‖C⁻¹ E C‖.
-            # ρ_C estimates ‖C⁻¹EC‖ in the direction of d only and the block norms are estimated
-            # (× margin), so the bound stays heuristic. A failed check leaves NaN (unknown).
-            bound[:, j] .= (abs.(view(d, :, j)) .+ view(c, :) .* (rho_s / (1 - rho_s) * es)) ./ scales[j] .+
-                           view(propagated, :, j) ./ (1 - rho_s)
+            # With r̂ = r + δr the computed residual (r = A err, err = x* - x), E = I - M⁻¹A, C the
+            # block scaling and g = |M⁻¹| f >= |M⁻¹ δr|:  err = (I - E)⁻¹ (d - M⁻¹ δr), and for any u
+            # (I - E)⁻¹ u = u + E (I - E)⁻¹ u, |·_i| <= |u_i| + c_i ρ_C/(1-ρ_C) ‖C⁻¹ u‖, ρ_C ≈ ‖C⁻¹ E C‖:
+            #   |err_i| <= |d_i| + g_i + c_i ρ_C/(1-ρ_C) (‖C⁻¹ d‖ + ‖C⁻¹ g‖).
+            # The tail of the rounding term (‖C⁻¹ g‖) carries a large rounding of another equation
+            # into every entry (review REVIEW-27-628d6e4 P2). ρ_C estimates ‖C⁻¹EC‖ in the direction
+            # of d only and the block norms of g are estimated (× margin), so the bound stays
+            # heuristic and releases nothing on its own. A failed check leaves NaN (unknown).
+            g = view(propagated, :, j)
+            gs = maximum(i -> g[i] / c[i], 1:n; init=0.0)
+            tail = rho_s / (1 - rho_s)
+            bound[:, j] .= abs.(view(d, :, j)) ./ scales[j] .+ g .+
+                           view(c, :) .* (tail * (es / scales[j] + gs))
         end
     end
     return estimates, passed, bound

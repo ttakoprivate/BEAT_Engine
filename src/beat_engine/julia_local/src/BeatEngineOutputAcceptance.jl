@@ -52,12 +52,15 @@ True errors of `candidate` (points × excitations) against `reference`. Per exci
 maximum), `null_db_error` (same for the deeper points, excluding exact reference zeros),
 `zero_reference_abs_error` (largest |candidate| where the reference is exactly 0), `normalized_error`
 (max |Δ| / max |reference|), `max_relative_error` (largest pointwise complex relative error, so a
-phase error stays visible), `main_points`, `pass` (both criteria met).
+phase error stays visible), `main_points`, `pass` (both criteria met; `false` for non-finite values;
+`missing` = undecided when a reference zero has a non-zero error and no `zero_abs_tolerance`, in the
+unit of the values, is given).
 """
 function offline_acceptance(candidate, reference; main_db=DEFAULT_MAIN_DB, floor_db=DEFAULT_FLOOR_DB,
-                            null_db=DEFAULT_NULL_DB)
+                            null_db=DEFAULT_NULL_DB, zero_abs_tolerance=nothing)
     c = ComplexF64.(_matrix(candidate)); r = ComplexF64.(_matrix(reference))
     size(c) == size(r) || throw(DimensionMismatch("candidate $(size(c)) vs reference $(size(r))"))
+    isempty(r) && throw(ArgumentError("no values to compare"))
     magnitude = abs.(r); delta = abs.(c .- r)
     k = size(r, 2)
     main_error = zeros(k); null_error = zeros(k); zero_abs = zeros(k); rel = zeros(k); count = zeros(Int, k)
@@ -80,7 +83,16 @@ function offline_acceptance(candidate, reference; main_db=DEFAULT_MAIN_DB, floor
         end
     end
     normalized = normalized_group_error(delta, magnitude)
-    pass = [main_error[j] <= main_db && null_error[j] <= null_db for j in 1:k]
+    # non-finite values never pass; a non-zero error at an exact reference zero has no dB statement:
+    # it passes only under an explicit absolute tolerance (same unit as the values), else undecided
+    pass = Vector{Union{Missing,Bool}}(undef, k)
+    for j in 1:k
+        finite = all(isfinite, view(c, :, j)) && all(isfinite, view(r, :, j))
+        dB_ok = finite && main_error[j] <= main_db && null_error[j] <= null_db
+        pass[j] = !dB_ok ? false :
+                  iszero(zero_abs[j]) ? true :
+                  isnothing(zero_abs_tolerance) ? missing : zero_abs[j] <= zero_abs_tolerance
+    end
     return (; main_db_error=main_error, null_db_error=null_error, zero_reference_abs_error=zero_abs,
             normalized_error=normalized, max_relative_error=rel, main_points=count, pass)
 end
@@ -100,11 +112,13 @@ function online_acceptance(values, error_bound; main_db=DEFAULT_MAIN_DB, floor_d
                            null_db=DEFAULT_NULL_DB)
     v = abs.(ComplexF64.(_matrix(values))); e = Float64.(_matrix(error_bound))
     size(v) == size(e) || throw(DimensionMismatch("values $(size(v)) vs bound $(size(e))"))
+    isempty(v) && throw(ArgumentError("no values to judge"))
+    any(x -> x < 0, e) && throw(ArgumentError("an error bound must not be negative"))
     k = size(v, 2); floor = 10^(-floor_db / 20)
     main_bound = zeros(k); null_bound = zeros(k); uncertain = zeros(Int, k)
     released = Vector{Union{Missing,Bool}}(undef, k)
     for j in 1:k
-        if any(isnan, view(e, :, j))
+        if any(!isfinite, view(e, :, j)) || any(!isfinite, view(v, :, j))
             main_bound[j] = NaN; null_bound[j] = NaN; released[j] = missing; continue
         end
         M = maximum(view(v, :, j); init=0.0); E = maximum(view(e, :, j); init=0.0)
