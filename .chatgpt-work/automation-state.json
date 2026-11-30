@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-mx35v5i6-m16dqx1rc5m",
-    "acquired_at": "2026-11-30T11:04:37.278Z",
-    "expires_at": "2026-11-30T12:34:37.278Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 56
   },
   "last_completed_run": {
-    "id": "work-mx33kxg8-4qho219expt",
-    "started_at": "2026-11-30T10:00:41.048Z",
-    "completed_at": "2026-11-30T10:04:00.276Z",
-    "status": "reviewed_roadmap_and_multi_frequency_acceptance",
+    "id": "work-mx35v5i6-m16dqx1rc5m",
+    "started_at": "2026-11-30T11:04:37.278Z",
+    "completed_at": "2026-11-30T11:07:10.981Z",
+    "status": "reviewed_sweep_response_fix",
     "source_commit": "f386aa379f6dd656aa7265eed004570e45ce64b4",
     "checked_heads": {
       "9": "cb376a40b0539123b21b6a54f92c7fc0b21f7e9e",
@@ -39,7 +39,7 @@
       "19": "f958cc0fdc467a598219448311a03cb0712c7823",
       "22": "df4d4a1a3ab20cc65519d6bf976e536edfe2b1f0",
       "23": "a4ed93d1945fdf5e6653220fb7de06a1a0e82976",
-      "27": "19b782df27a8930fe980c47ee233d6b4c07ce909",
+      "27": "a0fbb0a9f4aa823a623cfe7ced69ea781a9f05a1",
       "28": "292cb3edbc30b141df177408ed6538cfdeeca662",
       "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
       "memory-fork": "f386aa379f6dd656aa7265eed004570e45ce64b4"
@@ -48,23 +48,16 @@
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 9,
-        "commit": "cb376a40b0539123b21b6a54f92c7fc0b21f7e9e",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/9#pullrequestreview-6110134336",
-        "review_id": 6110134336,
-        "review_state": "CHANGES_REQUESTED"
-      },
-      {
         "pr": 27,
-        "commit": "19b782df27a8930fe980c47ee233d6b4c07ce909",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/27#pullrequestreview-6110127485",
-        "review_id": 6110127485,
+        "commit": "a0fbb0a9f4aa823a623cfe7ced69ea781a9f05a1",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/27#pullrequestreview-6111037154",
+        "review_id": 6111037154,
         "review_state": "CHANGES_REQUESTED"
       }
     ],
-    "evidence": "Confirmed the corrected threshold ordering and synthesized port checks. Independent CLI tests found false passes for fixed-observer frequency responses and repeated frequency slots. Roadmap still needs path-specific Metal qualification. Python 266 pass / 1 Windows skip, 10 targeted pass, Ruff clean. Seven CLI comparisons; roadmap arithmetic and diff check passed. Synthetic CPU-side evidence, no hardware measurements.",
+    "evidence": "Confirmed fixed-observer response for stable point order and repeated frequency slots. Spatial reordering with matching per-frequency metadata produced false pass; strict JSON failed on NaN even for all-pass data. 268 Python tests passed, one Windows skip; 12 acceptance regressions passed, Ruff clean; 6 CLI probes. Constructed data only.",
     "pending": [
-      "PR27: frequency-response grouping and repeated frequency slots; await revision.",
+      "PR27: keep observation/source identity across sweep or reject changed layouts; serialize strict JSON.",
       "PR9: qualify enabled Metal solver paths and state small offload model acceptance criteria.",
       "PR28 awaits independent review. PR19 awaits separate ROM gate in #24. #12 waits for VACS input. CPU evidence does not qualify h343 Metal, CUDA or runtime/memory."
     ],
