@@ -119,11 +119,14 @@ METADATA_RTOL = 1e-5   # numbers in metadata carry the run's precision (Float32 
 
 
 def _same_metadata(a, b):
-    """Equal ids, strings and structure; numbers equal within METADATA_RTOL (e.g. represented
-    areas written in Float32 by one run and Float64 by the other)."""
+    """Equal ids, strings, integers and structure; floating-point numbers equal within METADATA_RTOL
+    (e.g. represented areas written in Float32 by one run and Float64 by the other)."""
     if isinstance(a, bool) or isinstance(b, bool):
         return a == b
-    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+    if isinstance(a, int) or isinstance(b, int):
+        # integers are discrete data (mesh indices, offsets, counts): exact (REVIEW-27-a334c0b P2)
+        return type(a) is type(b) and a == b
+    if isinstance(a, float) and isinstance(b, float):
         if not (math.isfinite(a) and math.isfinite(b)):
             return a == b or (math.isnan(a) and math.isnan(b))
         return abs(a - b) <= METADATA_RTOL * max(abs(a), abs(b))
@@ -257,10 +260,12 @@ def evaluate(candidate, reference, zero_abs_tolerance=None, kinds=("polar", "res
     if "response" in kinds:
         series = {}       # (output, curve label, point) -> ([candidate], [reference])
         # a series joins the same array position over the sweep: only valid while the point layout
-        # (shape, axes, metadata such as points_m / source ids) stays the same (REVIEW-27-a0fbb0a P1)
+        # (shape, axes, metadata such as points_m / source ids, target, quantity, unit) stays the
+        # same (REVIEW-27-a0fbb0a P1, REVIEW-27-a334c0b P1)
         layout, changed = {}, set()
         for _, _, qid, ref, _ in aligned:
-            key = (tuple(ref.shape), json.dumps(ref.axes), json.dumps(ref.metadata, sort_keys=True))
+            key = (tuple(ref.shape), json.dumps(ref.axes), json.dumps(ref.metadata, sort_keys=True),
+                   ref.target_id, ref.quantity, ref.unit)     # REVIEW-27-a334c0b P1
             if layout.setdefault(qid, key) != key:
                 changed.add(qid)
         for qid in sorted(changed):

@@ -255,3 +255,37 @@ def test_metadata_numbers_compare_at_float32_precision(tmp_path):
     off = write_run(tmp_path / "off", data, ports=["E"], metadata={"represented_area_m2": [0.0018]})
     assert acceptance.main([str(f32), str(ref)]) == 0
     assert acceptance.main([str(off), str(ref)]) == 1
+
+
+def test_response_refuses_a_target_change_over_the_sweep(tmp_path):
+    # REVIEW-27-a334c0b P1: targets A, B, A at 1, 1.5, 2 kHz under one output id
+    up = 10 ** (0.5 / 20)
+    ref, cand = tmp_path / "ref", tmp_path / "cand"
+    steps = [(1000.0, "A", [1, 100], [up, 100]), (1500.0, "B", [100, 90], [100, 90]), (2000.0, "A", [0.8, 90], [0.8, 90])]
+    for i, (f, target, r, c) in enumerate(steps):
+        for root, values in ((ref, r), (cand, c)):
+            part = write_run(root / f"part{i}", {f: {"p": ((1, 2), values)}}, ports=["E"], target_id=target)
+            (root / "frequencies").mkdir(exist_ok=True)
+            meta = json.loads((part / "frequencies" / "000000.json").read_text())
+            meta["arrays_file"] = f"{i:06d}.npz"
+            (root / "frequencies" / f"{i:06d}.json").write_text(json.dumps(meta))
+            (part / "frequencies" / "000000.npz").rename(root / "frequencies" / f"{i:06d}.npz")
+    rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref))
+    assert [r["status"] for r in rows if r["kind"] == "response"] == ["point layout changes over the sweep"]
+    assert acceptance.main([str(cand), str(ref)]) == 1
+
+
+def test_integer_metadata_compare_exactly(tmp_path):
+    # REVIEW-27-a334c0b P2: interface offsets / counts are discrete partition data
+    data = {1000.0: {"n": ((1, 4), [1, 1, 1, 1])}}
+    ref = write_run(tmp_path / "ref", data, ports=["E"],
+                    metadata={"interface_offsets": [0, 300000], "interface_counts": [300000, 300006]})
+    moved = write_run(tmp_path / "moved", data, ports=["E"],
+                      metadata={"interface_offsets": [0, 300003], "interface_counts": [300003, 300003]})
+    same = write_run(tmp_path / "same", data, ports=["E"],
+                     metadata={"interface_offsets": [0, 300000], "interface_counts": [300000, 300006]})
+    assert acceptance.main([str(moved), str(ref)]) == 1
+    assert acceptance.main([str(same), str(ref)]) == 0
+    floaty = write_run(tmp_path / "floaty", data, ports=["E"],
+                       metadata={"interface_offsets": [0.0, 300000.0], "interface_counts": [300000, 300006]})
+    assert acceptance.main([str(floaty), str(ref)]) == 1
