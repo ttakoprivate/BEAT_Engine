@@ -88,6 +88,12 @@ end
     @test offline_acceptance([1.0, 10.0], [1.0, 0.0]; zero_abs_tolerance=1e-3).pass == [false]
     @test offline_acceptance([1.0, 1e-4], [1.0, 0.0]; zero_abs_tolerance=1e-3).pass == [true]
     @test offline_acceptance([NaN], [1.0]).pass == [false]
+    # REVIEW-27-80d5edb P2: an exact zero with a zero bound is resolved, not undetermined
+    r = online_acceptance([1.0, 0.0], [0.0, 0.0])
+    @test r.released == [true] && r.null_db_bound[1] == 0
+    @test online_acceptance([1.0, 0.0], [1e-6, 0.0]).released == [true]
+    # a zero with a non-zero bound stays unresolved
+    @test ismissing(online_acceptance([1.0, 0.0], [1e-6, 1e-9]).released[1])
     @test_throws ArgumentError offline_acceptance(Float64[], Float64[])
     # per excitation: candidate [1, -1] against [1, 1] as two excitations gives 0 and 2 separately
     split = offline_acceptance([1.0 -1.0], [1.0 1.0])
