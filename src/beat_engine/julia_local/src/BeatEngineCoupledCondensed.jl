@@ -1111,8 +1111,11 @@ UMFPACK solve per `Γ` column. The analysis is kept in the cache across frequenc
 library cannot be loaded or a factorization fails, the condensation falls back to UMFPACK and
 says why in `fem_solver_fallback_reason`. See `BeatEngineMumps`.
 """
+# CUDA takes the Metal defaults on the condensed path except here: the CUDA environment does not
+# ship MUMPS_seq_jll, so unset stays UMFPACK there instead of a recorded MUMPS fallback.
 _fem_solver_selection(bem_backend::Symbol=:cpu) =
-    _coupled_choice("BLAB_COUPLED_FEM_SOLVER", bem_backend, (:umfpack, :mumps), :umfpack, :mumps)
+    _coupled_choice("BLAB_COUPLED_FEM_SOLVER", bem_backend == :cuda ? :cpu : bem_backend, (:umfpack, :mumps),
+                    :umfpack, :mumps)
 
 """
     _interface_elimination_request(bem_backend=:cpu) -> (mode, required)
@@ -2611,50 +2614,65 @@ function _adopt_enabled(bem_backend::Symbol)
     return setting == "on"
 end
 
+# Host memory reserved for an adoptable A. Freed exactly once: by `release`, by the finalizer when
+# every owner is gone (an error between download and adoption), or never once adopted.
+mutable struct _AdoptableHostBlock
+    address::Ptr{Cvoid}
+    free::Function
+end
+
+function _free_host_block!(block::_AdoptableHostBlock)
+    address = block.address
+    block.address = C_NULL
+    address == C_NULL || block.free(address)
+    return nothing
+end
+
 """
-    _host_combined_operators(a, c, active_columns, dp0_count, adopt_order) -> NamedTuple
+    _host_combined_operators(a, c, active_columns, dp0_count, adopt_order; allocate=Libc.malloc, free=Libc.free)
+        -> NamedTuple
 
 Host copies of a device-assembled combined A (n x n) and C (n x |active| or n x F). With
-`adopt_order >= n` and ComplexF32 entries, A lands in `malloc`'d memory with room for
+`adopt_order >= n` and ComplexF32 entries, A lands in `allocate`d memory with room for
 `adopt_order^2` elements so the split dense system can adopt it (`adopt(order) -> (pointer, n)`,
-ownership moves to the caller); `release()` frees that memory unless it was adopted. Plain
-`copyto!`, so it works for any device array type and for host arrays (CPU tests).
+ownership moves to the caller); `release()` frees that memory unless it was adopted. A failure
+before the result is returned frees it at once; once returned, a finalizer frees it if the result
+is dropped without adoption or release (an error later in the build). Plain `copyto!`, so it works
+for any device array type and for host arrays (CPU tests).
 """
-function _host_combined_operators(a, c, active_columns, dp0_count, adopt_order::Int)
+function _host_combined_operators(a, c, active_columns, dp0_count, adopt_order::Int;
+                                  allocate=Libc.malloc, free=Libc.free)
     E = eltype(a)
     n = size(a, 1)
     size(a, 2) == n || throw(DimensionMismatch("Combined A must be square; got $(size(a))."))
     capacity = (adopt_order >= n && E === ComplexF32) ? adopt_order : 0
-    address = Ref{Ptr{Cvoid}}(C_NULL)
-    host_a = if capacity > 0
-        address[] = Libc.malloc(sizeof(E) * capacity^2)
-        address[] == C_NULL && throw(OutOfMemoryError())
-        unsafe_wrap(Array, Ptr{E}(address[]), (n, n); own=false)
-    else
-        Matrix{E}(undef, n, n)
-    end
+    block = _AdoptableHostBlock(C_NULL, free)
     try
+        host_a = if capacity > 0
+            block.address = allocate(sizeof(E) * capacity^2)
+            block.address == C_NULL && throw(OutOfMemoryError())
+            unsafe_wrap(Array, Ptr{E}(block.address), (n, n); own=false)
+        else
+            Matrix{E}(undef, n, n)
+        end
         copyto!(host_a, a)
+        host_c = Matrix{eltype(c)}(undef, size(c))
+        copyto!(host_c, c)
+        release = () -> _free_host_block!(block)
+        adopt = order -> begin
+            (block.address == C_NULL || order > capacity) && return nothing
+            held = block.address
+            block.address = C_NULL
+            return (held, n)
+        end
+        result = (a=host_a, c=host_c, active_columns=active_columns, dp0_count=dp0_count, release=release,
+                  adopt=adopt, adoptable=capacity > 0)
+        capacity > 0 && finalizer(_free_host_block!, block)
+        return result
     catch
-        address[] == C_NULL || Libc.free(address[])
-        address[] = C_NULL
+        _free_host_block!(block)
         rethrow()
     end
-    host_c = Matrix{eltype(c)}(undef, size(c))
-    copyto!(host_c, c)
-    release = () -> begin
-        address[] == C_NULL || Libc.free(address[])
-        address[] = C_NULL
-        return nothing
-    end
-    adopt = order -> begin
-        (address[] == C_NULL || order > capacity) && return nothing
-        held = address[]
-        address[] = C_NULL
-        return (held, n)
-    end
-    return (a=host_a, c=host_c, active_columns=active_columns, dp0_count=dp0_count, release=release, adopt=adopt,
-            adoptable=capacity > 0)
 end
 
 function _metal_adopt_enabled()
@@ -2675,14 +2693,21 @@ function _combine_condensed_bem_operators!(operators, prepared, wavenumber; keep
         # CUDA: A and C are already owned host arrays (`_host_combined_operators`). The interface
         # block is C Q; the right-hand-side operator is -C, negated in place (no second copy).
         host = operators.host_combined
-        bem_flux = prepared.interface_operators.bem_flux
-        positive = _combined_flux_operator(host, host.c)
-        size(positive, 2) == size(bem_flux, 1) || error("CUDA combined flux map must have one row per DP0 dof.")
-        interface_block = positive * Complex{typeof(wavenumber)}.(bem_flux)
-        host.c .*= -one(eltype(host.c))
-        negative = _combined_flux_operator(host, host.c)
-        keep_device && return host.a, negative, interface_block, host.release, host.adopt
-        return host.a, negative, interface_block
+        try
+            bem_flux = prepared.interface_operators.bem_flux
+            positive = _combined_flux_operator(host, host.c)
+            size(positive, 2) == size(bem_flux, 1) || error("CUDA combined flux map must have one row per DP0 dof.")
+            interface_block = positive * Complex{typeof(wavenumber)}.(bem_flux)
+            host.c .*= -one(eltype(host.c))
+            negative = _combined_flux_operator(host, host.c)
+            keep_device && return host.a, negative, interface_block, host.release, host.adopt
+            # Without a caller to adopt or release it, A must not live in the reserved block.
+            host.adoptable && error("An adoptable CUDA A needs the keep-device combination.")
+            return host.a, negative, interface_block
+        catch
+            host.release()   # the caller never received it
+            rethrow()
+        end
     end
     if hasproperty(operators, :combined)
         # A = 0.5Mpp - D + alpha H and C = S + alpha (adjD + 0.5Mpq); the operator path's

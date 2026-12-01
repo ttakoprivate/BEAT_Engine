@@ -31,7 +31,8 @@ end
             # Unset switches take the Metal defaults.
             @test CC._transducer_condensation_mode(:cuda) == CC._transducer_condensation_mode(:metal)
             @test CC._interface_elimination_request(:cuda) == CC._interface_elimination_request(:metal) == (:flux, false)
-            @test CC._fem_solver_selection(:cuda) == :mumps
+            @test CC._fem_solver_selection(:cuda) == :umfpack     # julia_cuda ships no MUMPS_seq_jll
+            @test withenv(() -> CC._fem_solver_selection(:cuda), "BLAB_COUPLED_FEM_SOLVER" => "mumps") == :mumps
             @test CC._dense_refinement_enabled(:cuda) && CC._dense_double_assembly(:cuda)
             @test CC._cuda_condensed_dense_lu() == :device && CC._adopt_enabled(:cuda)
             @test CC._defaults_backend(:rocm) == :rocm
@@ -62,6 +63,64 @@ end
     unadopted.release(); unadopted.release()             # idempotent
     @test unadopted.adopt(3) === nothing
     @test_throws DimensionMismatch CC._host_combined_operators(ComplexF32[1 2], c, nothing, 1, 0)
+end
+
+struct ThrowingCopy <: AbstractMatrix{ComplexF32}
+    size::Tuple{Int,Int}
+end
+Base.size(m::ThrowingCopy) = m.size
+Base.getindex(::ThrowingCopy, ::Int, ::Int) = error("injected copy failure")
+
+@testset "CUDA combined download frees the reserved A on every error path (review #30)" begin
+    CC = BeatEngineCoupledCondensed
+    allocated = Ref(0); freed = Ref(0)
+    allocate(bytes) = (allocated[] += 1; Libc.malloc(bytes))
+    free(address) = (freed[] += 1; Libc.free(address))
+    reset() = (allocated[] = 0; freed[] = 0)
+    a = ComplexF32[1 2im; 3 4]
+    c = ComplexF32[5; 6im;;]
+    # A copy fails, then the C copy fails: the reserved block is freed at once.
+    for (bad_a, bad_c) in ((ThrowingCopy((2, 2)), c), (a, ThrowingCopy((2, 1))))
+        reset()
+        @test_throws "injected copy failure" CC._host_combined_operators(bad_a, bad_c, nothing, 1, 4;
+                                                                          allocate, free)
+        @test allocated[] == 1 && freed[] == 1
+    end
+    # The interface projection fails inside the combination: freed before the error reaches the build.
+    reset()
+    host = CC._host_combined_operators(a, c, nothing, 1, 4; allocate, free)
+    prepared = (interface_operators=(bem_flux=zeros(Float32, 3, 1),),)
+    @test_throws "one row per DP0 dof" CC._combine_condensed_bem_operators!((host_combined=host,), prepared, 1.0f0;
+                                                                           keep_device=true)
+    @test freed[] == 1
+    host.release()
+    @test freed[] == 1
+    # An adoptable A without the keep-device combination has no owner: refused and freed.
+    reset()
+    host = CC._host_combined_operators(a, c, nothing, 1, 4; allocate, free)
+    prepared = (interface_operators=(bem_flux=ones(Float32, 1, 1),),)
+    @test_throws "keep-device" CC._combine_condensed_bem_operators!((host_combined=host,), prepared, 1.0f0)
+    @test freed[] == 1
+    # Dropped after a successful return (a later error in the build): the finalizer frees it once.
+    reset()
+    (() -> (CC._host_combined_operators(a, c, nothing, 1, 4; allocate, free); nothing))()
+    for _ in 1:3
+        GC.gc(true); yield()
+    end
+    @test allocated[] == 1 && freed[] == 1
+    # Adopted: neither release nor the finalizer frees it; the adopter owns it.
+    reset()
+    held = (() -> begin
+        host = CC._host_combined_operators(a, c, nothing, 1, 4; allocate, free)
+        address, _ = host.adopt(4)
+        host.release()
+        address
+    end)()
+    for _ in 1:3
+        GC.gc(true); yield()
+    end
+    @test freed[] == 0
+    Libc.free(held)
 end
 
 function cuda_condensed_case(::Type{T}) where {T}
