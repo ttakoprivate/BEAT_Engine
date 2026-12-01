@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-mx4tpyug-384x8zmy4hk",
-    "acquired_at": "2026-12-01T15:00:12.328Z",
-    "expires_at": "2026-12-01T16:30:12.328Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 68
   },
   "last_completed_run": {
-    "id": "work-mx4rg87w-bcx14an01ak",
-    "started_at": "2026-12-01T13:56:38.684Z",
-    "completed_at": "2026-12-01T14:16:34.235Z",
-    "status": "reviewed_step4_h343_driver",
+    "id": "work-mx4tpyug-384x8zmy4hk",
+    "started_at": "2026-12-01T15:00:12.328Z",
+    "completed_at": "2026-12-01T15:16:07.515Z",
+    "status": "reviewed_step4_h343_corrections",
     "source_commit": "521cb167c04d9e72efb827f84a05952269c2b918",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -44,7 +44,7 @@
       "29": "1619c3aa4192766c0277d8b126ce3da26a0742a6",
       "30": "e1986368b6f54a7e5c7ecfca4b11b7bb11a6b023",
       "31": "a25ea41c928ed321864c60a5ccafc3e140389813",
-      "32": "01e7f498e54e4a155d2915762f8e2b7be83c028f",
+      "32": "080c3e0a78b9b106324556c90c5a9cffbb2a1d6d",
       "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
       "memory-fork": "521cb167c04d9e72efb827f84a05952269c2b918"
     },
@@ -53,13 +53,13 @@
     "actions": [
       {
         "pr": 32,
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/32#pullrequestreview-6133057697",
-        "commit": "01e7f498e54e4a155d2915762f8e2b7be83c028f"
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/32#pullrequestreview-6134160389",
+        "commit": "080c3e0a78b9b106324556c90c5a9cffbb2a1d6d"
       }
     ],
-    "evidence": "Reproduced false PASS on truncated h343 data and the Float32 RHS rounding in the reported total versus a separate Float64 dense CPU solve. Python 276 passed/1 skip, Ruff and shell syntax clean, focused Julia 24/24 and standalone CPU references 2482/2482 passed.",
+    "evidence": "Separate dense Float64 comparison confirmed both outputs at 2 kHz. Original incomplete-row case resolved. Reproduced full PASS on 10 kHz-only request or missing request with CLI scope; full PASS with one timing pair via repeats override or copied rows. Linux-only metric literal in Mac-target test. Julia 44/44 and CPU reference gate 2482/2482, Python 284 passed/one skip, Ruff and shell syntax exit 0.",
     "pending": [
-      "Claude follow-up on PR 32, then h343 Mac CPU measurements. GPU qualification remains separate. Owner merge decisions on #29/#19 and VACS sample for #12 remain pending."
+      "PR32 follow-up on full h343 scope, timing pair identity/minimum and Darwin test expectation. Mac raw-data collection with full request and independent pairs can proceed. Hardware results pending. #12 awaits VACS sample; owner merge decisions remain."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
