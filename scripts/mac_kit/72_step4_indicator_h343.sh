@@ -50,7 +50,7 @@ for F in $FREQS; do
     if [ $((R % 2)) -eq 1 ]; then ORDER="off on"; else ORDER="on off"; fi
     for I in $ORDER; do
       OPENBLAS_NUM_THREADS=$CORES "${JL[@]}" -t "$CORES" "$SCRIPT" "$RES/h343_request.json" timing \
-        --frequencies $F --backend cpu --indicator $I --out "$RES/timing_$F.jsonl" >/dev/null 2>"$RES/timing_${F}_${R}_$I.log" \
+        --frequencies $F --backend cpu --indicator $I --repeat $R --out "$RES/timing_$F.jsonl" >/dev/null 2>"$RES/timing_${F}_${R}_$I.log" \
         || { echo "HIBA timing $F $R $I (lásd log)"; FAILED=1; }
     done
   done

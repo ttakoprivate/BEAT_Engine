@@ -71,13 +71,14 @@ withenv(coupled_workload_environment(; mumps=false, defaults=:cpu)..., ENV_INDIC
 
             for flag in ("off", "on")
                 timing_out = joinpath(dir, "timing_$flag.jsonl")
-                main([path, "timing", "--indicator", flag, "--out", timing_out])
+                main([path, "timing", "--indicator", flag, "--repeat", "2", "--out", timing_out])
                 sweeps = records(timing_out)
                 @test [t["sweep"] for t in sweeps] == [1, 2]
                 for t in sweeps
                     @test t["indicator"] == (flag == "on")
                     @test t["wall_s"] > 0 && t["solve_s"] > 0 && t["peak_footprint_MiB"] > 0
-                    @test t["footprint_metric"] == "VmRSS"
+                    @test t["footprint_metric"] == (Sys.isapple() ? "phys_footprint" : "VmRSS")
+                    @test t["repeat"] == 2 && t["frequency_hz"] == 2000.0
                     @test isempty(t["not_computed"])
                     if flag == "on"
                         @test t["model64_s"] > 0 && t["reference_s"] > 0 && t["indicator_s"] > 0 && t["capture_s"] > 0

@@ -14,6 +14,10 @@ with and without the indicator. Overhead = median(on) / median(off) - 1 of the s
 the re-solve that hands the state to the prototype (capture_s); criterion <= 20 %. An overhead whose
 on-range overlaps the off-range is reported as within run-to-run variance (docs/Benchmarking.md).
 
+"Full" requires a captured request and both 10 and 20 kHz; anything else is reported as limited.
+Cost needs at least 3 distinct interleaved pairs (repeat numbers) per frequency; each timing row carries
+frequency, repeat, arm and sweep, and every combination must appear exactly once.
+
 Exit status 0 only if both criteria pass on complete data. Standard library only.
 """
 
@@ -27,6 +31,8 @@ from pathlib import Path
 OUTPUTS = ("diaphragm_velocity", "voice_coil_current")
 UNIT = {"diaphragm_velocity": "m/s", "voice_coil_current": "A"}
 SECTIONS = ("model64_s", "reference_s", "capture_s", "indicator_s", "solve_s")
+REQUIRED_FREQUENCIES = (10000.0, 20000.0)  # roadmap step 4 on h343
+MIN_REPEATS = 3
 
 
 def read_jsonl(path: Path) -> list[dict]:
@@ -110,9 +116,23 @@ def accuracy(rows: list[dict], frequencies: list[float], seeds: list[int], excit
 
 def cost(result_dir: Path, frequencies: list[float], repeats: int) -> bool:
     passed = bool(frequencies)
+    if repeats < MIN_REPEATS:
+        print(f"  FAIL --repeats {repeats} is below the {MIN_REPEATS} interleaved pairs docs/Benchmarking.md requires")
+        passed = False
     print("cost: sweep wall time (s), median [min, max]; overhead = median(on) / median(off) - 1, criterion <= 20 %")
     for f in frequencies:
         runs = read_jsonl(result_dir / f"timing_{f:.0f}.jsonl")
+        # Every (repeat, arm, sweep) of this frequency exactly once; repeats are distinct processes.
+        keys = Counter((r.get("frequency_hz"), r.get("repeat"), bool(r["indicator"]), r.get("sweep")) for r in runs)
+        expected = {(f, rep, on, sweep) for rep in range(1, repeats + 1) for on in (False, True) for sweep in (1, 2)}
+        duplicated = [k for k, n in keys.items() if n > 1]
+        missing, extra = expected - set(keys), set(keys) - expected
+        if duplicated or missing or extra:
+            print(
+                f"  {f:7.0f} Hz FAIL timing rows: missing {len(missing)}, duplicated {len(duplicated)},"
+                f" unexpected {len(extra)} (repeat, arm and sweep must each appear once)"
+            )
+            passed = False
         for sweep in (1, 2):
             sel = [r for r in runs if r.get("sweep") == sweep]
             off = [r for r in sel if not r["indicator"]]
@@ -157,11 +177,21 @@ def main(argv: list[str] | None = None) -> int:
     requested = [float(f) for f in request.get("frequencies_hz", [])]
     frequencies = [float(f) for f in args.frequencies.split(",")] if args.frequencies else requested
     excitations = len(request["excitation_port_ids"]) if "excitation_port_ids" in request else None
-    limited = bool(requested) and sorted(frequencies) != sorted(requested)
+    # "full" means the h343 step-4 set: a captured request and both 10 and 20 kHz.
+    limited = (
+        not request
+        or sorted(frequencies) != sorted(REQUIRED_FREQUENCIES)
+        or sorted(requested) != sorted(REQUIRED_FREQUENCIES)
+    )
     seeds = [int(s) for s in args.seeds.split(",")]
     a = accuracy(read_jsonl(args.result_dir / "accuracy.jsonl"), frequencies, seeds, excitations)
     c = cost(args.result_dir, frequencies, args.repeats)
-    scope = f"limited to {', '.join(f'{f:.0f}' for f in frequencies)} Hz" if limited else "full"
+    scope = (
+        f"limited: {', '.join(f'{f:.0f}' for f in frequencies) or 'no'} Hz"
+        f"{'' if request else ', no captured request'}; full needs 10000 and 20000 Hz"
+        if limited
+        else "full"
+    )
     print(f"step 4 h343 ({scope}): accuracy {'PASS' if a else 'FAIL'}, cost {'PASS' if c else 'FAIL'}")
     return 0 if a and c and not limited else 1
 

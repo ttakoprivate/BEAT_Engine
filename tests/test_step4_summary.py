@@ -58,11 +58,13 @@ def complete(frequencies=(10000.0, 20000.0), ratio=1.0):
 
 def timings(f, on_wall=10.5, repeats=3):
     rows = []
-    for _ in range(repeats):
+    for repeat in range(1, repeats + 1):
         for on in (False, True):
             for sweep in (1, 2):
                 rows.append(
                     {
+                        "frequency_hz": f,
+                        "repeat": repeat,
                         "sweep": sweep,
                         "indicator": on,
                         "wall_s": on_wall if on else 10.0,
@@ -79,13 +81,21 @@ def timings(f, on_wall=10.5, repeats=3):
     return rows
 
 
-def run_dir(tmp_path, accuracy_rows, timing_frequencies=(10000.0, 20000.0), on_wall=10.5):
-    (tmp_path / "h343_request.json").write_text(
-        json.dumps({"frequencies_hz": [10000.0, 20000.0], "excitation_port_ids": ["a", "b"]})
-    )
+def run_dir(
+    tmp_path,
+    accuracy_rows,
+    timing_frequencies=(10000.0, 20000.0),
+    on_wall=10.5,
+    requested=(10000.0, 20000.0),
+    repeats=3,
+):
+    if requested is not None:
+        (tmp_path / "h343_request.json").write_text(
+            json.dumps({"frequencies_hz": list(requested), "excitation_port_ids": ["a", "b"]})
+        )
     write(tmp_path / "accuracy.jsonl", accuracy_rows)
     for f in timing_frequencies:
-        write(tmp_path / f"timing_{f:.0f}.jsonl", timings(f, on_wall))
+        write(tmp_path / f"timing_{f:.0f}.jsonl", timings(f, on_wall, repeats))
     return tmp_path
 
 
@@ -121,7 +131,7 @@ def test_cost_over_budget_fails(tmp_path):
 def test_limited_run_is_labelled_and_fails(tmp_path, capsys):
     directory = run_dir(tmp_path, complete(frequencies=(10000.0,)), timing_frequencies=(10000.0,))
     assert load().main([str(directory), "--frequencies", "10000"]) == 1
-    assert "limited to 10000 Hz" in capsys.readouterr().out
+    assert "limited: 10000 Hz" in capsys.readouterr().out
 
 
 def test_exact_zero_reference_reports_absolute_error_with_unit(tmp_path, capsys):
@@ -129,3 +139,31 @@ def test_exact_zero_reference_reports_absolute_error_with_unit(tmp_path, capsys)
     rows[1] = entry(10000.0, 1, "diaphragm_velocity", 1, 101, reference=0)
     load().main([str(run_dir(tmp_path, rows))])
     assert "exact-zero references 1, max abs error 3.000e-09 m/s" in capsys.readouterr().out
+
+
+def test_ten_kilohertz_only_request_is_not_full(tmp_path, capsys):
+    # Review 6134160389, case 1: complete 10-kHz data with a 10-kHz-only request.
+    directory = run_dir(tmp_path, complete(frequencies=(10000.0,)), timing_frequencies=(10000.0,), requested=(10000.0,))
+    assert load().main([str(directory)]) == 1
+    assert "full needs 10000 and 20000 Hz" in capsys.readouterr().out
+
+
+def test_missing_request_is_not_full(tmp_path, capsys):
+    directory = run_dir(tmp_path, complete(frequencies=(10000.0,)), timing_frequencies=(10000.0,), requested=None)
+    assert load().main([str(directory), "--frequencies", "10000"]) == 1
+    assert "no captured request" in capsys.readouterr().out
+
+
+def test_single_pair_fails_even_with_repeats_one(tmp_path):
+    # Review 6134160389, case 2a: one on/off pair and --repeats 1.
+    directory = run_dir(tmp_path, complete(), repeats=1)
+    assert load().main([str(directory)]) == 1
+    assert load().main([str(directory), "--repeats", "1"]) == 1
+
+
+def test_one_pair_written_three_times_fails(tmp_path):
+    # Review 6134160389, case 2b: the rows of one pair copied three times.
+    directory = run_dir(tmp_path, complete())
+    for f in (10000.0, 20000.0):
+        write(directory / f"timing_{f:.0f}.jsonl", timings(f, repeats=1) * 3)
+    assert load().main([str(directory)]) == 1

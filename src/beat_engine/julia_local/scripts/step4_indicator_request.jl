@@ -28,7 +28,7 @@
 #             the cost. Run separate processes, interleaved on/off, >= 3 each (docs/Benchmarking.md).
 #
 # Options: --frequencies 10000,20000  --bem-budget 32  --seeds 101,102,103,104  --out <file.jsonl>
-#          --indicator on|off (timing)  --backend cpu|metal (default: the request's; the prototype needs
+#          --indicator on|off --repeat <interleaved pair number> (timing)  --backend cpu|metal (default: the request's; the prototype needs
 #          an in-memory CPU split LU and refuses other factorizations, which is then reported per entry)
 using JSON, LinearAlgebra, Random, Printf, SparseArrays
 include(joinpath(@__DIR__, "..", "BeatEngineCompiledDriver.jl"))
@@ -49,14 +49,15 @@ function parse_options(args)
         options[args[i][3:end]] = args[i + 1]
         i += 2
     end
-    unknown = setdiff(keys(options), ("frequencies", "bem-budget", "seeds", "out", "indicator", "backend"))
+    unknown = setdiff(keys(options), ("frequencies", "bem-budget", "seeds", "out", "indicator", "backend", "repeat"))
     isempty(unknown) || error("unknown options $(collect(unknown))")
     frequencies = haskey(options, "frequencies") ? parse.(Float64, split(options["frequencies"], ',')) : nothing
     seeds = parse.(Int, split(get(options, "seeds", "101,102,103,104"), ','))
     indicator = get(options, "indicator", "on")
     indicator in ("on", "off") || error("--indicator must be on or off")
     return (; request_path, mode, frequencies, bem_budget=parse(Int, get(options, "bem-budget", "32")), seeds,
-            out=get(options, "out", nothing), indicator=indicator == "on", backend=get(options, "backend", nothing))
+            out=get(options, "out", nothing), indicator=indicator == "on", backend=get(options, "backend", nothing),
+            repeat=parse(Int, get(options, "repeat", "1")))
 end
 
 function variant(request, precision; frequencies=nothing, backend=nothing)
@@ -258,7 +259,9 @@ function timed_sweep(request, o, sweep)
     end
     wall = seconds(started)
     after = something(current_footprint(), 0)
-    record = Dict{String,Any}("sweep" => sweep, "indicator" => o.indicator, "wall_s" => wall,
+    frequencies = o.frequencies === nothing ? request["frequencies_hz"] : o.frequencies
+    record = Dict{String,Any}("sweep" => sweep, "repeat" => o.repeat, "indicator" => o.indicator, "wall_s" => wall,
+        "frequency_hz" => length(frequencies) == 1 ? Float64(only(frequencies)) : Float64.(frequencies),
         "peak_footprint_MiB" => peak / 2^20, "footprint_growth_MiB" => (after - before) / 2^20,
         "footprint_metric" => Sys.isapple() ? "phys_footprint" : "VmRSS", "threads" => Threads.nthreads(),
         "bem_budget" => o.bem_budget, "not_computed" => unique(errors))
