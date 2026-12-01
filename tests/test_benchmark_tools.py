@@ -262,3 +262,14 @@ def test_warmup_frequencies_default_requested_and_skipped():
     assert benchmark.warmup_frequencies([10000.0]) == [10000.0, 10000.0]
     assert benchmark.warmup_frequencies([10000.0], [1000.0]) == [1000.0]
     assert benchmark.warmup_frequencies([10000.0], []) == []
+
+
+def test_pointwise_reports_each_excitation_and_exact_zero_references():
+    reference = run([1, 0, 2, 4j], [2, 2])
+    candidate = run([1.1, 0.5, 2, 4j * 1.01], [2, 2])
+    rows = compare.pointwise(candidate, reference)["pressure@100.000"]
+    assert rows[0] == (pytest.approx(0.1), pytest.approx(0.5))
+    assert rows[1] == (pytest.approx(0.01), 0.0)
+    assert compare.pointwise(run([1j]), run([1]))["pressure@100.000"] == [(pytest.approx(math.sqrt(2)), 0.0)]
+    with pytest.raises(ValueError, match="shape"):
+        compare.pointwise(run([1, 0, 2, 4j], [4, 1]), reference)

@@ -10,7 +10,9 @@ exceeds twice that, and "close" otherwise: add runs and use the per-section
 timings to locate it. Without --variance, stages with 3+ runs are compared by
 whether their min-max ranges overlap. Accuracy is the worst across all runs
 against --reference: relative L2 over every output, and the worst dB error over
-points within 30 dB of each output's peak (deeper nulls are noise in dB).
+points within 30 dB of each output's peak (deeper nulls are noise in dB). With --pointwise, also
+the largest pointwise complex relative error per output, frequency and excitation, and the largest
+absolute error at exact-zero reference entries.
 """
 
 import argparse
@@ -64,6 +66,37 @@ def accuracy(run, ref):
     return result
 
 
+def pointwise(run, ref):
+    """{output key: [(max pointwise complex relative error, max |error| at exact zero references), ...]}.
+
+    One entry per index of the output's first axis, which is the excitation for compiled-system
+    outputs (the driver's axes start with "excitation"). Exact-zero reference entries are left out
+    of the relative error and reported as absolute errors in the output's unit.
+    """
+    if run["outputs"].keys() != ref["outputs"].keys():
+        raise ValueError("output quantities/frequencies do not match the reference")
+    result = {}
+    for key, entry in ref["outputs"].items():
+        actual = run["outputs"][key]
+        shape = entry[1]
+        if actual[1] != shape:
+            raise ValueError(f"{key}: output shape does not match the reference")
+        values, reference = complex_values(actual), complex_values(entry)
+        rows = shape[0] if len(shape) > 1 else 1
+        width = len(reference) // rows if rows else 0
+        per_row = []
+        for row in range(rows):
+            relative = zero_absolute = 0.0
+            for a, b in zip(values[row * width : (row + 1) * width], reference[row * width : (row + 1) * width]):
+                if b == 0:
+                    zero_absolute = max(zero_absolute, abs(a))
+                else:
+                    relative = max(relative, abs(a - b) / abs(b))
+            per_row.append((relative, zero_absolute))
+        result[key] = per_row
+    return result
+
+
 def stage_accuracy(runs, reference):
     """Validate every repeat and report each metric's worst value."""
     worst = {}
@@ -95,6 +128,11 @@ def main():
     parser.add_argument("--stage", action="append", required=True, help="LABEL=GLOB")
     parser.add_argument("--reference", type=Path, help="run JSON to measure accuracy against")
     parser.add_argument("--variance", type=float, help="established run-to-run half-range, percent")
+    parser.add_argument(
+        "--pointwise",
+        action="store_true",
+        help="with --reference: per output, frequency and excitation, the largest pointwise complex relative error",
+    )
     args = parser.parse_args()
     reference = json.loads(args.reference.read_text()) if args.reference else None
 
@@ -153,6 +191,20 @@ def main():
                 "  accuracy (worst across runs) "
                 + "; ".join(f"{q} {rel:.1e} rel, {db:.3f} dB" for q, (rel, db) in metrics.items())
             )
+            if args.pointwise:
+                worst = {}
+                for run in runs:
+                    try:
+                        rows = pointwise(run, reference)
+                    except ValueError as exc:
+                        parser.error(f"{label}: {exc}")
+                    for key, per_row in rows.items():
+                        previous = worst.get(key, [(0.0, 0.0)] * len(per_row))
+                        worst[key] = [(max(a[0], b[0]), max(a[1], b[1])) for a, b in zip(previous, per_row)]
+                print("  pointwise (worst across runs; per excitation: max complex rel. error / max |error| at zeros)")
+                for key, per_row in worst.items():
+                    cells = ", ".join(f"e{i + 1} {rel:.3e} / {zero:.1e}" for i, (rel, zero) in enumerate(per_row))
+                    print(f"    {key}: {cells}")
     print("changes:")
     for (label_a, runs_a), (label_b, runs_b) in zip(stages, stages[1:]):
         a, b = [r["wall_s"] for r in runs_a], [r["wall_s"] for r in runs_b]
