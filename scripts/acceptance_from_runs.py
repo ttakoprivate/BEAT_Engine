@@ -1,6 +1,8 @@
 """Owner's acceptance criterion for a candidate run against a Float64 reference run (issue #25).
 
-Usage: python3 scripts/acceptance_from_runs.py CANDIDATE_RUN REFERENCE_RUN [--json OUT]
+Usage: python3 scripts/acceptance_from_runs.py CANDIDATE_RUN REFERENCE_RUN \
+           [--candidate-request REQ.json --reference-request REQ.json] \
+           [--zero-abs-tolerance UNIT_OR_OUTPUT=VALUE ...] [--json OUT]
 
 Each RUN is a worker output folder with frequencies/NNNNNN.json and its .npz arrays (as written by
 the worker, e.g. _beat_kit/results/20261129-issue20/B/runs/f32_20000). Per frequency, output and
@@ -15,6 +17,15 @@ port id. Each curve (index of all axes but the last, e.g. excitation × radiatio
 against its own maximum, per frequency over the observation points (polar) and per observation
 point over the frequencies (frequency response, --curves). Repeated frequencies are paired by sweep
 position and need the same frequency sequence in both runs. Exit 0 only if every row passes (1: a row fails or is missing, 2: undecided rows).
+Comparison identity (issue #25 follow-up to #27): the reference must be proven Float64 (solver
+diagnostics `precision` of each reference frequency file, else `solver_options.precision` of the
+reference request; anything else fails, nothing at all is undecided). Outputs at observation points
+without `points_m` in their metadata, and outputs synthesized from weighted excitations, are only
+compared when both requests are given and the output definitions (quantity, targets, options such as
+points_m, excitation_weights and the weights of excitation_weights_sweep at the paired frequency)
+agree exactly; without the requests their rows are at best undecided. Absolute tolerances at exact
+reference zeros are given per output id or unit (`Pa=0.01`, `A=1e-4`); a row without a matching
+tolerance stays undecided.
 Standard library only (no NumPy): the .npy members are parsed directly (complex64/complex128/
 float32/float64, little endian, C order).
 """
@@ -53,10 +64,11 @@ def _read_npy(data: bytes):
 class Quantity:
     """One output of one frequency: values (row-major), shape, unit, axes, metadata, port ids."""
 
-    def __init__(self, shape, flat, unit, axes, metadata, ports, target_id=None, quantity=None):
+    def __init__(self, shape, flat, unit, axes, metadata, ports, target_id=None, quantity=None,
+                 precision=None):
         self.shape, self.flat, self.unit, self.axes, self.metadata, self.ports = \
             shape, flat, unit, axes, metadata, ports
-        self.target_id, self.quantity = target_id, quantity
+        self.target_id, self.quantity, self.precision = target_id, quantity, precision
 
     @property
     def has_excitation_axis(self):
@@ -70,32 +82,36 @@ def _load(run: Path):
     for meta_path in sorted((run / "frequencies").glob("*.json")):
         meta = json.loads(meta_path.read_text())
         ports = meta.get("excitation_port_ids")
+        precision = (meta.get("diagnostics") or {}).get("precision")
         with zipfile.ZipFile(meta_path.parent / meta["arrays_file"]) as archive:
             arrays = {}
             for q in meta["quantities"]:
                 shape, flat = _read_npy(archive.read(q["key"] + ".npy"))
                 arrays[q["id"]] = Quantity(shape, flat, q.get("unit", ""), q.get("axes"),
-                                           q.get("metadata"), ports, q.get("target_id"), q.get("quantity"))
+                                           q.get("metadata"), ports, q.get("target_id"), q.get("quantity"),
+                                           precision)
         out.append((float(meta["freq_hz"]), arrays))
     return out
 
 
 def _pair_sweeps(candidate, reference):
-    """[(sweep index, freq, candidate arrays or None, reference arrays)] plus error rows. Unique
+    """[(sweep index, freq, candidate arrays or None, reference arrays, candidate sweep index)] plus
+    error rows. Unique
     frequencies pair by value; repeated frequencies pair by sweep position and need the same
     frequency sequence in both runs (REVIEW-27-19b782d P2)."""
     ref_f = [f for f, _ in reference]
     cand_f = [f for f, _ in candidate]
     if len(set(ref_f)) == len(ref_f) and len(set(cand_f)) == len(cand_f):
-        by_f = dict(candidate)
-        pairs = [(i, f, by_f.get(f), arrays) for i, (f, arrays) in enumerate(reference)]
+        by_f = {f: (k, arrays) for k, (f, arrays) in enumerate(candidate)}
+        pairs = [(i, f, by_f.get(f, (None, None))[1], arrays, by_f.get(f, (None, None))[0])
+                 for i, (f, arrays) in enumerate(reference)]
         extra = [{"freq_hz": f, "sweep_index": None, "output": "*", "unit": "", "curve": None,
                   "status": "not in reference"} for f in cand_f if f not in set(ref_f)]
         return pairs, extra
     if cand_f != ref_f:
         return [], [{"freq_hz": None, "sweep_index": None, "output": "*", "unit": "", "curve": None,
                      "status": "repeated frequencies with different sweep grids"}]
-    return [(i, f, candidate[i][1], arrays) for i, (f, arrays) in enumerate(reference)], []
+    return [(i, f, candidate[i][1], arrays, i) for i, (f, arrays) in enumerate(reference)], []
 
 
 def _curves(shape, flat):
@@ -198,6 +214,79 @@ def _align(cand: Quantity, ref: Quantity):
     return flat, None
 
 
+def _needs_request_identity(ref: Quantity):
+    """Observation points without coordinates in the output metadata (the driver writes none for
+    exterior_pressure), or an output synthesized from weighted excitations (the driver writes only
+    the excitation count, not the weights): the outputs alone do not show what was observed."""
+    points_unknown = bool(ref.axes) and "observation" in ref.axes and \
+        not (isinstance(ref.metadata, dict) and "points_m" in ref.metadata)
+    synthesized = ref.ports is not None and not ref.has_excitation_axis
+    return points_unknown or synthesized
+
+
+def _request_output(request, qid):
+    matches = [o for o in request.get("outputs", []) if o.get("id") == qid]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _sweep_weights(output, index):
+    sweep = (output.get("options") or {}).get("excitation_weights_sweep")
+    if sweep is None:
+        return None
+    if index is None or not 0 <= index < len(sweep):
+        return "missing"
+    return sweep[index]
+
+
+def _request_identity(qid, cand_request, ref_request, cand_index, ref_index):
+    """None when both requests define output `qid` identically (exact numbers; the sweep weights at
+    the paired frequencies), else the reason. REVIEW-27-80d5edb P1 (points_m, weights)."""
+    cand, ref = _request_output(cand_request, qid), _request_output(ref_request, qid)
+    if cand is None or ref is None:
+        return f"output {qid!r} not defined once in {'candidate' if cand is None else 'reference'} request"
+
+    def static(o):
+        options = {k: v for k, v in (o.get("options") or {}).items() if k != "excitation_weights_sweep"}
+        return {"quantity": o.get("quantity"), "target_ids": o.get("target_ids"), "options": options}
+
+    if not _same_metadata(static(cand), static(ref), tolerant=False):
+        return "request output definitions differ (points / weights / options)"
+    if not _same_metadata(_sweep_weights(cand, cand_index), _sweep_weights(ref, ref_index), tolerant=False):
+        return "excitation weights differ at this frequency"
+    return None
+
+
+def _precision_rows(pairs, reference_request):
+    """One row per reference frequency whose Float64 precision is not proven
+    (REVIEW-27-80d5edb P1): the solver diagnostics decide, else the reference request."""
+    requested = ((reference_request or {}).get("solver_options") or {}).get("precision")
+    rows = []
+    for i, f, _, ref_arrays, _ in pairs:
+        reported = {q.precision for q in ref_arrays.values()}
+        precision = reported.pop() if len(reported) == 1 else None
+        if len(reported) > 0:
+            precision = "inconsistent"
+        if precision is None:
+            precision = requested
+        if precision == "float64":
+            continue
+        status = "undecided" if precision is None else f"reference precision {precision}, not float64"
+        rows.append({"kind": "identity", "freq_hz": f, "sweep_index": i, "output": "*", "unit": "",
+                     "curve": None, "status": status,
+                     "reason": "reference precision unknown" if precision is None else None})
+    return rows
+
+
+def _tolerance(zero_abs_tolerance, qid, unit):
+    """Absolute tolerance at exact reference zeros for this output: by output id, else by unit
+    (REVIEW-27-80d5edb P2: no shared value across Pa, m/s and A)."""
+    if not zero_abs_tolerance:
+        return None
+    if not isinstance(zero_abs_tolerance, dict):
+        raise TypeError("zero_abs_tolerance is a mapping output id or unit -> value")
+    return zero_abs_tolerance.get(qid, zero_abs_tolerance.get(unit))
+
+
 def _curve_label(index, ref: Quantity):
     if not index:
         return "-"
@@ -212,8 +301,17 @@ def _curve_label(index, ref: Quantity):
     return ",".join(parts)
 
 
-def _judge(row, cand, ref, zero_abs_tolerance):
-    """Fill row with the criterion for one curve (reference maximum over the curve's points)."""
+def _judge(row, cand, ref, zero_abs_tolerance, identity_unproven=False):
+    """Fill row with the criterion for one curve (reference maximum over the curve's points). A pass
+    whose comparison identity is not proven is only undecided."""
+    _judge_values(row, cand, ref, zero_abs_tolerance)
+    if identity_unproven and row["status"] == "pass":
+        row["status"] = "undecided"
+        row["reason"] = "identity not proven: give --candidate-request and --reference-request"
+    return row
+
+
+def _judge_values(row, cand, ref, zero_abs_tolerance):
     floor = 10 ** (-FLOOR_DB / 20)
     row.update({"main_db": 0.0, "null_db": 0.0, "normalized": 0.0, "max_relative": 0.0,
                 "zero_ref_abs": 0.0})
@@ -245,7 +343,8 @@ def _judge(row, cand, ref, zero_abs_tolerance):
     return row
 
 
-def evaluate(candidate, reference, zero_abs_tolerance=None, kinds=("polar", "response")):
+def evaluate(candidate, reference, zero_abs_tolerance=None, kinds=("polar", "response"),
+             candidate_request=None, reference_request=None):
     """Rows for the reference grid.
 
     `polar`: per sweep point, output and curve (index of all axes but the last), the points of the
@@ -254,14 +353,21 @@ def evaluate(candidate, reference, zero_abs_tolerance=None, kinds=("polar", "res
     judged against its maximum over the frequencies (ROADMAP definition; REVIEW-27-19b782d P1).
     """
     pairs, result = _pair_sweeps(candidate, reference)
+    result.extend(_precision_rows(pairs, reference_request))
     aligned = []          # (sweep index, freq, output id, reference quantity, candidate values)
-    for i, f, cand_arrays, ref_arrays in pairs:
+    unproven = set()      # output ids whose comparison identity the outputs alone do not show
+    for i, f, cand_arrays, ref_arrays, cand_index in pairs:
         for qid, ref in ref_arrays.items():
             base = {"freq_hz": f, "sweep_index": i, "output": qid, "unit": ref.unit}
             if cand_arrays is None or qid not in cand_arrays:
                 result.append({**base, "curve": None, "status": "missing"})
                 continue
             cand_flat, reason = _align(cand_arrays[qid], ref)
+            if reason is None and _needs_request_identity(ref):
+                if candidate_request is None or reference_request is None:
+                    unproven.add(qid)
+                else:
+                    reason = _request_identity(qid, candidate_request, reference_request, cand_index, i)
             if reason is not None:
                 result.append({**base, "curve": None, "status": reason})
                 continue
@@ -276,7 +382,8 @@ def evaluate(candidate, reference, zero_abs_tolerance=None, kinds=("polar", "res
             for (index, cand), (_, refc) in zip(_curves(ref.shape, cand_flat), _curves(ref.shape, ref.flat)):
                 row = {"kind": "polar", "freq_hz": f, "sweep_index": i, "output": qid, "unit": ref.unit,
                        "curve": _curve_label(index, ref)}
-                result.append(_judge(row, cand, refc, zero_abs_tolerance))
+                result.append(_judge(row, cand, refc, _tolerance(zero_abs_tolerance, qid, ref.unit),
+                                     qid in unproven))
     if "response" in kinds:
         series = {}       # (output, curve label, point) -> ([candidate], [reference])
         # a series joins the same array position over the sweep: only valid while the point layout
@@ -305,7 +412,7 @@ def evaluate(candidate, reference, zero_abs_tolerance=None, kinds=("polar", "res
                 continue  # one frequency: no response curve beyond the polar statement
             row = {"kind": "response", "freq_hz": None, "sweep_index": None, "output": qid, "unit": unit,
                    "curve": f"{label}@{point}"}
-            result.append(_judge(row, cand, refc, zero_abs_tolerance))
+            result.append(_judge(row, cand, refc, _tolerance(zero_abs_tolerance, qid, unit), qid in unproven))
     return result
 
 
@@ -330,27 +437,42 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("candidate", type=Path)
     parser.add_argument("reference", type=Path)
-    parser.add_argument("--zero-abs-tolerance", type=float, default=None,
-                        help="absolute tolerance (output unit) at exact reference zeros")
+    parser.add_argument("--zero-abs-tolerance", action="append", default=[], metavar="KEY=VALUE",
+                        help="absolute tolerance at exact reference zeros for one output id or unit "
+                             "(e.g. Pa=0.01, A=1e-4); repeatable")
+    parser.add_argument("--candidate-request", type=Path, help="request JSON of the candidate run")
+    parser.add_argument("--reference-request", type=Path, help="request JSON of the reference run")
     parser.add_argument("--curves", choices=("both", "polar", "response"), default="both",
                         help="polar: over the observation points per frequency; response: over the "
                              "frequencies per observation point (default: both)")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args(argv)
     kinds = ("polar", "response") if args.curves == "both" else (args.curves,)
-    rows = evaluate(_load(args.candidate), _load(args.reference), args.zero_abs_tolerance, kinds)
+    tolerances = {}
+    for item in args.zero_abs_tolerance:
+        key, sep, value = item.partition("=")
+        try:
+            tolerances[key] = float(value)
+        except ValueError:
+            sep = ""
+        if not sep or not key or not math.isfinite(tolerances[key]) or tolerances[key] < 0:
+            parser.error(f"--zero-abs-tolerance {item!r}: expected OUTPUT_OR_UNIT=VALUE (e.g. Pa=0.01)")
+    requests = [None if path is None else json.loads(path.read_text())
+                for path in (args.candidate_request, args.reference_request)]
+    rows = evaluate(_load(args.candidate), _load(args.reference), tolerances, kinds, *requests)
     print(f"{'kind':>8} {'f [Hz]':>8}  {'output':45} {'curve':>22} {'dB ≥-20':>9} {'dB null':>9} "
           f"{'max|Δ|/max':>11} {'max rel':>9} {'|Δ| at 0':>9}  status")
     for r in rows:
         curve = "-" if r["curve"] is None else r["curve"]
         f = "all" if r["freq_hz"] is None else f"{r['freq_hz']:.0f}"
         kind = r.get("kind", "-")
+        note = f" ({r['reason']})" if r.get("reason") else ""
         if "main_db" in r:
             print(f"{kind:>8} {f:>8}  {r['output']:45} {curve:>22} {r['main_db']:9.4f} {r['null_db']:9.4f} "
                   f"{r['normalized']:11.2e} {r['max_relative']:9.2e} {r['zero_ref_abs']:9.2e} {r['unit']:>4}  "
-                  f"{r['status']}")
+                  f"{r['status']}{note}")
         else:
-            print(f"{kind:>8} {f:>8}  {r['output']:45} {curve:>22}  {r['status']}")
+            print(f"{kind:>8} {f:>8}  {r['output']:45} {curve:>22}  {r['status']}{note}")
     if not rows:
         print("no comparisons")
     if args.json:
