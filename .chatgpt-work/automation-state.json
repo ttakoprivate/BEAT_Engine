@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-mx54nac3-56dfeo8xgsm",
-    "acquired_at": "2026-12-01T20:06:03.027Z",
-    "expires_at": "2026-12-01T21:36:03.027Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 70
   },
   "last_completed_run": {
-    "id": "work-mx4w2jsx-j50ns7yfqi",
-    "started_at": "2026-12-01T16:05:58.593Z",
-    "completed_at": "2026-12-01T16:21:21.252Z",
-    "status": "approved_step4_h343_driver",
+    "id": "work-mx54nac3-56dfeo8xgsm",
+    "started_at": "2026-12-01T20:06:03.027Z",
+    "completed_at": "2026-12-01T20:09:20.790Z",
+    "status": "requested_step6_h343_kit_changes",
     "source_commit": "521cb167c04d9e72efb827f84a05952269c2b918",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -45,6 +45,7 @@
       "30": "e1986368b6f54a7e5c7ecfca4b11b7bb11a6b023",
       "31": "a25ea41c928ed321864c60a5ccafc3e140389813",
       "32": "b86e78ef86e083969f635f7708f84153cab524c2",
+      "33": "af4db57128828dfe9221f3e292bfdcfff1040baa",
       "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
       "memory-fork": "521cb167c04d9e72efb827f84a05952269c2b918"
     },
@@ -52,14 +53,15 @@
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 32,
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/32#pullrequestreview-6135333087",
-        "commit": "b86e78ef86e083969f635f7708f84153cab524c2"
+        "pr": 33,
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/33#pullrequestreview-6139186848",
+        "commit": "af4db57128828dfe9221f3e292bfdcfff1040baa"
       }
     ],
-    "evidence": "Approved PR32. All four prior follow-up counterexamples rejected, exchanged-frequency and missing warm sweep cases rejected. End-to-end shell with fixture subprocesses verified interleaving and propagation of failed on-arm. Linux CPU Julia 48/48 focused and 2482/2482 reference, Python 288 passed/one skip, Ruff/format/bash syntax clean. Multi-frequency aggregate timing placed in a single-frequency file is rejected with a nonblocking TypeError.",
+    "evidence": "CPU review reproduced false acceptance with unverified/missing dense32 peak and empty result curves, suppressed known phase failure and lost runner exit 2. C-order grouping and solver diagnostic serialization verified. Python 265 passed, 1 Windows-only skip; focused 9 passed; Ruff and shell syntax clean.",
     "pending": [
-      "Owner merge decision, real h343 Mac CPU measurements at 10 and 20 kHz and separate GPU qualification. #12 awaits VACS sample; other owner merge decisions remain."
+      "Owner merge decision, real h343 Mac CPU measurements at 10 and 20 kHz and separate GPU qualification. #12 awaits VACS sample; other owner merge decisions remain.",
+      "PR33 awaits author fixes and independent follow-up on updated head."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
