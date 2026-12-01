@@ -25,7 +25,8 @@ compared when both requests are given and the output definitions (quantity, targ
 points_m, excitation_weights and the weights of excitation_weights_sweep at the paired frequency)
 agree exactly; without the requests their rows are at best undecided. Each frequency file is
 placed in its request by frequency (a repeated one by its file name, only in a complete run); a
-frequency without a unique request position fails. Absolute tolerances at exact
+frequency without a unique request position fails. With both requests, a frequency written in the
+run's compute type (Float32 rounding) is first mapped to the requested one. Absolute tolerances at exact
 reference zeros are given per output id or unit (`Pa=0.01`, `A=1e-4`); a row without a matching
 tolerance stays undecided.
 Standard library only (no NumPy): the .npy members are parsed directly (complex64/complex128/
@@ -250,6 +251,23 @@ def _sweep_weights(output, index):
     return sweep[index]
 
 
+def _float32(x):
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+def _to_requested(run, request):
+    """The run with each file's frequency replaced by the requested frequency it was computed
+    for: equal, or equal after rounding both to Float32 (the worker writes the frequency in its
+    compute type, e.g. 1000.1235 for 1000.123456789; REVIEW-31-9a1a3a9). A frequency matching
+    none or several distinct requested values is kept as written (and then fails)."""
+    requested = sorted({float(f) for f in request.get("frequencies_hz", [])})
+    items = []
+    for f, arrays in run:
+        matches = [r for r in requested if r == f or (math.isfinite(r) and _float32(r) == _float32(f))]
+        items.append((matches[0] if len(matches) == 1 else f, arrays))
+    return Run(items, getattr(run, "stems", None))
+
+
 def _request_position(request, run, index):
     """Position of the run's frequency file `index` in its request's frequencies_hz, or None when
     it is not unique (REVIEW-31-bac0af3: weights follow the request position, not the position
@@ -383,6 +401,9 @@ def evaluate(candidate, reference, zero_abs_tolerance=None, kinds=("polar", "res
     `response`: per output, curve and observation point, the frequency response over the sweep
     judged against its maximum over the frequencies (ROADMAP definition; REVIEW-27-19b782d P1).
     """
+    if candidate_request is not None and reference_request is not None:
+        candidate = _to_requested(candidate, candidate_request)
+        reference = _to_requested(reference, reference_request)
     pairs, result = _pair_sweeps(candidate, reference)
     result.extend(_precision_rows(pairs, reference_request))
     aligned = []          # (sweep index, freq, output id, reference quantity, candidate values)

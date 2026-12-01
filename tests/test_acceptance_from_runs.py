@@ -488,3 +488,31 @@ def test_repeated_request_frequency_needs_a_unique_occurrence(tmp_path):
                                reference_request=json.loads(req.read_text()))
     assert any("no unique position" in r["status"] for r in rows)
     assert acceptance.main([str(cand1), str(ref1)] + reqs) == 1
+
+
+def test_float32_written_frequency_maps_to_the_request(tmp_path):
+    # REVIEW-31-9a1a3a9: the Float32 worker writes 1000.1235 Hz for a requested 1000.123456789 Hz
+    requested = 1000.123456789
+    written = float(f"{acceptance._float32(requested):.8g}")
+    common = {"ports": ["E"], "axes": ["excitation", "observation"], "metadata": {}}
+    point = {"pressure": ((1, 1), [1])}
+    req = write_request(tmp_path / "req.json", "pressure", {"points_m": [[10, 0, 0]]}, frequencies=(requested,))
+    reqs = ["--candidate-request", str(req), "--reference-request", str(req)]
+    ref = write_run(tmp_path / "ref", {requested: point}, **common)
+    cand32 = write_run(tmp_path / "cand32", {written: point}, **common, precision="float32")
+    assert written != requested
+    assert acceptance.main([str(cand32), str(ref)] + reqs) == 0
+    ref_rounded = write_run(tmp_path / "ref_rounded", {written: point}, **common)
+    assert acceptance.main([str(cand32), str(ref_rounded)] + reqs) == 0
+    # a frequency that is not the requested one even in Float32 still fails
+    off = write_run(tmp_path / "off", {requested + 0.01: point}, **common, precision="float32")
+    assert acceptance.main([str(off), str(ref)] + reqs) == 1
+    # two requested frequencies that collide in Float32: the written value is ambiguous
+    twin = requested + 1e-5
+    assert acceptance._float32(twin) == acceptance._float32(requested)
+    req2 = write_request(tmp_path / "req2.json", "pressure", {"points_m": [[10, 0, 0]]},
+                         frequencies=(requested, twin))
+    ref2 = write_run(tmp_path / "ref2", [(requested, point), (twin, point)], **common)
+    cand2 = write_run(tmp_path / "cand2", [(written, point), (written, point)], **common, precision="float32")
+    assert acceptance.main([str(cand2), str(ref2), "--candidate-request", str(req2),
+                            "--reference-request", str(req2)]) == 1
