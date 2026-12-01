@@ -27,6 +27,12 @@ include(joinpath(@__DIR__, "exterior_rhs_policy.jl"))
 const DEFAULT_TRANSDUCER_REFERENCE_VOLTAGE_V = 2.83
 const RUN_MESH_PROVENANCE = Ref{Any}([])
 const COMPILED_WORKER_LOAD = Ref{Any}(nothing)
+# Measurement hooks for offline validation scripts (roadmap step 4, scripts/step4_indicator_request.jl).
+# Both are `nothing` in the worker and never change a result. CONDENSED_MODEL_HOOK receives the coupled
+# model once, before the cache is prepared; CONDENSED_SOLVED_HOOK receives each solved frequency of the
+# condensed solver while its system is still alive.
+const CONDENSED_MODEL_HOOK = Ref{Any}(nothing)
+const CONDENSED_SOLVED_HOOK = Ref{Any}(nothing)
 
 function record_result_provenance!(result, request)
     diagnostics = result["diagnostics"]
@@ -3100,6 +3106,17 @@ function solve_request_impl(request; event_mode=false)
     else
         nothing
     end
+    if CONDENSED_MODEL_HOOK[] !== nothing && use_condensed_solver
+        CONDENSED_MODEL_HOOK[]((;
+            fem_mesh, bem_mesh, interface_map, sound_speed, density, quadrature_order, singular_order,
+            symmetry_mode, retained_fem_vertices, transducers, transducer_operators,
+            prescribed_bem_normal_velocity, excitations, bem_backend,
+            bulk_loss_factor_by_vertex=fem_domains.bulk_loss_factor_by_vertex,
+            wall_impedances=fem_domains.wall_impedances, thermoviscous_walls=fem_domains.thermoviscous_walls,
+            allow_transducer_condensation=!rom_requested &&
+                isnothing(get(solver_options, "speaker_rom_rank_experiment", nothing)),
+        ))
+    end
     coupled_cache = nothing
     rocm_quadrature_caches = Dict{Int,Any}()
     cache_setup_s = 0.0
@@ -3316,6 +3333,10 @@ function solve_request_impl(request; event_mode=false)
                         ) :
                         solve_coupled_excitations(coupled_system, excitations)
             solve_s = (time_ns() - solve_started) / 1.0e9
+            if CONDENSED_SOLVED_HOOK[] !== nothing && use_condensed_solver
+                CONDENSED_SOLVED_HOOK[]((; frequency_index, frequency_hz, system=coupled_system, excitations,
+                                         solutions, solve_s))
+            end
             interface_error_sets = [
                 per_interface_errors(
                     solution,
