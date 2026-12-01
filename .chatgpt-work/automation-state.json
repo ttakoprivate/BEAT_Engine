@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-mx4w2jsx-j50ns7yfqi",
-    "acquired_at": "2026-12-01T16:05:58.593Z",
-    "expires_at": "2026-12-01T17:35:58.593Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 69
   },
   "last_completed_run": {
-    "id": "work-mx4tpyug-384x8zmy4hk",
-    "started_at": "2026-12-01T15:00:12.328Z",
-    "completed_at": "2026-12-01T15:16:07.515Z",
-    "status": "reviewed_step4_h343_corrections",
+    "id": "work-mx4w2jsx-j50ns7yfqi",
+    "started_at": "2026-12-01T16:05:58.593Z",
+    "completed_at": "2026-12-01T16:21:21.252Z",
+    "status": "approved_step4_h343_driver",
     "source_commit": "521cb167c04d9e72efb827f84a05952269c2b918",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -44,7 +44,7 @@
       "29": "1619c3aa4192766c0277d8b126ce3da26a0742a6",
       "30": "e1986368b6f54a7e5c7ecfca4b11b7bb11a6b023",
       "31": "a25ea41c928ed321864c60a5ccafc3e140389813",
-      "32": "080c3e0a78b9b106324556c90c5a9cffbb2a1d6d",
+      "32": "b86e78ef86e083969f635f7708f84153cab524c2",
       "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
       "memory-fork": "521cb167c04d9e72efb827f84a05952269c2b918"
     },
@@ -53,13 +53,13 @@
     "actions": [
       {
         "pr": 32,
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/32#pullrequestreview-6134160389",
-        "commit": "080c3e0a78b9b106324556c90c5a9cffbb2a1d6d"
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/32#pullrequestreview-6135333087",
+        "commit": "b86e78ef86e083969f635f7708f84153cab524c2"
       }
     ],
-    "evidence": "Separate dense Float64 comparison confirmed both outputs at 2 kHz. Original incomplete-row case resolved. Reproduced full PASS on 10 kHz-only request or missing request with CLI scope; full PASS with one timing pair via repeats override or copied rows. Linux-only metric literal in Mac-target test. Julia 44/44 and CPU reference gate 2482/2482, Python 284 passed/one skip, Ruff and shell syntax exit 0.",
+    "evidence": "Approved PR32. All four prior follow-up counterexamples rejected, exchanged-frequency and missing warm sweep cases rejected. End-to-end shell with fixture subprocesses verified interleaving and propagation of failed on-arm. Linux CPU Julia 48/48 focused and 2482/2482 reference, Python 288 passed/one skip, Ruff/format/bash syntax clean. Multi-frequency aggregate timing placed in a single-frequency file is rejected with a nonblocking TypeError.",
     "pending": [
-      "PR32 follow-up on full h343 scope, timing pair identity/minimum and Darwin test expectation. Mac raw-data collection with full request and independent pairs can proceed. Hardware results pending. #12 awaits VACS sample; owner merge decisions remain."
+      "Owner merge decision, real h343 Mac CPU measurements at 10 and 20 kHz and separate GPU qualification. #12 awaits VACS sample; other owner merge decisions remain."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
