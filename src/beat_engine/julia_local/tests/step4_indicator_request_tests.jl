@@ -38,13 +38,31 @@ withenv(coupled_workload_environment(; mumps=false, defaults=:cpu)..., ENV_INDIC
             out = joinpath(dir, "accuracy.jsonl")
             main([path, "accuracy", "--seeds", "101,102", "--out", out])
             @test CONDENSED_SOLVED_HOOK[] === nothing
-            rows = records(out)
+            all_rows = records(out)
+            manifest = only(row for row in all_rows if row["kind"] == "manifest")
+            rows = [row for row in all_rows if row["kind"] == "entry"]
             excitations = length(r["excitation_port_ids"])
+            @test manifest["excitations"] == excitations && manifest["seeds"] == [101, 102]
+            @test manifest["drivers"] == Dict("diaphragm_velocity" => 1, "voice_coil_current" => 1)
             @test length(rows) == excitations * 2 * 2   # excitations x (velocity, current) x seeds
+
+            # The total-error reference is the Float64 dense solution with the Float64 excitation, checked
+            # against a separate Float64 driver solve (review of 01e7f49, finding 2).
+            separate = Ref{Any}(nothing)
+            CONDENSED_SOLVED_HOOK[] = point -> (separate[] = point.solutions)
+            try
+                solve_request_impl(variant(r, "float64"; backend="cpu"))
+            finally
+                CONDENSED_SOLVED_HOOK[] = nothing
+            end
+            for row in rows
+                y = getproperty(separate[][row["excitation"]], Symbol(row["output"]))[row["driver"]]
+                @test isapprox(complex(row["reference_re"], row["reference_im"]), y; rtol=1e-10)
+            end
             @test Set(row["output"] for row in rows) == Set(["diaphragm_velocity", "voice_coil_current"])
             @test all(row -> !haskey(row, "not_computed"), rows)
             for row in rows
-                @printf("STEP4 %s exc=%d seed=%d ratio=%.4g true_rel=%.3e total_rel=%.3e inconclusive=%s\n",
+                @printf("STEP4 %s exc=%d seed=%d ratio=%.6g true_rel=%.6e total_rel=%.6e inconclusive=%s\n",
                         row["output"], row["excitation"], row["seed"], row["ratio"], row["true_assembly_relative"],
                         row["total_relative_vs_float64"], row["inconclusive"])
                 @test 1 / 3 <= row["ratio"] <= 3
@@ -54,14 +72,18 @@ withenv(coupled_workload_environment(; mumps=false, defaults=:cpu)..., ENV_INDIC
             for flag in ("off", "on")
                 timing_out = joinpath(dir, "timing_$flag.jsonl")
                 main([path, "timing", "--indicator", flag, "--out", timing_out])
-                t = only(records(timing_out))
-                @test t["indicator"] == (flag == "on")
-                @test t["wall_s"] > 0 && t["solve_s"] > 0 && t["peak_rss_MiB"] > 0
-                @test isempty(t["not_computed"])
-                if flag == "on"
-                    @test t["model64_s"] > 0 && t["reference_s"] > 0 && t["indicator_s"] > 0
-                else
-                    @test t["model64_s"] == 0 && t["indicator_s"] == 0
+                sweeps = records(timing_out)
+                @test [t["sweep"] for t in sweeps] == [1, 2]
+                for t in sweeps
+                    @test t["indicator"] == (flag == "on")
+                    @test t["wall_s"] > 0 && t["solve_s"] > 0 && t["peak_footprint_MiB"] > 0
+                    @test t["footprint_metric"] == "VmRSS"
+                    @test isempty(t["not_computed"])
+                    if flag == "on"
+                        @test t["model64_s"] > 0 && t["reference_s"] > 0 && t["indicator_s"] > 0 && t["capture_s"] > 0
+                    else
+                        @test t["model64_s"] == 0 && t["indicator_s"] == 0
+                    end
                 end
             end
         end

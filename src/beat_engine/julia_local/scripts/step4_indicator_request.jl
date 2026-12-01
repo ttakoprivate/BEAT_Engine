@@ -14,15 +14,18 @@
 #             every driver output (diaphragm velocity, voice-coil current), the indicator's complex
 #             assembly correction `delta` (BEM row budget --bem-budget, one draw per --seeds entry) is
 #             compared with the TRUE assembly error: (fully Float64 build) minus (Float64 LU of the stored
-#             Float32 matrix), as in scripts/calibrate_assembly_indicator.jl. Acceptance of step 4:
-#             1/3 <= |delta| / |true| <= 3 for every entry. Also reported: the total error of the Float32
-#             output against the Float64 dense reference, sampling_stderr and the inconclusive flag.
-#   timing    One Float32 solve of the request in this process. --indicator off: plain driver run.
-#             --indicator on: additionally the Float64 model (once), the indicator reference and the
-#             indicator per excitation at every frequency. Section times and peak RSS are printed as one
-#             JSON line; run separate processes, interleaved on/off, >= 3 each (docs/Benchmarking.md).
-#             `capture_s` (re-solve that hands the reduced state to the prototype) is reported apart: in
-#             a production integration the state comes from the solve itself.
+#             Float32 matrix), both with the same Float32 excitation, as in
+#             scripts/calibrate_assembly_indicator.jl. Acceptance of step 4: 1/3 <= |delta| / |true| <= 3
+#             for every entry. Also reported: the total error of the Float32 output against the Float64
+#             dense reference with the Float64 model's own excitation (reference_re/im), sampling_stderr
+#             and the inconclusive flag. A manifest line per frequency states the excitations, drivers
+#             and seeds that must follow, so scripts/mac_kit/step4_summary.py detects incomplete runs.
+#   timing    Two Float32 sweeps of the request in this process (sweep 1 = first, sweep 2 = warm repeat),
+#             one JSON line each. --indicator off: plain driver run. --indicator on: additionally the
+#             Float64 model, the indicator reference and the indicator per excitation at every frequency.
+#             Section times, peak footprint within the sweep (phys_footprint on macOS) and its growth.
+#             `capture_s`, the re-solve that hands the reduced state to the prototype, counts towards
+#             the cost. Run separate processes, interleaved on/off, >= 3 each (docs/Benchmarking.md).
 #
 # Options: --frequencies 10000,20000  --bem-budget 32  --seeds 101,102,103,104  --out <file.jsonl>
 #          --indicator on|off (timing)  --backend cpu|metal (default: the request's; the prototype needs
@@ -104,8 +107,17 @@ function accuracy(request, o, io)
         reference = build_indicator_reference(model_args(model, f)...; kw...)
         stored = merge(mixed, (; factorization=lu(Matrix(mixed.factorization.matrix))))
         try
+            length(model.excitations) == length(point.excitations) ||
+                error("Float32 and Float64 runs solved different excitations.")
+            emit(io, Dict{String,Any}("kind" => "manifest", "frequency_hz" => f,
+                "excitations" => length(point.excitations), "seeds" => o.seeds, "bem_budget" => o.bem_budget,
+                "drivers" => Dict(String(field) => length(getproperty(first(point.solutions), field))
+                                  for field in DRIVER_FIELDS)))
             for (k, e) in enumerate(point.excitations)
+                # Isolated assembly error: identical (Float32-rounded) excitation in both Float64 solves.
+                # Total error: against the Float64 model with its own Float64 excitation.
                 state, same, truth = capture(mixed, e), capture(stored, e), capture(full, e)
+                exact = capture(full, model.excitations[k])
                 results = Dict{Int,Any}()
                 for seed in o.seeds
                     results[seed] = try
@@ -117,15 +129,16 @@ function accuracy(request, o, io)
                     end
                 end
                 for field in DRIVER_FIELDS, i in eachindex(getproperty(truth.fields, field))
-                    y64 = ComplexF64(getproperty(truth.fields, field)[i])
-                    true_delta = y64 - ComplexF64(getproperty(same.fields, field)[i])
+                    y_same = ComplexF64(getproperty(truth.fields, field)[i])
+                    true_delta = y_same - ComplexF64(getproperty(same.fields, field)[i])
+                    y64 = ComplexF64(getproperty(exact.fields, field)[i])
                     total = ComplexF64(getproperty(state.fields, field)[i]) - y64
                     for seed in o.seeds
                         r = results[seed]
-                        base = Dict{String,Any}("frequency_hz" => f, "excitation" => k, "output" => String(field),
+                        base = Dict{String,Any}("kind" => "entry", "frequency_hz" => f, "excitation" => k, "output" => String(field),
                             "driver" => i, "seed" => seed, "bem_budget" => o.bem_budget,
-                            "reference_abs" => abs(y64),
-                            "true_assembly_relative" => iszero(y64) ? nothing : abs(true_delta) / abs(y64),
+                            "reference_re" => real(y64), "reference_im" => imag(y64), "reference_abs" => abs(y64),
+                            "true_assembly_relative" => iszero(y_same) ? nothing : abs(true_delta) / abs(y_same),
                             "total_relative_vs_float64" => iszero(y64) ? nothing : abs(total) / abs(y64),
                             "total_abs_vs_float64" => abs(total))
                         if r isa String
@@ -156,53 +169,109 @@ function accuracy(request, o, io)
     end
 end
 
-function timing(request, o, io)
-    started = time_ns()
-    sections = Dict{String,Float64}("model64_s" => 0.0, "reference_s" => 0.0, "capture_s" => 0.0,
-                                    "indicator_s" => 0.0, "solve_s" => 0.0)
-    errors = String[]
-    model = nothing
-    if o.indicator
-        t0 = time_ns()
-        model = capture_model64(request)
-        sections["model64_s"] = seconds(t0)
-    end
-    CONDENSED_SOLVED_HOOK[] = point -> begin
-        sections["solve_s"] += point.solve_s
-        o.indicator || return
-        mixed = point.system
-        t0 = time_ns()
-        reference = build_indicator_reference(model_args(model, point.frequency_hz)...;
-                                              model_kwargs(model, mixed.regular_quadrature_order)...)
-        sections["reference_s"] += seconds(t0)
-        try
-            for e in point.excitations
-                t1 = time_ns()
-                state = capture(mixed, e)
-                sections["capture_s"] += seconds(t1)
-                t2 = time_ns()
-                try
-                    assembly_indicator(mixed, reference, e, state; bem_budget=o.bem_budget,
-                                       rng=MersenneTwister(first(o.seeds)))
-                catch err
-                    err isa ArgumentError || rethrow()
-                    push!(errors, sprint(showerror, err))
-                end
-                sections["indicator_s"] += seconds(t2)
-            end
-        finally
-            release_condensed_coupled_system!(reference)
+# Current process footprint in bytes: phys_footprint on macOS (includes Metal buffers in unified memory,
+# as scripts/benchmark_worker.py), VmRSS on Linux.
+function current_footprint()
+    if Sys.isapple()
+        buf = zeros(UInt64, 64)   # rusage_info_v4: 16-byte uuid, then counters; phys_footprint is the 8th
+        ccall(:proc_pid_rusage, Cint, (Cint, Cint, Ptr{UInt64}), getpid(), 4, buf) == 0 || return nothing
+        return Int(buf[2 + 8])
+    elseif Sys.islinux()
+        for line in eachline("/proc/self/status")
+            startswith(line, "VmRSS:") && return parse(Int, split(line)[2]) * 1024
         end
     end
-    try
-        solve_request_impl(variant(request, "float32"; frequencies=o.frequencies, backend=o.backend))
-    finally
-        CONDENSED_SOLVED_HOOK[] = nothing
+    return nothing
+end
+
+# Peak footprint within one sweep, polled from a task (needs --threads >= 2 to run during compute) and
+# sampled at every solved frequency.
+mutable struct FootprintPeak
+    peak::Int
+    running::Bool
+end
+sample!(p::FootprintPeak) = (v = current_footprint(); v === nothing || (p.peak = max(p.peak, v)); p)
+function with_footprint(f)
+    p = FootprintPeak(something(current_footprint(), 0), true)
+    poller = Threads.@spawn while p.running
+        sample!(p)
+        sleep(0.05)
     end
-    record = Dict{String,Any}("indicator" => o.indicator, "wall_s" => seconds(started),
-        "peak_rss_MiB" => Sys.maxrss() / 2^20, "bem_budget" => o.bem_budget, "not_computed" => unique(errors))
+    try
+        result = f(p)
+        return result, p.peak
+    finally
+        p.running = false
+        wait(poller)
+    end
+end
+
+# One indicator-on or -off sweep of the request (all frequencies). On: the Float64 model, the indicator
+# reference and the indicator per excitation, plus `capture_s`, the re-solve that hands the reduced state
+# to the prototype; all of it counts towards the cost of the current implementation.
+function timed_sweep(request, o, sweep)
+    sections = Dict{String,Float64}(k => 0.0 for k in ("model64_s", "reference_s", "capture_s", "indicator_s", "solve_s"))
+    errors = String[]
+    before = something(current_footprint(), 0)
+    started = time_ns()
+    _, peak = with_footprint() do p
+        model = nothing
+        if o.indicator
+            t0 = time_ns()
+            model = capture_model64(request)
+            sections["model64_s"] = seconds(t0)
+        end
+        CONDENSED_SOLVED_HOOK[] = point -> begin
+            sample!(p)
+            sections["solve_s"] += point.solve_s
+            o.indicator || return
+            mixed = point.system
+            t0 = time_ns()
+            reference = build_indicator_reference(model_args(model, point.frequency_hz)...;
+                                                  model_kwargs(model, mixed.regular_quadrature_order)...)
+            sections["reference_s"] += seconds(t0)
+            try
+                for e in point.excitations
+                    t1 = time_ns()
+                    state = capture(mixed, e)
+                    sections["capture_s"] += seconds(t1)
+                    t2 = time_ns()
+                    try
+                        assembly_indicator(mixed, reference, e, state; bem_budget=o.bem_budget,
+                                           rng=MersenneTwister(first(o.seeds)))
+                    catch err
+                        err isa ArgumentError || rethrow()
+                        push!(errors, sprint(showerror, err))
+                    end
+                    sections["indicator_s"] += seconds(t2)
+                end
+                sample!(p)
+            finally
+                release_condensed_coupled_system!(reference)
+            end
+        end
+        try
+            solve_request_impl(variant(request, "float32"; frequencies=o.frequencies, backend=o.backend))
+        finally
+            CONDENSED_SOLVED_HOOK[] = nothing
+        end
+    end
+    wall = seconds(started)
+    after = something(current_footprint(), 0)
+    record = Dict{String,Any}("sweep" => sweep, "indicator" => o.indicator, "wall_s" => wall,
+        "peak_footprint_MiB" => peak / 2^20, "footprint_growth_MiB" => (after - before) / 2^20,
+        "footprint_metric" => Sys.isapple() ? "phys_footprint" : "VmRSS", "threads" => Threads.nthreads(),
+        "bem_budget" => o.bem_budget, "not_computed" => unique(errors))
     merge!(record, sections)
-    emit(io, record)
+    return record
+end
+
+# Sweep 1 is the process's first (compilation included), sweep 2 the warm repeat in the same process.
+function timing(request, o, io)
+    for sweep in 1:2
+        GC.gc()
+        emit(io, timed_sweep(request, o, sweep))
+    end
 end
 
 function main(args)

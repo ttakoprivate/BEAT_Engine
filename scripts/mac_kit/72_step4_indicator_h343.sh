@@ -7,7 +7,11 @@
 #     elfogadás: 1/3 <= |becslés| / |valódi| <= 3 minden gerjesztésre és meghajtóra,
 #  3) költség: 3 váltakozó futás indikátorral és nélküle, frekvenciánként külön folyamat (docs/Benchmarking.md),
 #     elfogadás: medián többletidő <= 20 % egy frekvenciapontra, a szórástartományon kívül.
+# Kilépési kód: 0 csak akkor, ha minden futás sikeres és mindkét kritérium teljes adaton teljesül.
+# Részleges futás: FREQS="10000" ./72_step4_indicator_h343.sh (az összegzés ezt korlátozottként jelöli, kód 1).
 source "$(dirname "$0")/_common.sh"
+FREQS="${FREQS:-10000 20000}"
+FAILED=0
 BRANCH=claude/step4-indicator-h343
 B="$FORK/BEAT_Engine"
 WT="$KIT/wt/step4"
@@ -34,24 +38,28 @@ export BLAB_COUPLED_DENSE_REFINEMENT=1 BLAB_COUPLED_DENSE_SPLIT=1 BLAB_COUPLED_D
 JL=("$JULIA" --project="$ENGINE" --heap-size-hint=48G)
 
 echo "--- 2) pontosság $(date +%H:%M)"
-for F in 10000 20000; do
+for F in $FREQS; do
   "${JL[@]}" -t "$CORES" "$SCRIPT" "$RES/h343_request.json" accuracy --frequencies $F --backend cpu \
-    --seeds 101,102,103,104 --out "$RES/accuracy.jsonl" >"$RES/accuracy_$F.log" 2>&1 || echo "HIBA accuracy $F (lásd log)"
+    --seeds 101,102,103,104 --out "$RES/accuracy.jsonl" >"$RES/accuracy_$F.log" 2>&1 || { echo "HIBA accuracy $F (lásd log)"; FAILED=1; }
 done
 
 echo "--- 3) költség $(date +%H:%M)"
-for F in 10000 20000; do
+# Folyamatonként két sweep: 1 = első (fordítással), 2 = meleg ismétlés ugyanabban a folyamatban.
+for F in $FREQS; do
   for R in 1 2 3; do
     if [ $((R % 2)) -eq 1 ]; then ORDER="off on"; else ORDER="on off"; fi
     for I in $ORDER; do
       OPENBLAS_NUM_THREADS=$CORES "${JL[@]}" -t "$CORES" "$SCRIPT" "$RES/h343_request.json" timing \
         --frequencies $F --backend cpu --indicator $I --out "$RES/timing_$F.jsonl" >/dev/null 2>"$RES/timing_${F}_${R}_$I.log" \
-        || echo "HIBA timing $F $R $I (lásd log)"
+        || { echo "HIBA timing $F $R $I (lásd log)"; FAILED=1; }
     done
   done
 done
 
 echo "--- összegzés $(date +%H:%M)"
-python3 "$WT/scripts/mac_kit/step4_summary.py" "$RES" | tee summary.txt
+SUMMARY=0
+python3 "$WT/scripts/mac_kit/step4_summary.py" "$RES" --frequencies "$(echo $FREQS | tr ' ' ',')" > summary.txt || SUMMARY=$?
+cat summary.txt
 git -C "$B" worktree remove --force "$WT"
-echo "DONE $(date +%H:%M)"
+echo "DONE $(date +%H:%M) futáshiba=$FAILED összegzés=$SUMMARY"
+[ "$FAILED" -eq 0 ] && [ "$SUMMARY" -eq 0 ]
