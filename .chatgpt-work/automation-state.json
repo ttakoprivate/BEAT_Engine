@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-mx4cr5cs-tzcaypc20es",
-    "acquired_at": "2026-12-01T07:05:13.948Z",
-    "expires_at": "2026-12-01T09:04:48.828Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 65
   },
   "last_completed_run": {
-    "id": "work-mx3r2iq8-4hjgcgcdhom",
-    "started_at": "2026-11-30T20:58:12.944Z",
-    "completed_at": "2026-11-30T21:02:14.391Z",
-    "status": "reproduced_five_post_merge_acceptance_findings",
+    "id": "work-mx4cr5cs-tzcaypc20es",
+    "started_at": "2026-12-01T07:05:13.948Z",
+    "completed_at": "2026-12-01T07:47:01.222Z",
+    "status": "reviewed_cuda_rom_integration_and_acceptance",
     "source_commit": "521cb167c04d9e72efb827f84a05952269c2b918",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -41,6 +41,9 @@
       "23": "a4ed93d1945fdf5e6653220fb7de06a1a0e82976",
       "27": "80d5edb25c039ac028ad2e1c015b6b2511704811",
       "28": "9f164caac622b87d39a55a8d2c404c853179cc32",
+      "29": "0ce52dff60ae9e96853f8da1beece6d01ca6208c",
+      "30": "c921765658a93d8f866718e6b286a33217ff2d4e",
+      "31": "bac0af354123133d8ba7d255e511891b27762a52",
       "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
       "memory-fork": "521cb167c04d9e72efb827f84a05952269c2b918"
     },
@@ -48,16 +51,34 @@
     "tests_rerun": true,
     "actions": [
       {
-        "issue": 25,
-        "pr": 27,
-        "review_id": 6120187971,
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/25#issuecomment-7291815593"
+        "pr": 30,
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/30#pullrequestreview-6126757076",
+        "commit": "c921765658a93d8f866718e6b286a33217ff2d4e"
+      },
+      {
+        "pr": 29,
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/29#pullrequestreview-6126896719",
+        "commit": "0ce52dff60ae9e96853f8da1beece6d01ca6208c"
+      },
+      {
+        "pr": 19,
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/19#pullrequestreview-6126899947",
+        "commit": "f958cc0fdc467a598219448311a03cb0712c7823"
+      },
+      {
+        "pr": 31,
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/31#pullrequestreview-6127000570",
+        "commit": "bac0af354123133d8ba7d255e511891b27762a52"
+      },
+      {
+        "issue": 21,
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/21#issuecomment-7304141459"
       }
     ],
-    "evidence": "Verified merges of #9, #27 and #28. Reproduced all five automated review observations on the integrated branch. Six constructed CLI calls, Julia exact-zero comparisons, Python suite 276 pass / 1 Windows skip, Ruff clean, Julia output acceptance suite 276 pass / 0 skipped. Posted reproductions and proposed corrections in #25.",
+    "evidence": "PR30 host-side CUDA path passed 2534/2534 reference assertions; reproduced leaked allocation on C-copy failure. PR29 CPU reference 2545/2545; verified original cancellation case now rejected and a new exact-zero NaN false pass. PR19 trial merge and 307 Python tests passed, one Windows skip. PR31 five previous findings covered; reproduced a false pass for mismatched excitations on partial runs; 280 Python tests passed, one Windows skip, 279/279 Julia acceptance assertions; full CPU gate 2482/2482, exit 0. Details and commands in linked reviews.",
     "pending": [
-      "Claude owns acceptance fixes and the production integration in #25. No hardware qualification in this run.",
-      "PR19 awaits ROM gate in #24. Issue 12 awaits VACS input."
+      "Claude's corrections on #30, #29 and #31 await independent recheck; #19 numerical approval awaits #29.",
+      "Mac validation kit scripts requested once in #21. The owner has the H200 hardware checks. #12 awaits the VACS example and format."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
