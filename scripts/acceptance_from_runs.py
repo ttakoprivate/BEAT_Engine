@@ -25,8 +25,9 @@ compared when both requests are given and the output definitions (quantity, targ
 points_m, excitation_weights and the weights of excitation_weights_sweep at the paired frequency)
 agree exactly; without the requests their rows are at best undecided. Each frequency file is
 placed in its request by frequency (a repeated one by its file name, only in a complete run); a
-frequency without a unique request position fails. With both requests, a frequency written in the
-run's compute type (Float32 rounding) is first mapped to the requested one. Absolute tolerances at exact
+frequency without a unique request position fails. With both requests, both runs are paired by
+request position: a frequency written in a Float32 run's compute type maps to the requested one,
+several matching positions need a complete run whose file names are the sweep indices. Absolute tolerances at exact
 reference zeros are given per output id or unit (`Pa=0.01`, `A=1e-4`); a row without a matching
 tolerance stays undecided.
 Standard library only (no NumPy): the .npy members are parsed directly (complex64/complex128/
@@ -255,36 +256,75 @@ def _float32(x):
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
-def _to_requested(run, request):
-    """The run with each file's frequency replaced by the requested frequency it was computed
-    for: equal, or equal after rounding both to Float32 (the worker writes the frequency in its
-    compute type, e.g. 1000.1235 for 1000.123456789; REVIEW-31-9a1a3a9). A frequency matching
-    none or several distinct requested values is kept as written (and then fails)."""
-    requested = sorted({float(f) for f in request.get("frequencies_hz", [])})
-    items = []
-    for f, arrays in run:
-        matches = [r for r in requested if r == f or (math.isfinite(r) and _float32(r) == _float32(f))]
-        items.append((matches[0] if len(matches) == 1 else f, arrays))
-    return Run(items, getattr(run, "stems", None))
+def _run_precision(run, index, request):
+    reported = {q.precision for q in run[index][1].values()} - {None}
+    if len(reported) == 1:
+        return reported.pop()
+    return None if reported else ((request.get("solver_options") or {}).get("precision"))
 
 
-def _request_position(request, run, index):
-    """Position of the run's frequency file `index` in its request's frequencies_hz, or None when
-    it is not unique (REVIEW-31-bac0af3: weights follow the request position, not the position
-    among the files present). A frequency occurring once in the request has its position; a
-    repeated one only when the run is complete and its file name names a position of that
-    frequency."""
+def _resolve_positions(run, request):
+    """Per frequency file: (request position, None) or (None, reason). REVIEW-31-bac0af3,
+    REVIEW-31-9a1a3a9, REVIEW-31-de0f93d. Candidate positions are those whose requested
+    frequency equals the written one, or, for a run computed in Float32, equals it after Float32
+    rounding (the worker writes the frequency in its compute type). One candidate decides; with
+    several, only a complete run whose file names are its sweep indices 0..n-1 proves the
+    position by the file name; otherwise the file is ambiguous. Two files on one position collide."""
     freqs = [float(f) for f in request.get("frequencies_hz", [])]
-    f = run[index][0]
-    count = freqs.count(f)
-    if count == 1:
-        return freqs.index(f)
     stems = getattr(run, "stems", None) or list(range(len(run)))
-    stem = stems[index]
-    if count > 1 and len(run) == len(freqs) and stem is not None and 0 <= stem < len(freqs) \
-            and freqs[stem] == f:
-        return stem
-    return None
+    complete = len(run) == len(freqs) and list(stems) == list(range(len(freqs)))
+    out = []
+    for k, (f, _) in enumerate(run):
+        f32 = _run_precision(run, k, request) == "float32"
+        cands = [p for p, r in enumerate(freqs)
+                 if r == f or (f32 and math.isfinite(r) and _float32(r) == _float32(f))]
+        if len(cands) == 1:
+            out.append((cands[0], None))
+        elif not cands:
+            out.append((None, f"{f:g} Hz is not a requested frequency"))
+        elif complete and stems[k] in cands:
+            out.append((stems[k], None))
+        else:
+            out.append((None, f"{f:g} Hz matches several request positions {cands}"))
+    seen = {}
+    for k, (pos, _) in enumerate(out):
+        if pos is not None and pos in seen:
+            out[seen[pos]] = out[k] = (None, f"two files for request position {pos}")
+        elif pos is not None:
+            seen[pos] = k
+    return out
+
+
+def _pair_by_request(candidate, reference, cand_request, ref_request):
+    """Pairs like _pair_sweeps, but by requested frequency and its occurrence in each request;
+    also the request positions per file of both runs."""
+    cand_pos = _resolve_positions(candidate, cand_request)
+    ref_pos = _resolve_positions(reference, ref_request)
+    cand_freqs = [float(f) for f in cand_request.get("frequencies_hz", [])]
+    ref_freqs = [float(f) for f in ref_request.get("frequencies_hz", [])]
+
+    def key(freqs, p):
+        return freqs[p], freqs[:p].count(freqs[p])
+
+    rows, pairs = [], []
+    for side, run, positions in (("candidate", candidate, cand_pos), ("reference", reference, ref_pos)):
+        for k, (pos, reason) in enumerate(positions):
+            if pos is None:
+                rows.append({"kind": "identity", "freq_hz": run[k][0], "sweep_index": None, "output": "*",
+                             "unit": "", "curve": None, "status": f"{side}: {reason}"})
+    by_key = {key(cand_freqs, p): k for k, (p, _) in enumerate(cand_pos) if p is not None}
+    used = set()
+    for i, (p, _) in enumerate(ref_pos):
+        if p is None:
+            continue
+        k = by_key.get(key(ref_freqs, p))
+        used.add(k)
+        pairs.append((i, ref_freqs[p], None if k is None else candidate[k][1], reference[i][1], k))
+    for kk, k in by_key.items():
+        if k not in used:
+            rows.append({"freq_hz": kk[0], "sweep_index": None, "output": "*", "unit": "", "curve": None,
+                         "status": "not in reference"})
+    return pairs, rows, [p for p, _ in cand_pos], [p for p, _ in ref_pos]
 
 
 def _request_identity(qid, cand_request, ref_request, cand_index, ref_index):
@@ -401,10 +441,12 @@ def evaluate(candidate, reference, zero_abs_tolerance=None, kinds=("polar", "res
     `response`: per output, curve and observation point, the frequency response over the sweep
     judged against its maximum over the frequencies (ROADMAP definition; REVIEW-27-19b782d P1).
     """
-    if candidate_request is not None and reference_request is not None:
-        candidate = _to_requested(candidate, candidate_request)
-        reference = _to_requested(reference, reference_request)
-    pairs, result = _pair_sweeps(candidate, reference)
+    with_requests = candidate_request is not None and reference_request is not None
+    if with_requests:
+        pairs, result, cand_positions, ref_positions = _pair_by_request(
+            candidate, reference, candidate_request, reference_request)
+    else:
+        pairs, result = _pair_sweeps(candidate, reference)
     result.extend(_precision_rows(pairs, reference_request))
     aligned = []          # (sweep index, freq, output id, reference quantity, candidate values)
     unproven = set()      # output ids whose comparison identity the outputs alone do not show
@@ -419,13 +461,8 @@ def evaluate(candidate, reference, zero_abs_tolerance=None, kinds=("polar", "res
                 if candidate_request is None or reference_request is None:
                     unproven.add(qid)
                 else:
-                    cand_pos = _request_position(candidate_request, candidate, cand_index)
-                    ref_pos = _request_position(reference_request, reference, i)
-                    if cand_pos is None or ref_pos is None:
-                        side = "candidate" if cand_pos is None else "reference"
-                        reason = f"{f:g} Hz has no unique position in the {side} request"
-                    else:
-                        reason = _request_identity(qid, candidate_request, reference_request, cand_pos, ref_pos)
+                    reason = _request_identity(qid, candidate_request, reference_request,
+                                               cand_positions[cand_index], ref_positions[i])
             if reason is not None:
                 result.append({**base, "curve": None, "status": reason})
                 continue

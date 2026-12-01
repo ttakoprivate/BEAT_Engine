@@ -486,7 +486,7 @@ def test_repeated_request_frequency_needs_a_unique_occurrence(tmp_path):
     rows = acceptance.evaluate(acceptance._load(cand1), acceptance._load(ref1),
                                candidate_request=json.loads(req.read_text()),
                                reference_request=json.loads(req.read_text()))
-    assert any("no unique position" in r["status"] for r in rows)
+    assert any("several request positions" in r["status"] for r in rows)
     assert acceptance.main([str(cand1), str(ref1)] + reqs) == 1
 
 
@@ -502,12 +502,17 @@ def test_float32_written_frequency_maps_to_the_request(tmp_path):
     cand32 = write_run(tmp_path / "cand32", {written: point}, **common, precision="float32")
     assert written != requested
     assert acceptance.main([str(cand32), str(ref)] + reqs) == 0
+    # Float32 rounding applies only to a run computed in Float32 (REVIEW-31-de0f93d)
     ref_rounded = write_run(tmp_path / "ref_rounded", {written: point}, **common)
-    assert acceptance.main([str(cand32), str(ref_rounded)] + reqs) == 0
+    assert acceptance.main([str(cand32), str(ref_rounded)] + reqs) == 1
+    cand_rounded_32 = write_run(tmp_path / "c32b", {written: point}, **common, precision="float32")
+    assert acceptance.main([str(cand_rounded_32), str(cand32), "--reference-request", str(req),
+                            "--candidate-request", str(req)]) == 1   # Float32 reference: not float64
     # a frequency that is not the requested one even in Float32 still fails
     off = write_run(tmp_path / "off", {requested + 0.01: point}, **common, precision="float32")
     assert acceptance.main([str(off), str(ref)] + reqs) == 1
-    # two requested frequencies that collide in Float32: the written value is ambiguous
+    # two requested frequencies that collide in Float32: in a complete run the file names (sweep
+    # indices) decide; an incomplete run is ambiguous (test_ambiguous_float32_match_...)
     twin = requested + 1e-5
     assert acceptance._float32(twin) == acceptance._float32(requested)
     req2 = write_request(tmp_path / "req2.json", "pressure", {"points_m": [[10, 0, 0]]},
@@ -515,4 +520,36 @@ def test_float32_written_frequency_maps_to_the_request(tmp_path):
     ref2 = write_run(tmp_path / "ref2", [(requested, point), (twin, point)], **common)
     cand2 = write_run(tmp_path / "cand2", [(written, point), (written, point)], **common, precision="float32")
     assert acceptance.main([str(cand2), str(ref2), "--candidate-request", str(req2),
-                            "--reference-request", str(req2)]) == 1
+                            "--reference-request", str(req2)]) == 0
+
+
+def test_ambiguous_float32_match_is_rejected_before_pairing(tmp_path):
+    # REVIEW-31-de0f93d: [1000, 1000.00001] Hz both round to 1000 in Float32; candidate only
+    # 000001 (Float32, weights R), reference only 000000 (Float64, weights L), 1 Pa each
+    freqs = (1000.0, 1000.00001)
+    req = write_request(tmp_path / "req.json", "pressure", {"excitation_weights_sweep": [
+        [{"real": 1}, {"real": 0}], [{"real": 0}, {"real": 1}]]}, frequencies=freqs)
+    reqs = ["--candidate-request", str(req), "--reference-request", str(req)]
+    common = {"ports": ["L", "R"], "axes": ["observation"], "metadata": {"points_m": [[10, 0, 0]],
+              "synthesized_excitation_count": 2}}
+    point = {"pressure": ((1,), [1])}
+    ref = write_run(tmp_path / "ref", [(1000.0, point)], **common)
+    cand = write_run(tmp_path / "cand", [(1000.0, point)], **common, precision="float32")
+    folder = cand / "frequencies"
+    for suffix in (".json", ".npz"):
+        (folder / f"000000{suffix}").rename(folder / f"000001{suffix}")
+    meta = json.loads((folder / "000001.json").read_text())
+    meta["arrays_file"] = "000001.npz"
+    (folder / "000001.json").write_text(json.dumps(meta))
+    rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref),
+                               candidate_request=json.loads(req.read_text()),
+                               reference_request=json.loads(req.read_text()))
+    assert any(r["status"].startswith("candidate:") and "several" in r["status"] for r in rows)
+    assert not any(r["status"] == "pass" for r in rows)
+    assert acceptance.main([str(cand), str(ref)] + reqs) == 1
+    # the complete Float32 run proves its positions by the file names and passes
+    full = [(1000.0, point), (1000.00001, point)]
+    ref_full = write_run(tmp_path / "ref_full", full, **common)
+    cand_full = write_run(tmp_path / "cand_full", [(1000.0, point), (1000.0, point)], **common,
+                          precision="float32")
+    assert acceptance.main([str(cand_full), str(ref_full)] + reqs) == 0
