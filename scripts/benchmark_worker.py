@@ -183,6 +183,8 @@ def outputs_of(result, *, requested_frequency=None, frequency_index=0) -> dict:
     ):
         raise ValueError("Returned frequency does not match the requested sweep slot")
     found = {}
+    identities = {}
+    ports = result.get("excitation_port_ids")
     for q in result.get("quantities", []):  # compiled-system results
         values = q.get("values")
         if not isinstance(values, dict) or "content_base64" not in values:
@@ -191,6 +193,12 @@ def outputs_of(result, *, requested_frequency=None, frequency_index=0) -> dict:
         if name in found:
             raise ValueError(f"Duplicate benchmark output: {name}")
         found[name] = values
+        # Axes, unit and excitation port ids, so comparisons match excitations by id, not position.
+        identities[name] = {
+            "axes": q.get("axes"),
+            "unit": q.get("unit"),
+            "excitation_port_ids": ports if isinstance(ports, list) else None,
+        }
     for key in ("horizontal_pressure", "vertical_pressure"):  # source-request results
         if isinstance(result.get(key), dict):
             found[key] = result[key]
@@ -209,8 +217,22 @@ def outputs_of(result, *, requested_frequency=None, frequency_index=0) -> dict:
                     floats.extend((re, im))
             raw = floats.tobytes()
             shape = [len(rows_re), len(rows_re[0]) if rows_re else 0]
-        packed[f"{name}@{frequency_index}:{freq!r}"] = [base64.b64encode(raw).decode(), shape]
+        entry = [base64.b64encode(raw).decode(), shape]
+        if name in identities:
+            entry.append(identities[name])
+        packed[f"{name}@{frequency_index}:{freq!r}"] = entry
     return packed
+
+
+def warmup_frequencies(frequencies, requested=None):
+    """Warm-up request frequencies: two from the sweep by default, `requested` when given ([] skips it).
+
+    On large GPU models one sweep frequency costs minutes and dollars, so a cheap low frequency
+    (or no warm-up) can stand in; sweep 1 then carries the compilation cost, as on a fresh worker.
+    """
+    if requested is not None:
+        return list(requested)
+    return [frequencies[len(frequencies) // 4], frequencies[3 * len(frequencies) // 4]]
 
 
 def submit(worker, request, path: Path):
@@ -240,6 +262,13 @@ def main():
         "--advertise-metal", action="store_true", help="for workers that run Metal but predate advertising it"
     )
     parser.add_argument("--repeats", type=int, default=1, help="timed sweeps in the one warm worker")
+    parser.add_argument(
+        "--warmup-frequencies",
+        type=float,
+        nargs="*",
+        default=None,
+        help="warm-up request frequencies (default: two from --frequencies); give none to skip the warm-up",
+    )
     parser.add_argument(
         "--out", type=Path, required=True, help="run JSON; with --repeats N > 1, one file per sweep as <out>_r<i>.json"
     )
@@ -275,9 +304,8 @@ def main():
                 "metal", {"available": True, "reason": "", "phasor_conventions": ["exp(-i omega t)"]}
             )
         freqs = list(args.frequencies)
-        warmup_s, _ = submit(
-            worker, build([freqs[len(freqs) // 4], freqs[3 * len(freqs) // 4]]), scratch / "warmup.json"
-        )
+        warmup = warmup_frequencies(freqs, args.warmup_frequencies)
+        warmup_s = submit(worker, build(warmup), scratch / "warmup.json")[0] if warmup else 0.0
         sweeps = []
         for repeat in range(args.repeats):
             memory = PeakMemory(worker._process.pid)

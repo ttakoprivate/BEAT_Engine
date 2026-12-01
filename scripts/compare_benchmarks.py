@@ -10,7 +10,9 @@ exceeds twice that, and "close" otherwise: add runs and use the per-section
 timings to locate it. Without --variance, stages with 3+ runs are compared by
 whether their min-max ranges overlap. Accuracy is the worst across all runs
 against --reference: relative L2 over every output, and the worst dB error over
-points within 30 dB of each output's peak (deeper nulls are noise in dB).
+points within 30 dB of each output's peak (deeper nulls are noise in dB). With --pointwise, also
+the largest pointwise complex relative error per output, frequency and excitation, and the largest
+absolute error at exact-zero reference entries.
 """
 
 import argparse
@@ -24,7 +26,7 @@ from pathlib import Path
 
 
 def complex_values(entry):
-    raw, shape = entry
+    raw, shape = entry[0], entry[1]
     if not isinstance(shape, list) or any(type(n) is not int or n < 0 for n in shape):
         raise ValueError("invalid output shape")
     floats = array.array("d")
@@ -36,6 +38,43 @@ def complex_values(entry):
     return [complex(floats[i], floats[i + 1]) for i in range(0, len(floats), 2)]
 
 
+def identity(entry):
+    """The stored axes/unit/excitation port ids of an output, or None (files before they were kept)."""
+    return entry[2] if len(entry) > 2 and isinstance(entry[2], dict) else None
+
+
+def aligned(key, actual, entry):
+    """(candidate values in reference order, reference values, first-axis labels, verified).
+
+    With identities on both sides the units and axes must match, and excitations (first axis
+    "excitation") are paired by port id; a different set of ports is rejected. Without them the
+    pairing is positional and reported as unverified.
+    """
+    if actual[1] != entry[1]:
+        raise ValueError(f"{key}: output shape does not match the reference")
+    values, reference = complex_values(actual), complex_values(entry)
+    shape = entry[1]
+    rows = shape[0] if len(shape) > 1 else 1
+    width = len(reference) // rows if rows else 0
+    mine, theirs = identity(actual), identity(entry)
+    if mine is None or theirs is None:
+        return values, reference, [f"#{i + 1}" for i in range(rows)], False
+    for field in ("unit", "axes"):
+        if mine.get(field) != theirs.get(field):
+            raise ValueError(f"{key}: {field} {mine.get(field)!r} does not match the reference {theirs.get(field)!r}")
+    axes = theirs.get("axes") or []
+    if not axes or axes[0] != "excitation" or len(shape) < 2:
+        return values, reference, [f"{axes[0] if axes else 'row'}#{i + 1}" for i in range(rows)], True
+    ref_ports, run_ports = theirs.get("excitation_port_ids"), mine.get("excitation_port_ids")
+    if not ref_ports or not run_ports or len(ref_ports) != rows or sorted(ref_ports) != sorted(run_ports):
+        raise ValueError(f"{key}: excitation ports {run_ports} do not match the reference {ref_ports}")
+    if len(set(ref_ports)) != len(ref_ports):
+        raise ValueError(f"{key}: duplicate excitation port ids {ref_ports}")
+    order = [run_ports.index(port) for port in ref_ports]
+    values = [value for row in order for value in values[row * width : (row + 1) * width]]
+    return values, reference, list(ref_ports), True
+
+
 def accuracy(run, ref):
     """{quantity: (relative L2, worst dB within 30 dB of peak)}."""
     groups = {}
@@ -44,10 +83,8 @@ def accuracy(run, ref):
     if run["outputs"].keys() != ref["outputs"].keys():
         raise ValueError("output quantities/frequencies do not match the reference")
     for key, entry in ref["outputs"].items():
-        actual = run["outputs"][key]
-        if actual[1] != entry[1]:
-            raise ValueError(f"{key}: output shape does not match the reference")
-        groups.setdefault(key.rsplit("@", 1)[0], []).append((complex_values(actual), complex_values(entry)))
+        values, reference, _, _ = aligned(key, run["outputs"][key], entry)
+        groups.setdefault(key.rsplit("@", 1)[0], []).append((values, reference))
     result = {}
     for quantity, pairs in groups.items():
         num = den = worst = 0.0
@@ -61,6 +98,34 @@ def accuracy(run, ref):
                     worst = max(worst, error)
         relative = math.sqrt(num / den) if den else (math.inf if num else 0.0)
         result[quantity] = (relative, worst)
+    return result
+
+
+def pointwise(run, ref):
+    """{output key: (labels, [(max complex relative error, max |error| at exact-zero references)], verified)}.
+
+    One entry per index of the output's first axis. For compiled-system outputs whose first axis is
+    "excitation", the labels are the excitation port ids and candidate rows are matched to the
+    reference by id (`aligned`); other first axes are labelled with the axis name. Files written
+    before identities were kept are compared by position and marked unverified.
+    """
+    if run["outputs"].keys() != ref["outputs"].keys():
+        raise ValueError("output quantities/frequencies do not match the reference")
+    result = {}
+    for key, entry in ref["outputs"].items():
+        values, reference, labels, verified = aligned(key, run["outputs"][key], entry)
+        rows = len(labels)
+        width = len(reference) // rows if rows else 0
+        per_row = []
+        for row in range(rows):
+            relative = zero_absolute = 0.0
+            for a, b in zip(values[row * width : (row + 1) * width], reference[row * width : (row + 1) * width]):
+                if b == 0:
+                    zero_absolute = max(zero_absolute, abs(a))
+                else:
+                    relative = max(relative, abs(a - b) / abs(b))
+            per_row.append((relative, zero_absolute))
+        result[key] = (labels, per_row, verified)
     return result
 
 
@@ -95,6 +160,11 @@ def main():
     parser.add_argument("--stage", action="append", required=True, help="LABEL=GLOB")
     parser.add_argument("--reference", type=Path, help="run JSON to measure accuracy against")
     parser.add_argument("--variance", type=float, help="established run-to-run half-range, percent")
+    parser.add_argument(
+        "--pointwise",
+        action="store_true",
+        help="with --reference: per output, frequency and excitation, the largest pointwise complex relative error",
+    )
     args = parser.parse_args()
     reference = json.loads(args.reference.read_text()) if args.reference else None
 
@@ -153,6 +223,27 @@ def main():
                 "  accuracy (worst across runs) "
                 + "; ".join(f"{q} {rel:.1e} rel, {db:.3f} dB" for q, (rel, db) in metrics.items())
             )
+            if args.pointwise:
+                worst = {}
+                for run in runs:
+                    try:
+                        rows = pointwise(run, reference)
+                    except ValueError as exc:
+                        parser.error(f"{label}: {exc}")
+                    for key, (labels, per_row, verified) in rows.items():
+                        previous = worst.get(key, (labels, [(0.0, 0.0)] * len(per_row), True))
+                        worst[key] = (
+                            labels,
+                            [(max(a[0], b[0]), max(a[1], b[1])) for a, b in zip(previous[1], per_row)],
+                            previous[2] and verified,
+                        )
+                print(
+                    "  pointwise (worst across runs; per first-axis entry: max complex rel. error / max |error| at zeros)"
+                )
+                for key, (labels, per_row, verified) in worst.items():
+                    cells = ", ".join(f"{label} {rel:.3e} / {zero:.1e}" for label, (rel, zero) in zip(labels, per_row))
+                    note = "" if verified else "  [order unverified: run file without port ids]"
+                    print(f"    {key}: {cells}{note}")
     print("changes:")
     for (label_a, runs_a), (label_b, runs_b) in zip(stages, stages[1:]):
         a, b = [r["wall_s"] for r in runs_a], [r["wall_s"] for r in runs_b]
