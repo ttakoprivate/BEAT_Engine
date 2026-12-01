@@ -267,9 +267,66 @@ def test_warmup_frequencies_default_requested_and_skipped():
 def test_pointwise_reports_each_excitation_and_exact_zero_references():
     reference = run([1, 0, 2, 4j], [2, 2])
     candidate = run([1.1, 0.5, 2, 4j * 1.01], [2, 2])
-    rows = compare.pointwise(candidate, reference)["pressure@100.000"]
+    labels, rows, verified = compare.pointwise(candidate, reference)["pressure@100.000"]
+    assert labels == ["#1", "#2"] and not verified  # no identities stored: positional, unverified
     assert rows[0] == (pytest.approx(0.1), pytest.approx(0.5))
     assert rows[1] == (pytest.approx(0.01), 0.0)
-    assert compare.pointwise(run([1j]), run([1]))["pressure@100.000"] == [(pytest.approx(math.sqrt(2)), 0.0)]
+    assert compare.pointwise(run([1j]), run([1]))["pressure@100.000"][1] == [(pytest.approx(math.sqrt(2)), 0.0)]
     with pytest.raises(ValueError, match="shape"):
         compare.pointwise(run([1, 0, 2, 4j], [4, 1]), reference)
+
+
+def coil_result(ports, values, unit="A", axes=("excitation", "transducer")):
+    return {
+        "freq_hz": 2000.0,
+        "excitation_port_ids": list(ports),
+        "quantities": [
+            {
+                "id": "coil",
+                "quantity": "voice_coil_current",
+                "unit": unit,
+                "axes": list(axes),
+                "values": {"dtype": "complex128", "shape": [len(values), 1], "content_base64": wire(values)[0]},
+            }
+        ],
+    }
+
+
+def outputs(result):
+    return {"outputs": benchmark.outputs_of(result)}
+
+
+def test_pointwise_matches_excitations_by_port_id():
+    # Review of #30: same values in swapped port order must not compare as identical.
+    reference = outputs(coil_result(["L", "R"], [1, 2]))
+    candidate = outputs(coil_result(["R", "L"], [1, 2]))
+    ((labels, rows, verified),) = compare.pointwise(candidate, reference).values()
+    assert labels == ["L", "R"] and verified
+    assert rows[0][0] == pytest.approx(1.0)  # L: candidate 2 A against 1 A
+    assert rows[1][0] == pytest.approx(0.5)  # R: candidate 1 A against 2 A
+    relative = compare.accuracy(candidate, reference)["voice_coil_current:coil"][0]
+    assert relative > 0.5  # L2 pairs by port id as well
+    same = compare.pointwise(outputs(coil_result(["L", "R"], [1, 2])), reference)
+    assert [r[0] for r in next(iter(same.values()))[1]] == [0.0, 0.0]
+
+
+@pytest.mark.parametrize(
+    "candidate, message",
+    [
+        (coil_result(["L", "X"], [1, 2]), "excitation ports"),
+        (coil_result(["L", "R"], [1, 2], unit="mA"), "unit"),
+        (coil_result(["L", "R"], [1, 2], axes=("transducer", "excitation")), "axes"),
+    ],
+)
+def test_pointwise_rejects_other_ports_units_or_axes(candidate, message):
+    reference = outputs(coil_result(["L", "R"], [1, 2]))
+    with pytest.raises(ValueError, match=message):
+        compare.pointwise(outputs(candidate), reference)
+    with pytest.raises(ValueError, match=message):
+        compare.accuracy(outputs(candidate), reference)
+
+
+def test_pointwise_labels_outputs_without_an_excitation_axis():
+    result = coil_result(["L"], [1, 2], axes=("observation", "transducer"))
+    labels, _, verified = next(iter(compare.pointwise(outputs(result), outputs(result)).values()))
+    assert labels == ["observation#1", "observation#2"] and verified

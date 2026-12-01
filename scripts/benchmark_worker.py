@@ -183,6 +183,8 @@ def outputs_of(result, *, requested_frequency=None, frequency_index=0) -> dict:
     ):
         raise ValueError("Returned frequency does not match the requested sweep slot")
     found = {}
+    identities = {}
+    ports = result.get("excitation_port_ids")
     for q in result.get("quantities", []):  # compiled-system results
         values = q.get("values")
         if not isinstance(values, dict) or "content_base64" not in values:
@@ -191,6 +193,12 @@ def outputs_of(result, *, requested_frequency=None, frequency_index=0) -> dict:
         if name in found:
             raise ValueError(f"Duplicate benchmark output: {name}")
         found[name] = values
+        # Axes, unit and excitation port ids, so comparisons match excitations by id, not position.
+        identities[name] = {
+            "axes": q.get("axes"),
+            "unit": q.get("unit"),
+            "excitation_port_ids": ports if isinstance(ports, list) else None,
+        }
     for key in ("horizontal_pressure", "vertical_pressure"):  # source-request results
         if isinstance(result.get(key), dict):
             found[key] = result[key]
@@ -209,7 +217,10 @@ def outputs_of(result, *, requested_frequency=None, frequency_index=0) -> dict:
                     floats.extend((re, im))
             raw = floats.tobytes()
             shape = [len(rows_re), len(rows_re[0]) if rows_re else 0]
-        packed[f"{name}@{frequency_index}:{freq!r}"] = [base64.b64encode(raw).decode(), shape]
+        entry = [base64.b64encode(raw).decode(), shape]
+        if name in identities:
+            entry.append(identities[name])
+        packed[f"{name}@{frequency_index}:{freq!r}"] = entry
     return packed
 
 
