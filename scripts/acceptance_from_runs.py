@@ -23,7 +23,9 @@ reference request; anything else fails, nothing at all is undecided). Outputs at
 without `points_m` in their metadata, and outputs synthesized from weighted excitations, are only
 compared when both requests are given and the output definitions (quantity, targets, options such as
 points_m, excitation_weights and the weights of excitation_weights_sweep at the paired frequency)
-agree exactly; without the requests their rows are at best undecided. Absolute tolerances at exact
+agree exactly; without the requests their rows are at best undecided. Each frequency file is
+placed in its request by frequency (a repeated one by its file name, only in a complete run); a
+frequency without a unique request position fails. Absolute tolerances at exact
 reference zeros are given per output id or unit (`Pa=0.01`, `A=1e-4`); a row without a matching
 tolerance stays undecided.
 Standard library only (no NumPy): the .npy members are parsed directly (complex64/complex128/
@@ -75,10 +77,19 @@ class Quantity:
         return len(self.shape) >= 2 and (not self.axes or self.axes[0] == "excitation")
 
 
+class Run(list):
+    """[(freq_hz, {output_id: Quantity})] in file order; `stems` holds each file's sweep index from
+    its name (the position in the run's request), `None` when the name is not a number."""
+
+    def __init__(self, items=(), stems=None):
+        super().__init__(items)
+        self.stems = list(stems) if stems is not None else list(range(len(self)))
+
+
 def _load(run: Path):
-    """[(freq_hz, {output_id: Quantity})] in sweep order (file name = sweep index); a frequency may
-    repeat."""
-    out = []
+    """Run of [(freq_hz, {output_id: Quantity})] in sweep order (file name = sweep index); a
+    frequency may repeat."""
+    out, stems = [], []
     for meta_path in sorted((run / "frequencies").glob("*.json")):
         meta = json.loads(meta_path.read_text())
         ports = meta.get("excitation_port_ids")
@@ -91,7 +102,8 @@ def _load(run: Path):
                                            q.get("metadata"), ports, q.get("target_id"), q.get("quantity"),
                                            precision)
         out.append((float(meta["freq_hz"]), arrays))
-    return out
+        stems.append(int(meta_path.stem) if meta_path.stem.isdigit() else None)
+    return Run(out, stems)
 
 
 def _pair_sweeps(candidate, reference):
@@ -238,6 +250,25 @@ def _sweep_weights(output, index):
     return sweep[index]
 
 
+def _request_position(request, run, index):
+    """Position of the run's frequency file `index` in its request's frequencies_hz, or None when
+    it is not unique (REVIEW-31-bac0af3: weights follow the request position, not the position
+    among the files present). A frequency occurring once in the request has its position; a
+    repeated one only when the run is complete and its file name names a position of that
+    frequency."""
+    freqs = [float(f) for f in request.get("frequencies_hz", [])]
+    f = run[index][0]
+    count = freqs.count(f)
+    if count == 1:
+        return freqs.index(f)
+    stems = getattr(run, "stems", None) or list(range(len(run)))
+    stem = stems[index]
+    if count > 1 and len(run) == len(freqs) and stem is not None and 0 <= stem < len(freqs) \
+            and freqs[stem] == f:
+        return stem
+    return None
+
+
 def _request_identity(qid, cand_request, ref_request, cand_index, ref_index):
     """None when both requests define output `qid` identically (exact numbers; the sweep weights at
     the paired frequencies), else the reason. REVIEW-27-80d5edb P1 (points_m, weights)."""
@@ -367,7 +398,13 @@ def evaluate(candidate, reference, zero_abs_tolerance=None, kinds=("polar", "res
                 if candidate_request is None or reference_request is None:
                     unproven.add(qid)
                 else:
-                    reason = _request_identity(qid, candidate_request, reference_request, cand_index, i)
+                    cand_pos = _request_position(candidate_request, candidate, cand_index)
+                    ref_pos = _request_position(reference_request, reference, i)
+                    if cand_pos is None or ref_pos is None:
+                        side = "candidate" if cand_pos is None else "reference"
+                        reason = f"{f:g} Hz has no unique position in the {side} request"
+                    else:
+                        reason = _request_identity(qid, candidate_request, reference_request, cand_pos, ref_pos)
             if reason is not None:
                 result.append({**base, "curve": None, "status": reason})
                 continue

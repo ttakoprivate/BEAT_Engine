@@ -256,7 +256,12 @@ def test_target_and_quantity_must_match(tmp_path):
     ref = write_run(tmp_path / "ref", data, target_id="domain:A", **common)
     same = write_run(tmp_path / "same", data, target_id="domain:A", **common)
     other = write_run(tmp_path / "other", data, target_id="domain:B", **common)
-    req = write_request(tmp_path / "req.json", "pressure", {"points_m": [[1, 0, 0], [2, 0, 0]]})
+    req = write_request(tmp_path / "req.json", "pressure", {"points_m": [[1, 0, 0], [2, 0, 0]]},
+                        frequencies=(1000.0, 2000.0))
+    short = write_request(tmp_path / "short.json", "pressure", {"points_m": [[1, 0, 0], [2, 0, 0]]})
+    # a frequency the request does not contain: the run does not belong to that request
+    assert acceptance.main([str(same), str(ref), "--candidate-request", str(short),
+                            "--reference-request", str(req)]) == 1
     assert acceptance.main([str(same), str(ref), "--candidate-request", str(req),
                             "--reference-request", str(req)]) == 0
     rows = acceptance.evaluate(acceptance._load(other), acceptance._load(ref))
@@ -433,3 +438,53 @@ def test_zero_tolerance_per_output_or_unit(tmp_path):
             assert exit_.code == 2
         else:
             raise AssertionError(bad)
+
+
+def test_weights_follow_the_request_position_not_the_files_present(tmp_path):
+    # REVIEW-31-bac0af3: weights equal at 1 kHz, (0,1) vs (1,0) at 2 kHz; with the 1 kHz files
+    # removed the isolated 2 kHz result must still fail, not be read as request position 0
+    common = {"ports": ["L", "R"], "axes": ["observation"], "metadata": {"points_m": [[10, 0, 0]],
+              "synthesized_excitation_count": 2}}
+    both = {1000.0: {"pressure": ((1,), [1])}, 2000.0: {"pressure": ((1,), [1])}}
+    freqs = (1000.0, 2000.0)
+    ref_req = write_request(tmp_path / "ref.json", "pressure", {"excitation_weights_sweep": [
+        [{"real": 1}, {"real": 0}], [{"real": 1}, {"real": 0}]]}, frequencies=freqs)
+    cand_req = write_request(tmp_path / "cand.json", "pressure", {"excitation_weights_sweep": [
+        [{"real": 1}, {"real": 0}], [{"real": 0}, {"real": 1}]]}, frequencies=freqs)
+    reqs = ["--candidate-request", str(cand_req), "--reference-request", str(ref_req)]
+    for name, runs in (("full", both), ("only2k", {2000.0: both[2000.0]})):
+        ref = write_run(tmp_path / f"ref_{name}", runs, **common)
+        cand = write_run(tmp_path / f"cand_{name}", runs, **common)
+        if name == "only2k":   # the worker keeps the request position in the file name
+            for run in (ref, cand):
+                for suffix in (".json", ".npz"):
+                    (run / "frequencies" / f"000000{suffix}").rename(run / "frequencies" / f"000001{suffix}")
+                meta = json.loads((run / "frequencies" / "000001.json").read_text())
+                meta["arrays_file"] = "000001.npz"
+                (run / "frequencies" / "000001.json").write_text(json.dumps(meta))
+        assert acceptance.main([str(cand), str(ref)] + reqs) == 1, name
+    # renumbered file 000000 holding 2 kHz: matched by frequency, still fails
+    ref = write_run(tmp_path / "ref_renum", {2000.0: both[2000.0]}, **common)
+    cand = write_run(tmp_path / "cand_renum", {2000.0: both[2000.0]}, **common)
+    assert acceptance.main([str(cand), str(ref)] + reqs) == 1
+
+
+def test_repeated_request_frequency_needs_a_unique_occurrence(tmp_path):
+    common = {"ports": ["L", "R"], "axes": ["observation"], "metadata": {"points_m": [[10, 0, 0]],
+              "synthesized_excitation_count": 2}}
+    weights = {"excitation_weights_sweep": [[{"real": 1}, {"real": 0}], [{"real": 0}, {"real": 1}]]}
+    req = write_request(tmp_path / "req.json", "pressure", weights, frequencies=(1000.0, 1000.0))
+    reqs = ["--candidate-request", str(req), "--reference-request", str(req)]
+    point = {"pressure": ((1,), [1])}
+    complete = [(1000.0, point), (1000.0, point)]
+    ref = write_run(tmp_path / "ref", complete, **common)
+    cand = write_run(tmp_path / "cand", complete, **common)
+    assert acceptance.main([str(cand), str(ref)] + reqs) == 0
+    # one of the two occurrences alone: which weights it used is not shown
+    ref1 = write_run(tmp_path / "ref1", [(1000.0, point)], **common)
+    cand1 = write_run(tmp_path / "cand1", [(1000.0, point)], **common)
+    rows = acceptance.evaluate(acceptance._load(cand1), acceptance._load(ref1),
+                               candidate_request=json.loads(req.read_text()),
+                               reference_request=json.loads(req.read_text()))
+    assert any("no unique position" in r["status"] for r in rows)
+    assert acceptance.main([str(cand1), str(ref1)] + reqs) == 1
