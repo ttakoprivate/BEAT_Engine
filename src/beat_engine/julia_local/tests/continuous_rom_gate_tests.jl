@@ -45,20 +45,42 @@ include(joinpath(@__DIR__, "..", "continuous_speaker_rom.jl"))
     @test continuous_gate_error(exact) < 1e-12
 end
 
-@testset "Pointwise errors and exact-zero references" begin
+@testset "Pointwise errors and exact-zero references (review #29)" begin
     @test continuous_pointwise([1.0,2.0],[1.0,1.0]) == (1.0,0.0)
     @test continuous_pointwise([0.5im,1e-9],[1.0im,0.0]) == (0.5,1e-9)
-    est = ComplexF64[1 0; 1 0]; ref = ComplexF64[1 0; 0 0]
-    # q has an exact-zero entry with a 1 Pa/m error in column 1 (scale 1): gated.
-    row = continuous_errors(ones(1,2),est,ones(1,2),ones(1,2),ones(1,2),ref.+[0 1; 0 0],ones(1,2),ones(1,2),
-        [(1:1,ones(1,1))],1.0)
-    @test row.flux_zero_abs_pa_per_m == 1
-    @test row.zero_reference_error == 1
-    @test continuous_gate_error(row) >= 1
-    # An all-zero reference column with a nonzero estimate is rejected, not an error.
-    row = continuous_errors(ones(1,1),ones(1,1),ones(1,1),fill(1e-3,1,1),ones(1,1),ones(1,1),ones(1,1),
-        zeros(1,1),[(1:1,ones(1,1))],1.0)
-    @test isfinite(row.zero_reference_error) && row.zero_reference_error > 1
-    @test row.current_zero_abs_a == 1e-3
+    one_column(current, reference_current; kwargs...) = continuous_errors(ones(1,1), ones(1,1), ones(1,1),
+        reshape(current,:,1), ones(1,1), ones(1,1), ones(1,1), reshape(reference_current,:,1),
+        [(1:1,ones(1,1))], 1.0; kwargs...)
+    # 0 A against 0 A passes.
+    row = one_column([1000.0, 0.0], [1000.0, 0.0])
+    @test isempty(row.zero_reference_undecided) && continuous_gate_error(row) == 0
+    # 9 A where the reference is exactly 0 A: no tolerance borrowed from the 1000 A neighbour.
+    row = one_column([1000.0, 9.0], [1000.0, 0.0])
+    @test row.current_zero_abs_a == 9 && row.current_error == 0
+    @test row.zero_reference_undecided == [(output="current", excitation=1)]
+    @test continuous_gate_error(row) > 0.01 && isfinite(continuous_gate_error(row))
+    # Only an explicit absolute tolerance in the output's unit accepts it.
+    tolerance = (flux_pa_per_m=0.0, velocity_m_per_s=0.0, current_a=10.0)
+    @test continuous_gate_error(one_column([1000.0, 9.0], [1000.0, 0.0]; zero_tolerance=tolerance)) == 0
+    # An all-zero reference column: 5 A and 0.001 A are both undecided, finitely, not an abort.
+    for residual in (5.0, 0.001)
+        row = one_column([residual], [0.0])
+        @test !isempty(row.zero_reference_undecided) && isfinite(continuous_gate_error(row))
+        @test continuous_gate_error(row) > 0.01
+    end
+    # Non-finite candidate or reference values are rejected before any reduction.
+    @test_throws "Nonfinite continuous ROM validation value in current" one_column([NaN], [0.0])
+    @test_throws "Nonfinite continuous ROM validation value in current" one_column([1.0], [Inf])
+    @test_throws "Nonfinite continuous ROM validation value in field" continuous_errors(fill(NaN,1,1),
+        ones(1,1), ones(1,1), ones(1,1), ones(1,1), ones(1,1), ones(1,1), ones(1,1), [(1:1,ones(1,1))], 1.0)
+    # Per-excitation values keep the column that failed.
+    row = continuous_errors(ones(1,2), ones(1,2), ones(1,2), [1.0 2.0], ones(1,2), ones(1,2), ones(1,2), [1.0 1.0],
+        [(1:1,ones(1,1))], 1.0)
+    @test row.per_excitation.current_error == [0.0, 1.0] && row.current_error == 1
+    # Request option parsing.
+    @test continuous_zero_tolerance(Dict{String,Any}()) == CONTINUOUS_ZERO_TOLERANCE
+    @test continuous_zero_tolerance(Dict("zero_abs_tolerance" => Dict("current_a" => 1e-6))).current_a == 1e-6
+    @test_throws "Unknown" continuous_zero_tolerance(Dict("zero_abs_tolerance" => Dict("amps" => 1)))
+    @test_throws "non-negative" continuous_zero_tolerance(Dict("zero_abs_tolerance" => Dict("current_a" => -1)))
 end
 end

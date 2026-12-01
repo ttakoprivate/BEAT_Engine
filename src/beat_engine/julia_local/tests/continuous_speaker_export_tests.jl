@@ -30,8 +30,9 @@ include(joinpath(ENGINE_DIR, "..", "julia_engine", "CompiledCoupledWorkload.jl")
         rows = info["validation"][kind]
         @test !isempty(rows)
         @test all(r -> !(r["frequency_hz"] in info["training"]), rows)
-        @test all(r -> maximum(r[m] for m in ("field_error","flux_error","velocity_error","current_error","zero_reference_error")) <= 0.01, rows)
-        @test info["validation"]["gated_metrics"] == ["field_error","flux_error","velocity_error","current_error","zero_reference_error"]
+        @test all(r -> maximum(r[m] for m in ("field_error","flux_error","velocity_error","current_error")) <= 0.01, rows)
+        @test all(r -> isempty(r["zero_reference_undecided"]), rows)
+        @test info["validation"]["gated_metrics"] == ["field_error","flux_error","velocity_error","current_error"]
     end
 end
 end
