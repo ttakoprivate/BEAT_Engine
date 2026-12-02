@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-mx6bhty7-fdt7yfvia5j",
-    "acquired_at": "2026-12-02T16:05:31.999Z",
-    "expires_at": "2026-12-02T17:35:31.999Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 75
   },
   "last_completed_run": {
-    "id": "work-mx677rwt-4sk5kh0ffs",
-    "started_at": "2026-12-02T14:05:44.334Z",
-    "completed_at": "2026-12-02T14:08:49.359Z",
-    "status": "requested_exact_unchanged_sweep_check",
+    "id": "work-mx6bhty7-fdt7yfvia5j",
+    "started_at": "2026-12-02T16:05:31.999Z",
+    "completed_at": "2026-12-02T16:07:43.480Z",
+    "status": "approved_step6_measurement_tools",
     "source_commit": "521cb167c04d9e72efb827f84a05952269c2b918",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -45,7 +45,7 @@
       "30": "e1986368b6f54a7e5c7ecfca4b11b7bb11a6b023",
       "31": "a25ea41c928ed321864c60a5ccafc3e140389813",
       "32": "b86e78ef86e083969f635f7708f84153cab524c2",
-      "33": "ee3aa224e7d3787965209fa998b22fcf5c4705d0",
+      "33": "093a4abd9d827b5b5bfd59467306928b46e641aa",
       "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
       "memory-fork": "521cb167c04d9e72efb827f84a05952269c2b918"
     },
@@ -54,14 +54,14 @@
     "actions": [
       {
         "pr": 33,
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/33#pullrequestreview-6152409061",
-        "commit": "ee3aa224e7d3787965209fa998b22fcf5c4705d0"
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/33#pullrequestreview-6154560079",
+        "commit": "093a4abd9d827b5b5bfd59467306928b46e641aa"
       }
     ],
-    "evidence": "287 passed, 1 Windows-only skip; 55 focused passed, 1 skipped. Ruff and bash -n passed. Prior counterexamples resolved; 3/27 full-length frequency selections mapped wrong drive rows; suggested exact list equality. No real h343 or GPU run.",
+    "evidence": "288 passed, 1 Windows-only skip; 56 focused passed, 1 skipped. Ruff and bash -n passed. Same independent system_request probe: 3/27 mismatches on parent ee3aa224, 0/27 on 093a4abd. No real h343 or GPU run.",
     "pending": [
       "Owner merge decision, real h343 Mac CPU measurements at 10 and 20 kHz and separate GPU qualification. #12 awaits VACS sample; other owner merge decisions remain.",
-      "PR33 awaits author fixes and independent follow-up on updated head."
+      "PR #33 approved as measurement tools; owner merge decision and real h343 Mac measurements pending."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
