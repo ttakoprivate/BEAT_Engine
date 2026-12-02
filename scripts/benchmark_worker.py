@@ -186,9 +186,9 @@ def weight_row_indices(request: dict, frequencies) -> list | None:
         if len(sweep) != len(captured):
             raise ValueError("excitation_weights_sweep does not match the captured frequencies")
     chosen = [float(f) for f in frequencies]
-    if len(chosen) == len(captured) and all(
-        math.isclose(g, f, rel_tol=1e-9, abs_tol=1e-6) for g, f in zip(captured, chosen)
-    ):
+    if chosen == captured:
+        # Only an exactly unchanged sweep keeps its positions; a reordered or repeated list of
+        # merely close frequencies goes through the exact matching below.
         return list(range(len(chosen)))
     indices = []
     for f in chosen:

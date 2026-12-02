@@ -310,3 +310,24 @@ def test_weight_rows_keep_sweep_positions_and_prefer_exact_matches(tmp_path):
     # Equal rows at several positions are not ambiguous.
     same = request([10000.0, 20000.0, 20000.0], [[], a, a])
     assert rows(same, [20000.0]) == [a]
+
+
+def test_weight_rows_reordered_close_sweep_uses_exact_matching(tmp_path):
+    """Regression (review of PR #33): an equally long but changed list of close frequencies
+    must not be taken for the unchanged sweep."""
+    import itertools
+
+    a, b = [{"real": 1.0}, {"real": 0.0}], [{"real": 0.0}, {"real": 1.0}]
+    captured_hz = [10000.0, 20000.00001, 20000.0]
+    by_frequency = {10000.0: [], 20000.00001: a, 20000.0: b}
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps({"frequencies_hz": captured_hz, "outputs": [
+        {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": [[], a, b]}}]}))
+
+    built = benchmark.system_request(path, "cpu", "float64", [10000.0, 20000.0, 20000.00001])
+    assert built["outputs"][0]["options"]["excitation_weights_sweep"] == [[], b, a]
+
+    for chosen in itertools.product(captured_hz, repeat=3):
+        chosen = list(chosen)
+        built = benchmark.system_request(path, "cpu", "float64", chosen)
+        assert built["outputs"][0]["options"]["excitation_weights_sweep"] == [by_frequency[f] for f in chosen]
