@@ -254,3 +254,80 @@ def test_cli_labels_memory_and_does_not_mix_measurements(tmp_path, monkeypatch, 
         else:
             assert "working_set; worker_process; sampled_within_sweep" in output
             assert "dedicated GPU: not_measured" in output
+
+
+def test_system_request_selects_weight_rows_for_the_chosen_frequencies(tmp_path):
+    w10, w20 = [{"real": 1.0}], [{"real": 0.5, "imag": 0.2}]
+    captured = {"frequencies_hz": [10000.0, 20000.0], "outputs": [
+        {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": [w10, w20]}},
+        {"id": "p1", "quantity": "polar_pressure"}]}
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(captured))
+
+    def rows(frequencies):
+        request = benchmark.system_request(path, "cpu", "float64", frequencies)
+        assert request["frequencies_hz"] == frequencies
+        return request["outputs"][0]["options"]["excitation_weights_sweep"]
+
+    assert rows([20000.0, 20000.0]) == [w20, w20]  # warm-up of a single-frequency run
+    assert rows([20000.0]) == [w20]
+    assert rows([10000.0, 20000.0]) == [w10, w20]
+    with pytest.raises(ValueError):
+        rows([15000.0])  # no captured weights for an uncaptured frequency
+
+
+def test_weight_rows_keep_sweep_positions_and_prefer_exact_matches(tmp_path):
+    a, b = [{"real": 1.0}, {"real": 0.0}], [{"real": 0.0}, {"real": 1.0}]
+
+    def request(frequencies, sweep):
+        path = tmp_path / "request.json"
+        path.write_text(json.dumps({"frequencies_hz": frequencies, "outputs": [
+            {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": sweep}}]}))
+        return path
+
+    def rows(path, frequencies, indices=None):
+        built = benchmark.system_request(path, "cpu", "float64", frequencies, indices)
+        return built["outputs"][0]["options"]["excitation_weights_sweep"]
+
+    # Unchanged sweep with a repeated frequency: every position keeps its own excitation.
+    repeated = request([10000.0, 20000.0, 20000.0], [[], a, b])
+    captured = json.loads(repeated.read_text())
+    positions = benchmark.weight_row_indices(captured, [10000.0, 20000.0, 20000.0])
+    assert positions == [0, 1, 2]
+    assert rows(repeated, [10000.0, 20000.0, 20000.0], positions) == [[], a, b]
+    assert rows(repeated, [10000.0, 20000.0, 20000.0]) == [[], a, b]
+    assert rows(repeated, [20000.0, 20000.0], [positions[1], positions[2]]) == [a, b]  # warm-up subset
+    with pytest.raises(ValueError):
+        rows(repeated, [20000.0])  # two positions, two different rows: refuse rather than guess
+    with pytest.raises(ValueError):
+        rows(repeated, [20000.0], [0])  # an explicit position must hold that frequency
+
+    # Exact match behind a close neighbour wins.
+    near = request([10000.0, 20000.00001, 20000.0], [[], a, []])
+    assert rows(near, [20000.0]) == [[]]
+    assert rows(near, [20000.00001]) == [a]
+
+    # Equal rows at several positions are not ambiguous.
+    same = request([10000.0, 20000.0, 20000.0], [[], a, a])
+    assert rows(same, [20000.0]) == [a]
+
+
+def test_weight_rows_reordered_close_sweep_uses_exact_matching(tmp_path):
+    """Regression (review of PR #33): an equally long but changed list of close frequencies
+    must not be taken for the unchanged sweep."""
+    import itertools
+
+    a, b = [{"real": 1.0}, {"real": 0.0}], [{"real": 0.0}, {"real": 1.0}]
+    captured_hz = [10000.0, 20000.00001, 20000.0]
+    by_frequency = {10000.0: [], 20000.00001: a, 20000.0: b}
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps({"frequencies_hz": captured_hz, "outputs": [
+        {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": [[], a, b]}}]}))
+
+    built = benchmark.system_request(path, "cpu", "float64", [10000.0, 20000.0, 20000.00001])
+    assert built["outputs"][0]["options"]["excitation_weights_sweep"] == [[], b, a]
+
+    for chosen in itertools.product(captured_hz, repeat=3):
+        chosen = list(chosen)
+        built = benchmark.system_request(path, "cpu", "float64", chosen)
+        assert built["outputs"][0]["options"]["excitation_weights_sweep"] == [by_frequency[f] for f in chosen]
