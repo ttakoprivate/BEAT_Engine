@@ -36,8 +36,12 @@ REQUEST = {"excitation_port_ids": ["e1", "e2"],
 
 
 def run(tmp, name, f, polar=POLAR, current=CURRENT, precision="float64", solver=None, peak=1000.0,
-        backend="cpu", commit="af4db57", current_shape=(2,), polar_shape=(2, 4)):
-    diag = {} if solver is None else {"coupled_bem_solver": solver}
+        backend="cpu", commit="af4db57", current_shape=(2,), polar_shape=(2, 4), effective=None, extra=None):
+    # effective: (bem_backend, precision) in the row diagnostics; default as requested, () omits them.
+    effective = (backend, precision) if effective is None else effective
+    diag = dict(zip(("bem_backend", "precision"), effective))
+    if solver is not None:
+        diag["coupled_bem_solver"] = solver
     record = {
         "commit": commit,
         "backend": backend,
@@ -50,6 +54,7 @@ def run(tmp, name, f, polar=POLAR, current=CURRENT, precision="float64", solver=
         "outputs": {
             f"polar_pressure:p1@0:{f!r}": pack(polar, list(polar_shape)),
             f"voice_coil_current:c1@0:{f!r}": pack(current, list(current_shape)),
+            **{f"{name}@0:{f!r}": pack(values, list(shape)) for name, (values, shape) in (extra or {}).items()},
         },
     }
     (tmp / f"{name}_{f:g}.json").write_text(json.dumps(record))
@@ -235,3 +240,61 @@ def test_runner_passes_the_summary_exit_code(tmp_path, failed, bound, expected):
         env["COMPLEX_BOUND"] = "1e-3"
     done = subprocess.run(["bash", "-c", prelude + tail], env=env, capture_output=True, text=True)
     assert done.returncode == expected, done.stdout + done.stderr
+
+
+# Regression tests for the ChatGPT review of 5a39c27 (PR #33).
+def test_effective_backend_and_precision_come_from_the_row_diagnostics(tmp_path):
+    full(tmp_path, dense32={"effective": ("cpu", "float64")})  # header metal/float32, ran cpu/float64
+    assert code(tmp_path, *OK) == 1
+    full(tmp_path, effective=("cpu", "float32"))  # H-matrix run effectively in Float32
+    assert code(tmp_path, *OK) == 1
+    for role in ("ref64", "hmat", "dense32"):
+        full(tmp_path, **({"effective": ()} if role == "hmat" else {role: {"effective": ()}}))
+        assert code(tmp_path, *OK) == 1, role  # missing evidence never accepts
+
+
+POINTS = [[0.0, 0.0, 1.0], [0.0, 0.5, 1.0], [0.5, 0.0, 1.0]]
+FIELD = [1.0, 0.5j, 0.2, -0.3, 0.1j, 0.8]  # 2 excitations x 3 points
+
+
+def exterior(tmp, options, values, shape, ref_values=None, ref_shape=None, output_id="far"):
+    name = f"exterior_pressure:{output_id}"
+    ref = {name: (ref_values or values, ref_shape or shape)}
+    full(tmp, ref64={"extra": ref}, extra={name: (values, shape)})
+    request = {**REQUEST, "outputs": REQUEST["outputs"] + [
+        {"id": output_id, "quantity": "exterior_pressure", "options": {"points_m": POINTS, **options}}]}
+    return code(tmp, *OK, request=request)
+
+
+def test_exterior_pressure_checks_excitation_and_observation_axes(tmp_path):
+    assert exterior(tmp_path, {}, FIELD, (2, 3)) == 0
+    assert exterior(tmp_path, {}, FIELD[:2], (2, 1)) == 1  # three points requested, one returned
+    assert exterior(tmp_path, {}, FIELD[:3], (1, 3)) == 1  # two excitations requested, one returned
+
+
+def test_weighted_exterior_pressure_has_only_the_observation_axis(tmp_path):
+    weights = {"excitation_weights": [{"real": 1.0}, {"real": 0.5}]}
+    assert exterior(tmp_path, weights, [0.3, 0.3, 0.3], (3,)) == 0
+    assert exterior(tmp_path, weights, [0.3, 0.3], (2,)) == 1
+    assert exterior(tmp_path, {"excitation_weights_sweep": [[], []]}, [0.3, 0.3, 0.3], (3,)) == 0
+
+
+def test_output_id_containing_at_sign(tmp_path):
+    assert exterior(tmp_path, {}, FIELD, (2, 3), output_id="probe@far") == 0
+    worse = list(FIELD)
+    worse[0] = 1.0 * 10 ** (0.2 / 20)
+    assert exterior(tmp_path, {}, worse, (2, 3), ref_values=FIELD, output_id="probe@far") == 1
+
+
+@pytest.mark.parametrize("tolerance", ["nan", "inf", "-1", "x", ""])
+def test_zero_tolerance_must_be_finite_and_non_negative(tmp_path, tolerance):
+    full(tmp_path)
+    with pytest.raises(SystemExit) as error:
+        code(tmp_path, "--complex-bound", "1e-3", "--zero-abs-tolerance", f"polar_pressure={tolerance}")
+    assert error.value.code == 1  # usage error: NOT ACCEPTED, never 0 and never UNDECIDED (2)
+
+
+def test_nan_zero_tolerance_cannot_accept_through_evaluate(tmp_path):
+    full(tmp_path)
+    report = load().evaluate(tmp_path, [10000.0, 20000.0], 1e-3, {"polar_pressure": float("nan")}, REQUEST)
+    assert report["failures"]

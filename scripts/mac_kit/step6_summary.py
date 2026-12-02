@@ -12,10 +12,13 @@ RESULT_DIR holds benchmark_worker.py run JSONs, one worker process per configura
 Criteria per frequency (docs/ROADMAP.md, step 6 and the owner's threshold of 29.11.2026):
   * comparison identity: all three runs are single-frequency runs at that frequency from the same
     commit (and --commit, if given) and the same case; ref64 is cpu/float64/dense, hmat is
-    cpu/float64/hmatrix, dense32 is metal/float32/dense;
+    cpu/float64/hmatrix, dense32 is metal/float32/dense, both as requested (worker header) and as
+    effectively run (row diagnostics bem_backend/precision; missing counts as a mismatch);
   * completeness: every output named in the captured request (--request) is present in the reference
     and the H-matrix run with the same shape and at least one value, every curve has at least one
-    point, and outputs whose first axis is the excitation have one row per requested excitation.
+    point, and outputs whose first axis is the excitation have one row per requested excitation;
+    exterior pressure has [excitation, observation] (unweighted) or [observation] (weighted) with one
+    observation per requested point (options.points_m).
     Without --request completeness is not established and the result is undecided;
   * every output of the reference is present in the H-matrix run with the same shape, all finite;
   * per output and curve (index of all axes but the last; a 1-D output is judged value by value,
@@ -106,7 +109,7 @@ def compare_curve(cand, ref, zero_tol, complex_bound=None):
         row[key] = max(row[key], db)
     failed = (row["db_main"] > MAIN_DB or row["db_null"] > NULL_DB
               or (complex_bound is not None and row["rel"] > complex_bound)
-              or (row["zero_abs"] is not None and zero_tol is not None and row["zero_abs"] > zero_tol))
+              or (row["zero_abs"] is not None and zero_tol is not None and not row["zero_abs"] <= zero_tol))
     undecided = row["zero_abs"] is not None and zero_tol is None
     row["status"] = "fail" if failed else "undecided" if undecided else "pass"
     return row
@@ -146,7 +149,12 @@ def check_identity(tag, f, runs, commit, report):
         if not at_f:
             report["failures"].append(f"{tag} Hz: {name} is not a single-frequency run at {tag} Hz")
             continue
-        solver = (rows[0].get("diagnostics") or {}).get("coupled_bem_solver")
+        diagnostics = rows[0].get("diagnostics") or {}
+        effective = (diagnostics.get("bem_backend"), diagnostics.get("precision"))
+        if effective != (backend, precision):
+            report["failures"].append(f"{tag} Hz: {name} effectively ran {effective[0]}/{effective[1]} "
+                                      f"(row diagnostics), not {backend}/{precision}")
+        solver = diagnostics.get("coupled_bem_solver")
         if solver not in solvers:
             report["failures"].append(f"{tag} Hz: {name} ran coupled_bem_solver={solver!r}, not {solvers[-1]!r}")
     for field in ("commit", "case"):
@@ -161,9 +169,33 @@ def check_identity(tag, f, runs, commit, report):
 
 
 def requested_outputs(request):
-    """{"quantity:id": quantity} and the number of excitations named in a captured request."""
-    outputs = {f"{o['quantity']}:{o['id']}": o["quantity"] for o in request.get("outputs") or []}
+    """{"quantity:id": output spec} and the number of excitations named in a captured request."""
+    outputs = {f"{o['quantity']}:{o['id']}": o for o in request.get("outputs") or []}
     return outputs, len(request.get("excitation_port_ids") or [])
+
+
+def output_name(key):
+    """"quantity:id" of a worker output key "quantity:id@index:frequency" (ids may contain @)."""
+    return key.rsplit("@", 1)[0]
+
+
+def shape_problem(quantity, spec, shape, excitations):
+    """Why `shape` does not fit the request (None if it does), per the driver's quantity_wire axes."""
+    options = (spec or {}).get("options") or {}
+    points = options.get("points_m")
+    n_points = len(points) if isinstance(points, list) else None
+    if quantity == "exterior_pressure" and ("excitation_weights" in options or "excitation_weights_sweep" in options):
+        expected = [n_points]  # weighted synthesis: axis "observation" only
+        return None if n_points is not None and shape == expected else f"expected [observation] = {expected}"
+    if quantity == "exterior_pressure":
+        expected = [excitations, n_points]
+        return None if n_points is not None and shape == expected else f"expected [excitation, observation] = {expected}"
+    if quantity == "interface_radiated_pressure":
+        ok = n_points is not None and len(shape) == 3 and shape[0] == excitations and shape[-1] == n_points
+        return None if ok else f"expected [excitation={excitations}, radiation_source, observation={n_points}]"
+    if quantity in EXCITATION_LEADING and shape[:1] != [excitations]:
+        return f"no row per requested excitation ({excitations})"
+    return None
 
 
 def evaluate(res, freqs, complex_bound, zero_tol, request=None, commit=None):
@@ -190,7 +222,7 @@ def evaluate(res, freqs, complex_bound, zero_tol, request=None, commit=None):
         if not ref_out:
             report["failures"].append(f"{tag} Hz: reference has no outputs")
         for name, outputs in (("reference", ref_out), ("H-matrix run", cand_out)):
-            have = {k.split("@", 1)[0] for k in outputs}
+            have = {output_name(k) for k in outputs}
             lacking = sorted(set(wanted) - have)
             if lacking:
                 report["failures"].append(f"{tag} Hz: {name} lacks requested outputs {lacking}")
@@ -211,12 +243,13 @@ def evaluate(res, freqs, complex_bound, zero_tol, request=None, commit=None):
             if not rvals or not curves(rshape, rvals):
                 report["failures"].append(f"{tag} Hz: {key}: no values (shape {rshape})")
                 continue
-            if request is not None and quantity in EXCITATION_LEADING and rshape[:1] != [excitations]:
-                report["failures"].append(f"{tag} Hz: {key}: shape {rshape} has no row per requested "
-                                          f"excitation ({excitations})")
+            problem = shape_problem(quantity, wanted.get(output_name(key)), rshape, excitations) \
+                if request is not None else None
+            if problem:
+                report["failures"].append(f"{tag} Hz: {key}: shape {rshape} does not fit the request: {problem}")
             for (label, rc), (_, cc) in zip(curves(rshape, rvals), curves(cshape, cvals)):
                 row = compare_curve(cc, rc, zero_tol.get(quantity), complex_bound)
-                row.update(output=key.split("@", 1)[0], curve=label)
+                row.update(output=output_name(key), curve=label)
                 entry["rows"].append(row)
                 if row["status"] != "pass":
                     report["failures" if row["status"] == "fail" else "undecided"].append(
@@ -248,8 +281,16 @@ def evaluate(res, freqs, complex_bound, zero_tol, request=None, commit=None):
     return report
 
 
+class Parser(argparse.ArgumentParser):
+    """Usage errors exit 1 (NOT ACCEPTED), never 2, which the runner reads as UNDECIDED."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(1, f"{self.prog}: error: {message}\n")
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("result_dir", type=Path)
     parser.add_argument("--request", type=Path, help="captured request (h343_request.json) for completeness")
     parser.add_argument("--commit", help="commit all runs must come from (the runner's worktree)")
@@ -261,8 +302,14 @@ def main(argv=None):
     freqs = [float(x) for x in args.frequencies.replace(" ", ",").split(",") if x]
     zero_tol = {}
     for item in args.zero_abs_tolerance:
-        name, _, value = item.partition("=")
-        zero_tol[name] = float(value)
+        name, sep, value = item.partition("=")
+        try:
+            tolerance = float(value)
+        except ValueError:
+            tolerance = math.nan
+        if not name or not sep or not (math.isfinite(tolerance) and tolerance >= 0):
+            parser.error(f"--zero-abs-tolerance {item!r}: expected QUANTITY=VALUE with a finite VALUE >= 0")
+        zero_tol[name] = tolerance
     if args.complex_bound is not None and not (math.isfinite(args.complex_bound) and args.complex_bound > 0):
         parser.error("--complex-bound must be a positive finite number")
     request = None
