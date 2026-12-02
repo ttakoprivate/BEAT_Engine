@@ -163,8 +163,60 @@ def source_request(mesh: Path, backend: str, frequencies, scale: float, tag: int
     }
 
 
-def select_weight_rows(request: dict, frequencies) -> None:
-    """Keep excitation_weights_sweep rows aligned with the chosen frequencies (one row each, duplicates included)."""
+def _weight_sweeps(request: dict) -> list:
+    return [
+        (output.get("options") or {}).get("excitation_weights_sweep")
+        for output in request.get("outputs") or []
+        if (output.get("options") or {}).get("excitation_weights_sweep")
+    ]
+
+
+def weight_row_indices(request: dict, frequencies) -> list | None:
+    """Captured sweep position whose excitation_weights_sweep row each chosen frequency takes.
+
+    The Julia driver reads the rows by position in the sweep (BeatEngineCompiledDriver.jl), so an
+    unchanged sweep keeps its positions, duplicates included. For a subset, an exact frequency match
+    wins over a merely close one; several candidate positions with different rows are refused
+    (pass the indices explicitly). None when no output has a weight sweep."""
+    sweeps = _weight_sweeps(request)
+    if not sweeps:
+        return None
+    captured = [float(g) for g in request.get("frequencies_hz") or []]
+    for sweep in sweeps:
+        if len(sweep) != len(captured):
+            raise ValueError("excitation_weights_sweep does not match the captured frequencies")
+    chosen = [float(f) for f in frequencies]
+    if len(chosen) == len(captured) and all(
+        math.isclose(g, f, rel_tol=1e-9, abs_tol=1e-6) for g, f in zip(captured, chosen)
+    ):
+        return list(range(len(chosen)))
+    indices = []
+    for f in chosen:
+        candidates = [i for i, g in enumerate(captured) if g == f] or [
+            i for i, g in enumerate(captured) if math.isclose(g, f, rel_tol=1e-9, abs_tol=1e-6)
+        ]
+        if not candidates:
+            raise ValueError(f"no excitation_weights_sweep row for {f:g} Hz in the request")
+        if any(len({json.dumps(sweep[i], sort_keys=True) for i in candidates}) > 1 for sweep in sweeps):
+            raise ValueError(
+                f"{f:g} Hz matches sweep positions {candidates} with different excitation weights; "
+                "the position must be given explicitly"
+            )
+        indices.append(candidates[0])
+    return indices
+
+
+def select_weight_rows(request: dict, frequencies, indices=None) -> None:
+    """Keep excitation_weights_sweep rows aligned with the chosen frequencies (one row each, duplicates included).
+
+    `indices` are the captured sweep positions of `frequencies`; without them they are resolved by
+    weight_row_indices."""
+    if not _weight_sweeps(request):
+        return
+    if indices is None:
+        indices = weight_row_indices(request, frequencies)
+    if len(indices) != len(frequencies):
+        raise ValueError("one captured sweep position per chosen frequency is required")
     captured = request.get("frequencies_hz") or []
     for output in request.get("outputs") or []:
         options = output.get("options") or {}
@@ -174,17 +226,18 @@ def select_weight_rows(request: dict, frequencies) -> None:
         if len(sweep) != len(captured):
             raise ValueError(f"{output.get('id')}: excitation_weights_sweep does not match the captured frequencies")
         rows = []
-        for f in frequencies:
-            index = next((i for i, g in enumerate(captured) if math.isclose(float(g), float(f), rel_tol=1e-9, abs_tol=1e-6)), None)
-            if index is None:
-                raise ValueError(f"{output.get('id')}: no excitation_weights_sweep row for {f:g} Hz in the request")
+        for f, index in zip(frequencies, indices):
+            if not 0 <= index < len(captured) or not math.isclose(
+                float(captured[index]), float(f), rel_tol=1e-9, abs_tol=1e-6
+            ):
+                raise ValueError(f"{output.get('id')}: sweep position {index} is not {f:g} Hz in the request")
             rows.append(sweep[index])
         options["excitation_weights_sweep"] = rows
 
 
-def system_request(path: Path, backend: str, precision: str, frequencies):
+def system_request(path: Path, backend: str, precision: str, frequencies, indices=None):
     request = json.loads(path.read_text())
-    select_weight_rows(request, frequencies)
+    select_weight_rows(request, frequencies, indices)
     request["frequencies_hz"] = frequencies
     request.setdefault("solver_options", {}).update({"bem_backend": backend, "precision": precision})
     return request
@@ -272,10 +325,12 @@ def main():
         paths = type(cpu)(**{**cpu.__dict__, "project": Path(cpu.root) / f"julia_{args.backend}"})
     if args.request:
         script = paths.system_solver
-        build = lambda f: system_request(args.request, args.backend, args.precision, f)  # noqa: E731
+        positions = weight_row_indices(json.loads(args.request.read_text()), args.frequencies)
+        build = lambda f, i: system_request(args.request, args.backend, args.precision, f, i)  # noqa: E731
     else:
         script = paths.source_solver
-        build = lambda f: source_request(args.mesh.resolve(), args.backend, f, args.scale, args.tag)  # noqa: E731
+        positions = None
+        build = lambda f, i: source_request(args.mesh.resolve(), args.backend, f, args.scale, args.tag)  # noqa: E731
 
     root = Path(paths.root)
     commit = subprocess.run(
@@ -295,15 +350,15 @@ def main():
                 "metal", {"available": True, "reason": "", "phasor_conventions": ["exp(-i omega t)"]}
             )
         freqs = list(args.frequencies)
-        warmup_s, _ = submit(
-            worker, build([freqs[len(freqs) // 4], freqs[3 * len(freqs) // 4]]), scratch / "warmup.json"
-        )
+        picks = [len(freqs) // 4, 3 * len(freqs) // 4]
+        warm = None if positions is None else [positions[k] for k in picks]
+        warmup_s, _ = submit(worker, build([freqs[k] for k in picks], warm), scratch / "warmup.json")
         sweeps = []
         for repeat in range(args.repeats):
             memory = PeakMemory(worker._process.pid)
             before_mb = memory.current_mb()
             with memory:
-                wall_s, rows = submit(worker, build(freqs), scratch / f"sweep_{repeat + 1}.json")
+                wall_s, rows = submit(worker, build(freqs, positions), scratch / f"sweep_{repeat + 1}.json")
             sweeps.append((wall_s, rows, before_mb, memory.peak_mb))
     finally:
         worker.terminate()

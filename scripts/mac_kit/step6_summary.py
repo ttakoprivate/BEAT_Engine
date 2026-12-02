@@ -191,13 +191,19 @@ def selected_weights(options, freq, request_freqs):
     freqs = request_freqs if isinstance(request_freqs, list) else []
     if len(sweep) != len(freqs):
         return None, f"excitation_weights_sweep has {len(sweep)} rows for {len(freqs)} requested frequencies"
-    for index, g in enumerate(freqs):
-        try:
-            if math.isclose(float(g), freq, rel_tol=1e-9, abs_tol=1e-6):
-                return list(sweep[index] or []), None
-        except (TypeError, ValueError):
-            break
-    return None, f"no excitation_weights_sweep row for {freq:g} Hz in the captured request"
+    try:
+        captured = [float(g) for g in freqs]
+    except (TypeError, ValueError):
+        return None, "frequencies_hz of the captured request are not numbers"
+    # Same rule as benchmark_worker.weight_row_indices for a single-frequency run: an exact match
+    # wins over a close one; candidate positions with different rows cannot be told apart.
+    candidates = [i for i, g in enumerate(captured) if g == freq] or [
+        i for i, g in enumerate(captured) if math.isclose(g, freq, rel_tol=1e-9, abs_tol=1e-6)]
+    if not candidates:
+        return None, f"no excitation_weights_sweep row for {freq:g} Hz in the captured request"
+    if len({json.dumps(sweep[i], sort_keys=True) for i in candidates}) > 1:
+        return None, f"{freq:g} Hz matches sweep positions {candidates} with different excitation weights"
+    return list(sweep[candidates[0]] or []), None
 
 
 def shape_problem(quantity, spec, shape, excitations, freq=None, request_freqs=None):

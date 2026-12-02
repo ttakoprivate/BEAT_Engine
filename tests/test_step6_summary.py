@@ -299,6 +299,22 @@ def test_weight_sweep_shape_is_taken_per_frequency(tmp_path):
     assert code(tmp_path, *OK, request=no_freqs) == 1  # sweep row cannot be told: never accepts
 
 
+def test_weight_row_prefers_exact_frequency_and_refuses_ambiguous_rows(tmp_path):
+    name = "exterior_pressure:far"
+    weights = [{"real": 1.0}, {"real": 0.0}]
+    near = {**exterior_request({"excitation_weights_sweep": [[], weights, []]}),
+            "frequencies_hz": [10000.0, 20000.00001, 20000.0]}
+    unweighted, weighted = {name: (FIELD, (2, 3))}, {name: ([0.3, 0.3, 0.3], (3,))}
+    full(tmp_path, freqs=(10000.0, 20000.0), ref64={"extra": unweighted}, extra=unweighted)
+    assert code(tmp_path, *OK, request=near) == 0  # 20000 Hz is the exact third position: [excitation, observation]
+    full(tmp_path, freqs=(20000.0,), ref64={"extra": weighted}, extra=weighted)
+    assert code(tmp_path, *OK, request=near) == 1  # the close neighbour's weighted row is not the driver's
+    other = [{"real": 0.0}, {"real": 1.0}]
+    repeated = {**exterior_request({"excitation_weights_sweep": [[], weights, other]}),
+                "frequencies_hz": [10000.0, 20000.0, 20000.0]}
+    assert code(tmp_path, *OK, request=repeated) == 1  # two different rows for 20000 Hz: never accepted
+
+
 def test_output_id_containing_at_sign(tmp_path):
     assert exterior(tmp_path, {}, FIELD, (2, 3), output_id="probe@far") == 0
     worse = list(FIELD)

@@ -274,3 +274,39 @@ def test_system_request_selects_weight_rows_for_the_chosen_frequencies(tmp_path)
     assert rows([10000.0, 20000.0]) == [w10, w20]
     with pytest.raises(ValueError):
         rows([15000.0])  # no captured weights for an uncaptured frequency
+
+
+def test_weight_rows_keep_sweep_positions_and_prefer_exact_matches(tmp_path):
+    a, b = [{"real": 1.0}, {"real": 0.0}], [{"real": 0.0}, {"real": 1.0}]
+
+    def request(frequencies, sweep):
+        path = tmp_path / "request.json"
+        path.write_text(json.dumps({"frequencies_hz": frequencies, "outputs": [
+            {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": sweep}}]}))
+        return path
+
+    def rows(path, frequencies, indices=None):
+        built = benchmark.system_request(path, "cpu", "float64", frequencies, indices)
+        return built["outputs"][0]["options"]["excitation_weights_sweep"]
+
+    # Unchanged sweep with a repeated frequency: every position keeps its own excitation.
+    repeated = request([10000.0, 20000.0, 20000.0], [[], a, b])
+    captured = json.loads(repeated.read_text())
+    positions = benchmark.weight_row_indices(captured, [10000.0, 20000.0, 20000.0])
+    assert positions == [0, 1, 2]
+    assert rows(repeated, [10000.0, 20000.0, 20000.0], positions) == [[], a, b]
+    assert rows(repeated, [10000.0, 20000.0, 20000.0]) == [[], a, b]
+    assert rows(repeated, [20000.0, 20000.0], [positions[1], positions[2]]) == [a, b]  # warm-up subset
+    with pytest.raises(ValueError):
+        rows(repeated, [20000.0])  # two positions, two different rows: refuse rather than guess
+    with pytest.raises(ValueError):
+        rows(repeated, [20000.0], [0])  # an explicit position must hold that frequency
+
+    # Exact match behind a close neighbour wins.
+    near = request([10000.0, 20000.00001, 20000.0], [[], a, []])
+    assert rows(near, [20000.0]) == [[]]
+    assert rows(near, [20000.00001]) == [a]
+
+    # Equal rows at several positions are not ambiguous.
+    same = request([10000.0, 20000.0, 20000.0], [[], a, a])
+    assert rows(same, [20000.0]) == [a]
