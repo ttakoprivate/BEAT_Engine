@@ -163,8 +163,28 @@ def source_request(mesh: Path, backend: str, frequencies, scale: float, tag: int
     }
 
 
+def select_weight_rows(request: dict, frequencies) -> None:
+    """Keep excitation_weights_sweep rows aligned with the chosen frequencies (one row each, duplicates included)."""
+    captured = request.get("frequencies_hz") or []
+    for output in request.get("outputs") or []:
+        options = output.get("options") or {}
+        sweep = options.get("excitation_weights_sweep")
+        if not sweep:
+            continue
+        if len(sweep) != len(captured):
+            raise ValueError(f"{output.get('id')}: excitation_weights_sweep does not match the captured frequencies")
+        rows = []
+        for f in frequencies:
+            index = next((i for i, g in enumerate(captured) if math.isclose(float(g), float(f), rel_tol=1e-9, abs_tol=1e-6)), None)
+            if index is None:
+                raise ValueError(f"{output.get('id')}: no excitation_weights_sweep row for {f:g} Hz in the request")
+            rows.append(sweep[index])
+        options["excitation_weights_sweep"] = rows
+
+
 def system_request(path: Path, backend: str, precision: str, frequencies):
     request = json.loads(path.read_text())
+    select_weight_rows(request, frequencies)
     request["frequencies_hz"] = frequencies
     request.setdefault("solver_options", {}).update({"bem_backend": backend, "precision": precision})
     return request

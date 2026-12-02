@@ -261,9 +261,12 @@ def exterior(tmp, options, values, shape, ref_values=None, ref_shape=None, outpu
     name = f"exterior_pressure:{output_id}"
     ref = {name: (ref_values or values, ref_shape or shape)}
     full(tmp, ref64={"extra": ref}, extra={name: (values, shape)})
-    request = {**REQUEST, "outputs": REQUEST["outputs"] + [
+    return code(tmp, *OK, request=exterior_request(options, output_id))
+
+
+def exterior_request(options, output_id="far"):
+    return {**REQUEST, "frequencies_hz": [10000.0, 20000.0], "outputs": REQUEST["outputs"] + [
         {"id": output_id, "quantity": "exterior_pressure", "options": {"points_m": POINTS, **options}}]}
-    return code(tmp, *OK, request=request)
 
 
 def test_exterior_pressure_checks_excitation_and_observation_axes(tmp_path):
@@ -276,7 +279,24 @@ def test_weighted_exterior_pressure_has_only_the_observation_axis(tmp_path):
     weights = {"excitation_weights": [{"real": 1.0}, {"real": 0.5}]}
     assert exterior(tmp_path, weights, [0.3, 0.3, 0.3], (3,)) == 0
     assert exterior(tmp_path, weights, [0.3, 0.3], (2,)) == 1
-    assert exterior(tmp_path, {"excitation_weights_sweep": [[], []]}, [0.3, 0.3, 0.3], (3,)) == 0
+    # An empty selected row means per-excitation pressures [excitation, observation], as in the driver.
+    assert exterior(tmp_path, {"excitation_weights": []}, [0.3, 0.3, 0.3], (3,)) == 1
+    assert exterior(tmp_path, {"excitation_weights_sweep": [[], []]}, [0.3, 0.3, 0.3], (3,)) == 1
+    assert exterior(tmp_path, {"excitation_weights_sweep": [[], []]}, FIELD, (2, 3)) == 0
+
+
+def test_weight_sweep_shape_is_taken_per_frequency(tmp_path):
+    name = "exterior_pressure:far"
+    unweighted, weighted = {name: (FIELD, (2, 3))}, {name: ([0.3, 0.3, 0.3], (3,))}
+    full(tmp_path, freqs=(10000.0,), ref64={"extra": unweighted}, extra=unweighted)
+    full(tmp_path, freqs=(20000.0,), ref64={"extra": weighted}, extra=weighted)
+    mixed = {"excitation_weights_sweep": [[], [{"real": 1.0}, {"real": 0.5}]]}
+    assert code(tmp_path, *OK, request=exterior_request(mixed)) == 0
+    swapped = {"excitation_weights_sweep": [[{"real": 1.0}, {"real": 0.5}], []]}
+    assert code(tmp_path, *OK, request=exterior_request(swapped)) == 1
+    no_freqs = {**exterior_request(mixed)}
+    del no_freqs["frequencies_hz"]
+    assert code(tmp_path, *OK, request=no_freqs) == 1  # sweep row cannot be told: never accepts
 
 
 def test_output_id_containing_at_sign(tmp_path):

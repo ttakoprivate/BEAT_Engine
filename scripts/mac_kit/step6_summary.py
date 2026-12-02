@@ -179,12 +179,37 @@ def output_name(key):
     return key.rsplit("@", 1)[0]
 
 
-def shape_problem(quantity, spec, shape, excitations):
+def selected_weights(options, freq, request_freqs):
+    """Excitation weights the driver uses for `freq` (BeatEngineCompiledDriver exterior_pressure).
+
+    A non-empty excitation_weights_sweep selects the row of the requested frequency, otherwise
+    excitation_weights applies. An empty selection means per-excitation pressures. Returns
+    (weights, None) or (None, reason) when the row cannot be told from the captured request."""
+    sweep = options.get("excitation_weights_sweep") or []
+    if not sweep:
+        return list(options.get("excitation_weights") or []), None
+    freqs = request_freqs if isinstance(request_freqs, list) else []
+    if len(sweep) != len(freqs):
+        return None, f"excitation_weights_sweep has {len(sweep)} rows for {len(freqs)} requested frequencies"
+    for index, g in enumerate(freqs):
+        try:
+            if math.isclose(float(g), freq, rel_tol=1e-9, abs_tol=1e-6):
+                return list(sweep[index] or []), None
+        except (TypeError, ValueError):
+            break
+    return None, f"no excitation_weights_sweep row for {freq:g} Hz in the captured request"
+
+
+def shape_problem(quantity, spec, shape, excitations, freq=None, request_freqs=None):
     """Why `shape` does not fit the request (None if it does), per the driver's quantity_wire axes."""
     options = (spec or {}).get("options") or {}
     points = options.get("points_m")
     n_points = len(points) if isinstance(points, list) else None
-    if quantity == "exterior_pressure" and ("excitation_weights" in options or "excitation_weights_sweep" in options):
+    if quantity == "exterior_pressure":
+        weights, reason = selected_weights(options, freq, request_freqs)
+        if reason:
+            return reason
+    if quantity == "exterior_pressure" and weights:
         expected = [n_points]  # weighted synthesis: axis "observation" only
         return None if n_points is not None and shape == expected else f"expected [observation] = {expected}"
     if quantity == "exterior_pressure":
@@ -243,8 +268,8 @@ def evaluate(res, freqs, complex_bound, zero_tol, request=None, commit=None):
             if not rvals or not curves(rshape, rvals):
                 report["failures"].append(f"{tag} Hz: {key}: no values (shape {rshape})")
                 continue
-            problem = shape_problem(quantity, wanted.get(output_name(key)), rshape, excitations) \
-                if request is not None else None
+            problem = shape_problem(quantity, wanted.get(output_name(key)), rshape, excitations,
+                                    f, request.get("frequencies_hz")) if request is not None else None
             if problem:
                 report["failures"].append(f"{tag} Hz: {key}: shape {rshape} does not fit the request: {problem}")
             for (label, rc), (_, cc) in zip(curves(rshape, rvals), curves(cshape, cvals)):

@@ -254,3 +254,23 @@ def test_cli_labels_memory_and_does_not_mix_measurements(tmp_path, monkeypatch, 
         else:
             assert "working_set; worker_process; sampled_within_sweep" in output
             assert "dedicated GPU: not_measured" in output
+
+
+def test_system_request_selects_weight_rows_for_the_chosen_frequencies(tmp_path):
+    w10, w20 = [{"real": 1.0}], [{"real": 0.5, "imag": 0.2}]
+    captured = {"frequencies_hz": [10000.0, 20000.0], "outputs": [
+        {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": [w10, w20]}},
+        {"id": "p1", "quantity": "polar_pressure"}]}
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(captured))
+
+    def rows(frequencies):
+        request = benchmark.system_request(path, "cpu", "float64", frequencies)
+        assert request["frequencies_hz"] == frequencies
+        return request["outputs"][0]["options"]["excitation_weights_sweep"]
+
+    assert rows([20000.0, 20000.0]) == [w20, w20]  # warm-up of a single-frequency run
+    assert rows([20000.0]) == [w20]
+    assert rows([10000.0, 20000.0]) == [w10, w20]
+    with pytest.raises(ValueError):
+        rows([15000.0])  # no captured weights for an uncaptured frequency
