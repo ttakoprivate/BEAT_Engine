@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-mx62ue43-avalmf3wxtg",
-    "acquired_at": "2026-12-02T12:03:21.459Z",
-    "expires_at": "2026-12-02T13:33:21.459Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 73
   },
   "last_completed_run": {
-    "id": "work-mx5yftbt-38icq0kxjj4",
-    "started_at": "2026-12-02T10:00:02.873Z",
-    "completed_at": "2026-12-02T10:04:43.948Z",
-    "status": "requested_step6_weight_projection_fix",
+    "id": "work-mx62ue43-avalmf3wxtg",
+    "started_at": "2026-12-02T12:03:21.459Z",
+    "completed_at": "2026-12-02T12:06:25.568Z",
+    "status": "requested_sweep_slot_identity_fix",
     "source_commit": "521cb167c04d9e72efb827f84a05952269c2b918",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -45,7 +45,7 @@
       "30": "e1986368b6f54a7e5c7ecfca4b11b7bb11a6b023",
       "31": "a25ea41c928ed321864c60a5ccafc3e140389813",
       "32": "b86e78ef86e083969f635f7708f84153cab524c2",
-      "33": "868c3e4fa16a6387454465ea45f5a319b9b67e9a",
+      "33": "c2c2e0263ca5265b67d5b6b402614e56b91b174a",
       "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
       "memory-fork": "521cb167c04d9e72efb827f84a05952269c2b918"
     },
@@ -54,11 +54,11 @@
     "actions": [
       {
         "pr": 33,
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/33#pullrequestreview-6148648777",
-        "commit": "868c3e4fa16a6387454465ea45f5a319b9b67e9a"
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/33#pullrequestreview-6150362355",
+        "commit": "c2c2e0263ca5265b67d5b6b402614e56b91b174a"
       }
     ],
-    "evidence": "283 passed, 1 Windows-only skip; 27 focused passed; ruff and bash -n passed. Six synthetic shape cases: two controls and four counterexamples. Direct warmup and timed request projection reproduced. No real h343 or GPU run.",
+    "evidence": "285 passed, 1 Windows-only skip; 53 focused passed, 1 skipped. Ruff and bash -n passed. Prior 10/20 kHz cases verified; wrong drive at repeated or near neighboring requested frequencies reproduced with system_request and summary CLI. No real h343 or GPU run.",
     "pending": [
       "Owner merge decision, real h343 Mac CPU measurements at 10 and 20 kHz and separate GPU qualification. #12 awaits VACS sample; other owner merge decisions remain.",
       "PR33 awaits author fixes and independent follow-up on updated head."
