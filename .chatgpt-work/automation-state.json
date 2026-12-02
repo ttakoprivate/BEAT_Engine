@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-mx677rwt-4sk5kh0ffs",
-    "acquired_at": "2026-12-02T14:05:44.334Z",
-    "expires_at": "2026-12-02T15:35:44.334Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 74
   },
   "last_completed_run": {
-    "id": "work-mx62ue43-avalmf3wxtg",
-    "started_at": "2026-12-02T12:03:21.459Z",
-    "completed_at": "2026-12-02T12:06:25.568Z",
-    "status": "requested_sweep_slot_identity_fix",
+    "id": "work-mx677rwt-4sk5kh0ffs",
+    "started_at": "2026-12-02T14:05:44.334Z",
+    "completed_at": "2026-12-02T14:08:49.359Z",
+    "status": "requested_exact_unchanged_sweep_check",
     "source_commit": "521cb167c04d9e72efb827f84a05952269c2b918",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -45,7 +45,7 @@
       "30": "e1986368b6f54a7e5c7ecfca4b11b7bb11a6b023",
       "31": "a25ea41c928ed321864c60a5ccafc3e140389813",
       "32": "b86e78ef86e083969f635f7708f84153cab524c2",
-      "33": "c2c2e0263ca5265b67d5b6b402614e56b91b174a",
+      "33": "ee3aa224e7d3787965209fa998b22fcf5c4705d0",
       "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
       "memory-fork": "521cb167c04d9e72efb827f84a05952269c2b918"
     },
@@ -54,11 +54,11 @@
     "actions": [
       {
         "pr": 33,
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/33#pullrequestreview-6150362355",
-        "commit": "c2c2e0263ca5265b67d5b6b402614e56b91b174a"
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/33#pullrequestreview-6152409061",
+        "commit": "ee3aa224e7d3787965209fa998b22fcf5c4705d0"
       }
     ],
-    "evidence": "285 passed, 1 Windows-only skip; 53 focused passed, 1 skipped. Ruff and bash -n passed. Prior 10/20 kHz cases verified; wrong drive at repeated or near neighboring requested frequencies reproduced with system_request and summary CLI. No real h343 or GPU run.",
+    "evidence": "287 passed, 1 Windows-only skip; 55 focused passed, 1 skipped. Ruff and bash -n passed. Prior counterexamples resolved; 3/27 full-length frequency selections mapped wrong drive rows; suggested exact list equality. No real h343 or GPU run.",
     "pending": [
       "Owner merge decision, real h343 Mac CPU measurements at 10 and 20 kHz and separate GPU qualification. #12 awaits VACS sample; other owner merge decisions remain.",
       "PR33 awaits author fixes and independent follow-up on updated head."
