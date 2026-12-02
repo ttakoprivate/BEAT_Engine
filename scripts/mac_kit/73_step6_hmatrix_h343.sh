@@ -12,6 +12,7 @@
 # sűrű csúcshoz képest. Időadat csak tájékoztató egyszeri mérés, teljesítményállítás nincs.
 # Kilépési kód: 0 elfogadva, 1 hiba vagy részleges futás, 2 eldöntetlen (pl. nincs komplex korlát).
 # Részleges futás: FREQS="10000" ./73_step6_hmatrix_h343.sh (korlátozottként jelölve, kód 1).
+# Tűrések: COMPLEX_BOUND=0.01 ZERO_ABS="exterior_pressure=1e-6" ./73_step6_hmatrix_h343.sh
 source "$(dirname "$0")/_common.sh"
 FREQS="${FREQS:-10000 20000}"
 FAILED=0
@@ -54,9 +55,13 @@ done
 echo "--- összegzés $(date +%H:%M)"
 SUMMARY=0
 BOUND=(); [ -n "${COMPLEX_BOUND:-}" ] && BOUND=(--complex-bound "$COMPLEX_BOUND")
-python3 "$WT/scripts/mac_kit/step6_summary.py" "$RES" --frequencies "$(echo $FREQS | tr ' ' ',')" "${BOUND[@]}" \
-  --json "$RES/summary.json" > summary.txt || SUMMARY=$?
+# ZERO_ABS="mennyiség=Pa mennyiség=érték ..." – abszolút tűrés a pontosan nulla referenciapontokra (tulajdonos adja meg)
+for Z in ${ZERO_ABS:-}; do BOUND+=(--zero-abs-tolerance "$Z"); done
+python3 "$WT/scripts/mac_kit/step6_summary.py" "$RES" --request "$RES/h343_request.json" --commit "$SHA" \
+  --frequencies "$(echo $FREQS | tr ' ' ',')" "${BOUND[@]}" --json "$RES/summary.json" > summary.txt || SUMMARY=$?
 cat summary.txt
 git -C "$B" worktree remove --force "$WT"
 echo "DONE $(date +%H:%M) futáshiba=$FAILED összegzés=$SUMMARY"
-[ "$FAILED" -eq 0 ] && [ "$SUMMARY" -eq 0 ]
+# Futáshiba esetén 1, különben az összegzés kódja (0 elfogadva, 1 nem elfogadva, 2 eldöntetlen).
+[ "$FAILED" -ne 0 ] && exit 1
+exit "$SUMMARY"

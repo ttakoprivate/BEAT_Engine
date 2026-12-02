@@ -2,7 +2,11 @@ import array
 import base64
 import importlib.util
 import json
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -26,30 +30,46 @@ POLAR = [1.0, 0.5j, 0.05, 0.001, 2.0, -1.0, 0.0, 0.3]
 CURRENT = [0.2 + 0.1j, -0.4j]
 
 
-def run(tmp, name, f, polar=POLAR, current=CURRENT, precision="float64", solver=None, peak=1000.0):
+METHOD = {"metric": "phys_footprint", "scope": "worker_process", "peak_kind": "sampled_within_sweep"}
+REQUEST = {"excitation_port_ids": ["e1", "e2"],
+           "outputs": [{"id": "p1", "quantity": "polar_pressure"}, {"id": "c1", "quantity": "voice_coil_current"}]}
+
+
+def run(tmp, name, f, polar=POLAR, current=CURRENT, precision="float64", solver=None, peak=1000.0,
+        backend="cpu", commit="af4db57", current_shape=(2,), polar_shape=(2, 4)):
     diag = {} if solver is None else {"coupled_bem_solver": solver}
     record = {
+        "commit": commit,
+        "backend": backend,
         "precision": precision,
+        "case": "/kit/results/x/h343_request.json",
         "wall_s": 1.0,
         "memory_mb": {"before_sweep": 10.0, "peak_sweep": peak},
+        "memory_measurement": dict(METHOD),
         "frequencies": [{"freq_hz": f, "requested_freq_hz": f, "diagnostics": diag}],
         "outputs": {
-            f"polar_pressure:p1@0:{f!r}": pack(polar, [2, 4]),
-            f"voice_coil_current:c1@0:{f!r}": pack(current, [2]),
+            f"polar_pressure:p1@0:{f!r}": pack(polar, list(polar_shape)),
+            f"voice_coil_current:c1@0:{f!r}": pack(current, list(current_shape)),
         },
     }
     (tmp / f"{name}_{f:g}.json").write_text(json.dumps(record))
+    return tmp / f"{name}_{f:g}.json"
 
 
-def full(tmp, freqs=(10000.0, 20000.0), **hmat):
+def full(tmp, freqs=(10000.0, 20000.0), dense32=None, ref64=None, **hmat):
     for f in freqs:
-        run(tmp, "ref64", f, solver="dense", peak=10000.0)
-        run(tmp, "dense32", f, precision="float32", solver="dense", peak=6000.0)
+        run(tmp, "ref64", f, **{"solver": "dense", "peak": 10000.0, **(ref64 or {})})
+        run(tmp, "dense32", f, **{"precision": "float32", "solver": "dense", "peak": 6000.0, "backend": "metal",
+                                  **(dense32 or {})})
         run(tmp, "hmat", f, **{"solver": "hmatrix", "peak": 1800.0, **hmat})
 
 
-def code(tmp, *extra):
-    return load().main([str(tmp), *extra])
+def code(tmp, *extra, request=REQUEST):
+    args = [str(tmp), *extra]
+    if request is not None:
+        (tmp / "request.json").write_text(json.dumps(request))
+        args += ["--request", str(tmp / "request.json")]
+    return load().main(args)
 
 
 def test_identical_runs_accept_with_bound_and_zero_tolerance(tmp_path):
@@ -125,3 +145,93 @@ def test_missing_output_shape_change_and_non_finite_fail(tmp_path):
     record["outputs"][key] = pack([float("nan"), CURRENT[1]], [2])
     path.write_text(json.dumps(record))
     assert code(tmp_path, *args) == 1
+
+
+# Regression tests for the ChatGPT review of af4db57 (PR #33).
+OK = ("--complex-bound", "1e-3", "--zero-abs-tolerance", "polar_pressure=1e-6")
+
+
+def test_memory_needs_both_dense_peaks_and_one_method(tmp_path):
+    full(tmp_path, dense32={"peak": None})  # 1800 / 10000 = 18 %, but the Float32 peak is missing
+    assert code(tmp_path, *OK) == 2
+    full(tmp_path, dense32={"peak": float("inf")})
+    assert code(tmp_path, *OK) == 2
+    full(tmp_path, dense32={"peak": None}, peak=4000.0)  # already 40 % of the available dense peak
+    assert code(tmp_path, *OK) == 1
+    full(tmp_path)
+    path = tmp_path / "dense32_10000.json"
+    record = json.loads(path.read_text())
+    record["memory_measurement"]["metric"] = "resident_set"
+    path.write_text(json.dumps(record))
+    assert code(tmp_path, *OK) == 2
+
+
+def test_all_three_runs_share_frequency_commit_case_backend_and_precision(tmp_path):
+    full(tmp_path, dense32={"backend": "cpu", "precision": "float64", "solver": "hmatrix"})
+    assert code(tmp_path, *OK) == 1
+    full(tmp_path)
+    run(tmp_path, "dense32", 10000.0, precision="float32", solver="dense", peak=6000.0, backend="metal",
+        commit="0000000")
+    assert code(tmp_path, *OK) == 1
+    full(tmp_path)
+    path = run(tmp_path, "dense32", 10000.0, precision="float32", solver="dense", peak=6000.0, backend="metal")
+    record = json.loads(path.read_text())
+    record["frequencies"][0]["requested_freq_hz"] = 123.0
+    path.write_text(json.dumps(record))
+    assert code(tmp_path, *OK) == 1
+    full(tmp_path)
+    assert code(tmp_path, *OK, "--commit", "af4db57") == 0
+    assert code(tmp_path, *OK, "--commit", "1234567") == 1
+
+
+def test_zero_points_or_missing_requested_output_never_accept(tmp_path):
+    full(tmp_path, ref64={"polar": [], "polar_shape": (2, 0)}, polar=[], polar_shape=(2, 0))
+    assert code(tmp_path, *OK) == 1
+    full(tmp_path)
+    for name in ("ref64", "hmat"):
+        for f in (10000.0, 20000.0):
+            path = tmp_path / f"{name}_{f:g}.json"
+            record = json.loads(path.read_text())
+            record["outputs"] = {k: v for k, v in record["outputs"].items() if not k.startswith("voice")}
+            path.write_text(json.dumps(record))
+    assert code(tmp_path, *OK) == 1
+    full(tmp_path)
+    assert code(tmp_path, *OK, request=None) == 2  # completeness not established without the request
+    assert code(tmp_path, *OK, request={**REQUEST, "excitation_port_ids": ["e1", "e2", "e3"]}) == 1
+
+
+def test_exceeded_complex_bound_wins_over_undecided_zero_point(tmp_path):
+    rotated = list(POLAR)
+    rotated[4] = 2j  # 0 dB, complex error 1.414; the same curve has an exact zero reference (index 6)
+    full(tmp_path, polar=rotated)
+    assert code(tmp_path, "--complex-bound", "1e-2") == 1
+    assert code(tmp_path, "--complex-bound", "1e-2", "--zero-abs-tolerance", "polar_pressure=0") == 1
+
+
+def test_coil_current_with_several_transducers(tmp_path):
+    current = [0.2 + 0.1j, -0.4j, 0.3, 0.01j]  # [excitation, transducer]
+    full(tmp_path, ref64={"current": current, "current_shape": (2, 2)}, current=current, current_shape=(2, 2))
+    assert code(tmp_path, *OK) == 0
+    louder = list(current)
+    louder[2] = 0.3 * 10 ** (0.2 / 20)  # excitation 2, transducer 1: 0.2 dB within 20 dB of that curve
+    full(tmp_path, ref64={"current": current, "current_shape": (2, 2)}, current=louder, current_shape=(2, 2))
+    assert code(tmp_path, *OK) == 1
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
+@pytest.mark.parametrize("failed, bound, expected", [(0, True, 0), (0, False, 2), (1, True, 1)])
+def test_runner_passes_the_summary_exit_code(tmp_path, failed, bound, expected):
+    full(tmp_path)
+    (tmp_path / "h343_request.json").write_text(json.dumps(REQUEST))
+    script = (ROOT / "scripts" / "mac_kit" / "73_step6_hmatrix_h343.sh").read_text()
+    tail = script[script.index('echo "--- összegzés'):]
+    wt = tmp_path / "wt"
+    (wt / "scripts").mkdir(parents=True)
+    shutil.copytree(ROOT / "scripts" / "mac_kit", wt / "scripts" / "mac_kit")
+    prelude = (f'git() {{ :; }}\nRES="{tmp_path}"; WT="{wt}"; B=/nonexistent; SHA=af4db57; FAILED={failed}\n'
+               f'FREQS="10000 20000"; cd "$RES"\n')
+    env = {"PATH": "/usr/bin:/bin", "ZERO_ABS": "polar_pressure=1e-6"}
+    if bound:
+        env["COMPLEX_BOUND"] = "1e-3"
+    done = subprocess.run(["bash", "-c", prelude + tail], env=env, capture_output=True, text=True)
+    assert done.returncode == expected, done.stdout + done.stderr
