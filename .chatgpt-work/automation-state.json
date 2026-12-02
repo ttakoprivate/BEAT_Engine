@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-mx5u6ix4-qqywbw5s15r",
-    "acquired_at": "2026-12-02T08:00:51.016Z",
-    "expires_at": "2026-12-02T09:30:51.016Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 71
   },
   "last_completed_run": {
-    "id": "work-mx54nac3-56dfeo8xgsm",
-    "started_at": "2026-12-01T20:06:03.027Z",
-    "completed_at": "2026-12-01T20:09:20.790Z",
-    "status": "requested_step6_h343_kit_changes",
+    "id": "work-mx5u6ix4-qqywbw5s15r",
+    "started_at": "2026-12-02T08:00:51.016Z",
+    "completed_at": "2026-12-02T08:04:52.500Z",
+    "status": "requested_step6_acceptance_followup",
     "source_commit": "521cb167c04d9e72efb827f84a05952269c2b918",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -45,7 +45,7 @@
       "30": "e1986368b6f54a7e5c7ecfca4b11b7bb11a6b023",
       "31": "a25ea41c928ed321864c60a5ccafc3e140389813",
       "32": "b86e78ef86e083969f635f7708f84153cab524c2",
-      "33": "af4db57128828dfe9221f3e292bfdcfff1040baa",
+      "33": "5a39c271eddf673620e84ed77151f894be244978",
       "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
       "memory-fork": "521cb167c04d9e72efb827f84a05952269c2b918"
     },
@@ -54,11 +54,11 @@
     "actions": [
       {
         "pr": 33,
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/33#pullrequestreview-6139186848",
-        "commit": "af4db57128828dfe9221f3e292bfdcfff1040baa"
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/33#pullrequestreview-6146833439",
+        "commit": "5a39c271eddf673620e84ed77151f894be244978"
       }
     ],
-    "evidence": "CPU review reproduced false acceptance with unverified/missing dense32 peak and empty result curves, suppressed known phase failure and lost runner exit 2. C-order grouping and solver diagnostic serialization verified. Python 265 passed, 1 Windows-only skip; focused 9 passed; Ruff and shell syntax clean.",
+    "evidence": "Four original counterexamples fixed. On 5a39c27 the CLI accepted conflicting backend/precision diagnostics, a truncated observation axis and NaN zero tolerance; it rejected valid weighted exterior pressure and output IDs containing @. Independent synthetic write_run + CLI. Python 273 passed/1 Windows-only skip; focused 17 passed; Ruff and shell syntax clean.",
     "pending": [
       "Owner merge decision, real h343 Mac CPU measurements at 10 and 20 kHz and separate GPU qualification. #12 awaits VACS sample; other owner merge decisions remain.",
       "PR33 awaits author fixes and independent follow-up on updated head."
