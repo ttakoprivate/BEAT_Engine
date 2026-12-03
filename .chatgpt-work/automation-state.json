@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-mx7zbrt3-t4726tvy4ge",
-    "acquired_at": "2026-12-03T20:00:26.247Z",
-    "expires_at": "2026-12-03T21:46:44.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 76
   },
   "last_completed_run": {
-    "id": "work-mx6bhty7-fdt7yfvia5j",
-    "started_at": "2026-12-02T16:05:31.999Z",
-    "completed_at": "2026-12-02T16:07:43.480Z",
-    "status": "approved_step6_measurement_tools",
+    "id": "work-mx7zbrt3-t4726tvy4ge",
+    "started_at": "2026-12-03T20:00:26.247Z",
+    "completed_at": "2026-12-03T20:18:54.000Z",
+    "status": "requested_changes_pr34",
     "source_commit": "521cb167c04d9e72efb827f84a05952269c2b918",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -46,6 +46,7 @@
       "31": "a25ea41c928ed321864c60a5ccafc3e140389813",
       "32": "b86e78ef86e083969f635f7708f84153cab524c2",
       "33": "093a4abd9d827b5b5bfd59467306928b46e641aa",
+      "34": "71e75a565f2e65a78176cf88220f0745e265b8e3",
       "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
       "memory-fork": "521cb167c04d9e72efb827f84a05952269c2b918"
     },
@@ -53,15 +54,16 @@
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 33,
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/33#pullrequestreview-6154560079",
-        "commit": "093a4abd9d827b5b5bfd59467306928b46e641aa"
+        "pr": 34,
+        "commit": "71e75a565f2e65a78176cf88220f0745e265b8e3",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/34#pullrequestreview-6177755876"
       }
     ],
-    "evidence": "288 passed, 1 Windows-only skip; 56 focused passed, 1 skipped. Ruff and bash -n passed. Same independent system_request probe: 3/27 mismatches on parent ee3aa224, 0/27 on 093a4abd. No real h343 or GPU run.",
+    "evidence": "CPU reference gate 2482 passed, switch suite 199 passed, 27 focused Julia checks, 8 public worker and 4 negotiation checks. Python 276 passed/1 Windows skip, Ruff clean. Float32 field decoding and Metal negotiation failures reproduced. Independent FP64 field matrix max error <1e-15. Reproduced relative-error test false pass and separate source worker Float32 rounding.",
     "pending": [
       "Owner merge decision, real h343 Mac CPU measurements at 10 and 20 kHz and separate GPU qualification. #12 awaits VACS sample; other owner merge decisions remain.",
-      "PR #33 approved as measurement tools; owner merge decision and real h343 Mac measurements pending."
+      "PR #33 approved as measurement tools; owner merge decision and real h343 Mac measurements pending.",
+      "PR #34 awaits Claude revisions and re-review. CUDA/Metal/ROCm hardware and H-matrix FP64 remain unqualified."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
