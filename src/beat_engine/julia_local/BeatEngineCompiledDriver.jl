@@ -9,6 +9,8 @@ using .BeatEngineWorkerCleanup
 
 include(joinpath(@__DIR__, "src", "BeatEngineCore.jl"))
 using .BeatEngineCore
+include(joinpath(@__DIR__, "src", "BeatEngineForceFloat64.jl"))
+using .BeatEngineForceFloat64
 include(joinpath(@__DIR__, "compiled_ground_contract.jl"))
 include(joinpath(@__DIR__, "exterior_lumped_network.jl"))
 include(joinpath(@__DIR__, "src", "BeatEngineCoupled.jl"))
@@ -1039,11 +1041,12 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     port_objects = system["excitation_ports"]
     options = get(request, "solver_options", Dict{String,Any}())
     precision_name = lowercase(String(get(options, "precision", "float32")))
-    FloatType = precision_name == "float64" ? Float64 : precision_name == "float32" ? Float32 :
-                error("Exterior precision must be float32 or float64.")
+    precision_name in ("float32", "float64") || error("Exterior precision must be float32 or float64.")
     has_transducers = any(component["kind"] == "electrodynamic_transducer" for component in components)
     backend = Symbol(lowercase(String(get(options, "bem_backend", "cpu"))))
     backend in (:cpu, :cuda, :rocm, :metal) || error("Exterior BEM backend must be cpu, cuda, rocm, or metal.")
+    precision_name, backend, forced_float64 = beat_forced_precision(precision_name, backend)
+    FloatType = precision_name == "float64" ? Float64 : Float32
     has_transducers && backend == :metal && FloatType === Float64 && error(
         "Exterior electrodynamic_transducers cannot use Metal: float64 BEM is unsupported; use CPU.",
     )
@@ -1508,6 +1511,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
             end
             diagnostics = Dict{String,Any}(
                 "precision" => precision_name,
+                "forced_float64" => forced_float64,
                 "bem_backend" => String(backend),
                 "symmetry" => String(symmetry_mode),
                 "formulation" => "exterior_burton_miller_neumann",
@@ -2289,6 +2293,9 @@ function solve_interior_request(request, system, bounded_regions; event_mode=fal
     else
         error("Unsupported interior FEM precision: $precision_name. Expected float32 or float64.")
     end
+    # The interior FEM has no BEM backend; :cpu only satisfies the signature.
+    precision_name, _, forced_float64 = beat_forced_precision(precision_name, :cpu)
+    forced_float64 === nothing || (FloatType = Float64)
     symmetry_mode = BeatEngineCore.normalized_symmetry_mode(
         get(solver_options, "symmetry", "off"),
     )
@@ -2632,6 +2639,7 @@ function solve_interior_request(request, system, bounded_regions; event_mode=fal
         )
         diagnostics = Dict{String,Any}(
             "precision" => precision_name,
+            "forced_float64" => forced_float64,
             "linear_backend" => "cpu",
             "linear_solver" => "cpu_umfpack_sparse_lu_fp64",
             "symmetry" => String(symmetry_mode),
@@ -2797,6 +2805,8 @@ function solve_request_impl(request; event_mode=false)
     bem_backend = Symbol(lowercase(String(get(solver_options, "bem_backend", "cpu"))))
     bem_backend in (:cpu, :cuda, :rocm, :metal) ||
         error("Unsupported coupled BEM backend: $bem_backend. Expected cpu, cuda, rocm, or metal.")
+    precision_name, bem_backend, forced_float64 = beat_forced_precision(precision_name, bem_backend)
+    forced_float64 === nothing || (FloatType = Float64)
     symmetry_mode = BeatEngineCore.normalized_symmetry_mode(
         get(solver_options, "symmetry", "off"),
     )
@@ -3738,6 +3748,7 @@ function solve_request_impl(request; event_mode=false)
             )
             diagnostics = Dict{String,Any}(
                 "precision" => precision_name,
+                "forced_float64" => forced_float64,
                 "bem_backend" => String(bem_backend),
                 "interface_radiation_boundary_reconstruction_relative_error" => radiation_requested ?
                     [t.reconstruction_error for t in radiation_traces] : nothing,
@@ -4197,10 +4208,11 @@ end
 
 function evaluate_bem_field_request_impl(request, request_path)
     precision_name = lowercase(String(get(request, "precision", "float32")))
-    FloatType = precision_name == "float64" ? Float64 : precision_name == "float32" ? Float32 :
-                error("Exterior field precision must be float32 or float64.")
+    precision_name in ("float32", "float64") || error("Exterior field precision must be float32 or float64.")
     backend = Symbol(lowercase(String(get(request, "bem_backend", "cpu"))))
     backend in (:cpu, :cuda, :rocm, :metal) || error("Exterior field backend must be cpu, cuda, rocm, or metal.")
+    precision_name, backend, _ = beat_forced_precision(precision_name, backend)
+    FloatType = precision_name == "float64" ? Float64 : Float32
     symmetry = BeatEngineCore.normalized_symmetry_mode(get(request, "symmetry", "off"))
     quantity = String(get(request, "field_quantity", "pressure"))
     quantity in ("pressure", "pressure_gradient_v1") || error("Unsupported BEM field quantity: $quantity")
