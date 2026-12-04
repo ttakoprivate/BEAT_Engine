@@ -9,6 +9,33 @@ include(joinpath(@__DIR__, "exterior_transducer_helpers.jl"))
 const ENGINE_DIR = normpath(joinpath(@__DIR__, ".."))
 include(joinpath(ENGINE_DIR, "..", "julia_engine", "CompiledCoupledWorkload.jl"))
 
+"""
+Pointwise comparison of `x` with the reference `y` (#34 review point 3): the maximum complex
+relative error over the non-zero reference values, and separately the maximum absolute error
+(in the output's unit) at exact reference zeros. Dividing by `max(|y|, eps)` instead would let a
+100 % error at a tiny non-zero value pass.
+"""
+function pointwise_errors(x, y)
+    size(x) == size(y) || error("shape mismatch")
+    relative = maximum((abs(a - b) / abs(b) for (a, b) in zip(x, y) if !iszero(b)); init=0.0)
+    absolute = maximum((abs(a - b) for (a, b) in zip(x, y) if iszero(b)); init=0.0)
+    return relative, absolute
+end
+
+"""Both errors within `limit`, the absolute one relative to the output's largest magnitude."""
+function within_limit(x, y, limit)
+    relative, absolute = pointwise_errors(x, y)
+    return relative <= limit && absolute <= limit * maximum(abs, y; init=0.0)
+end
+
+@testset "pointwise error helper catches a 100 % error at a tiny value" begin
+    y = ComplexF64[1e-30, 1.0, 0.0]
+    @test pointwise_errors(2 .* y, y) == (1.0, 0.0)
+    @test !within_limit(ComplexF64[2e-30, 1.0, 0.0], y, 1e-12)
+    @test !within_limit(ComplexF64[1e-30, 1.0, 1e-3], y, 1e-12)
+    @test within_limit(copy(y), y, 1e-12)
+end
+
 @testset "BLAB_FORCE_FLOAT64 switch values" begin
     for value in ("", "0", "off", "false", "no", " OFF ")
         @test !beat_force_float64(value)
@@ -90,7 +117,7 @@ end
                     @test actual[q]["values"]["dtype"] == expected[q]["values"]["dtype"]
                     x, y = decoded(actual[q]), decoded(expected[q])
                     # Same FP64 CPU path: agreement at the 1e-12 limit agreed in #26.
-                    @test maximum(abs.(x .- y) ./ max.(abs.(y), eps(Float64))) <= 1e-12
+                    @test within_limit(x, y, 1e-12)
                 end
             end
         end
@@ -133,10 +160,65 @@ end
                 qb = only(q for q in b["quantities"] if q["id"] == id)
                 @test qa["values"]["dtype"] == qb["values"]["dtype"]
                 x, y = values(qa), values(qb)
-                error = maximum(abs.(x .- y) ./ max.(abs.(y), floatmin(Float64)); init=0.0)
-                println("  $(tiny ? "tiny" : "2-kHz fixture") $(a["freq_hz"]) Hz $id: max complex rel. error forced vs float64 = $error")
-                @test error <= 1e-12
+                relative, absolute = pointwise_errors(x, y)
+                println("  $(tiny ? "tiny" : "2-kHz fixture") $(a["freq_hz"]) Hz $id: max complex rel. error forced vs float64 = $relative, abs. error at exact zeros = $absolute")
+                @test within_limit(x, y, 1e-12)
             end
+        end
+    end
+end
+
+@testset "field requests keep their input format under the switch (#34 review point 1)" begin
+    mktempdir() do directory
+        request_path = joinpath(directory, "request.json")
+        function pack(arrays, name, dtype, ::Type{T}, shape, values) where {T}
+            # Round through Float32 first, so Float32 and Float64 files hold the same numbers.
+            data = T.(values isa AbstractVector{<:Complex} ? ComplexF32.(values) : Float32.(values))
+            write(joinpath(directory, name * "_" * dtype), data)
+            arrays[name] = Dict{String,Any}("file" => name * "_" * dtype, "offset" => 0, "nbytes" => sizeof(data),
+                                            "dtype" => dtype, "shape" => shape, "order" => "C", "byte_order" => "little")
+        end
+        function request(precision, backend, quantity)
+            R = precision == "float64" ? Float64 : Float32
+            coordinates = quantity == "pressure_gradient_v1" ? R : Float32
+            arrays = Dict{String,Any}()
+            pack(arrays, "boundary_points_m", binary_dtype_name(coordinates), coordinates, [3, 3], [0, 1, 0, 1, 1, 0, 0, 2, 0])
+            pack(arrays, "boundary_triangles", "int64", Int64, [1, 3], [0, 1, 2])
+            pack(arrays, "points_m", binary_dtype_name(coordinates), coordinates, [2, 3], [0.45, 1.3, 0.7, 1.45, 2.3, 1.7])
+            pack(arrays, "boundary_pressure", binary_dtype_name(Complex{R}), Complex{R}, [3], [1 + 2im, 2 - 1im, 3 + 1im])
+            pack(arrays, "boundary_normal_derivative", binary_dtype_name(Complex{R}), Complex{R}, [1], [2 + 3im])
+            return Dict{String,Any}("binary_array_schema_version" => 1, "binary_arrays" => arrays,
+                "domain_key" => "probe-$precision-$backend-$quantity", "precision" => precision, "bem_backend" => backend,
+                "field_quantity" => quantity, "symmetry" => "off", "quadrature_order" => 4,
+                "frequency_hz" => 500.0, "sound_speed_m_per_s" => 343.0, "binary_result_file" => "result.bin")
+        end
+        evaluate(r, force) = withenv("BLAB_FORCE_FLOAT64" => force, "BLAB_BEAT_GMRES_KRYLOV_PRECISION" => nothing) do
+            redirect_stderr(devnull) do
+                release_all_bem_field_evaluation_caches!()
+                evaluate_bem_field_request(r, request_path), bem_field_forced_float64_report(r)
+            end
+        end
+        for quantity in ("pressure", "pressure_gradient_v1")
+            # FP64 reference: the same (exactly representable) data, explicitly requested in FP64.
+            reference, none = evaluate(request("float64", "cpu", quantity), nothing)
+            @test eltype(reference) == ComplexF64 && none === nothing
+            unforced, _ = evaluate(request("float32", "cpu", quantity), nothing)
+            @test eltype(unforced) == ComplexF32
+            for backend in ("cpu", "metal"), precision in ("float32", "float64")
+                values, report = evaluate(request(precision, backend, quantity), "1")
+                @test eltype(values) == ComplexF64
+                relative, absolute = pointwise_errors(values, reference)
+                println("  field $quantity, $precision input, $backend requested: max complex rel. error vs float64 = $relative, abs. at zeros = $absolute")
+                @test within_limit(values, reference, 1e-12)
+                @test report["input_precision"] == precision && report["effective_precision"] == "float64"
+                @test report["requested_backend"] == backend && report["effective_backend"] == "cpu"
+                @test (report["backend_fallback_reason"] === nothing) == (backend == "cpu")
+                encoded = write_field_binary_result(request(precision, backend, quantity), request_path, values)
+                @test encoded["dtype"] == "complex128"
+            end
+            # Without the switch Metal gradients stay rejected, as before.
+            quantity == "pressure_gradient_v1" &&
+                @test_throws "require CPU, CUDA, or ROCm" evaluate(request("float32", "metal", quantity), nothing)
         end
     end
 end

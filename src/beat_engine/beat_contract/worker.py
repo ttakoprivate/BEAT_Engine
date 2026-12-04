@@ -78,6 +78,18 @@ def validate_worker_ready(info: dict) -> None:
             and all(isinstance(quantity, str) and bool(quantity.strip()) for quantity in quantities),
             "invalid optional_output_quantities capabilities; expected a list of non-empty strings.",
         )
+    if "force_float64" in info:
+        forced = info["force_float64"]
+        _require(
+            isinstance(forced, dict)
+            and forced.get("precision") == "float64"
+            and isinstance(forced.get("backend_fallbacks", {}), dict)
+            and all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in forced.get("backend_fallbacks", {}).items()
+            ),
+            "invalid force_float64 announcement.",
+        )
     backends = info.get("backends")
     _require(isinstance(backends, dict) and bool(backends), "missing backend availability.")
     for name, backend in backends.items():
@@ -88,6 +100,10 @@ def validate_worker_ready(info: dict) -> None:
 def negotiate_submission(info: dict, request: dict, operation: str) -> dict:
     """Select the client's supported formats or fail before writing a command."""
     validate_worker_ready(info)
+    # BLAB_FORCE_FLOAT64 on the worker (#26): it runs FP64 and substitutes backends without FP64
+    # (Metal -> CPU), so the effective backend and precision are what must be available.
+    forced = info.get("force_float64")
+    fallbacks = forced.get("backend_fallbacks", {}) if forced is not None else {}
     _require(operation in info["operations"], f"operation {operation!r} is unavailable.")
     contracts = info["contracts"]
     command = {"protocol_version": WORKER_PROTOCOL_VERSION}
@@ -173,6 +189,7 @@ def negotiate_submission(info: dict, request: dict, operation: str) -> dict:
         default_precision = "float32" if kind == "exterior_bem" else "float64"
         # Interior FEM uses CPU independently of the exterior BEM option.
         backend_name = "cpu" if kind == "interior_fem" else str(options.get("bem_backend", "cpu")).lower()
+        backend_name = fallbacks.get(backend_name, backend_name)
     elif operation == "bem_field":
         _require(FIELD_ARRAY_VERSION in contracts["field_array"], "field array version 1 is unavailable.")
         _require(
@@ -184,6 +201,7 @@ def negotiate_submission(info: dict, request: dict, operation: str) -> dict:
         options = request
         default_precision = "float32"
         backend_name = str(options.get("bem_backend", "cpu")).lower()
+        backend_name = fallbacks.get(backend_name, backend_name)
         quantity = request.get("field_quantity", "pressure")
         if quantity != "pressure":
             capabilities = info.get("field_quantities", {})
@@ -207,6 +225,8 @@ def negotiate_submission(info: dict, request: dict, operation: str) -> dict:
     if operation == "solve" and kind != "exterior_bem":
         precision = {"complex64": "float32", "complex128": "float64"}.get(precision, precision)
     _require(precision in info["precisions"], f"precision {precision!r} is unavailable.")
+    if forced is not None:
+        _require("float64" in info["precisions"], "precision 'float64' is unavailable.")
     backend = info["backends"].get(backend_name, {})
     _require(
         backend.get("available") is True,

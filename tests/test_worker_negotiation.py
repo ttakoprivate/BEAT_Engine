@@ -441,3 +441,47 @@ def test_invalid_exterior_kind_advertisement(ready, kinds):
 def test_missing_exterior_kinds_keeps_ideal_sources_compatible(ready, payload):
     ready.pop("exterior_component_kinds")
     assert negotiate_submission(ready, payload, "solve")["result_schema_version"] == 2
+
+
+FORCED = {"switch": "BLAB_FORCE_FLOAT64", "precision": "float64", "backend_fallbacks": {"metal": "cpu"}}
+
+
+@pytest.mark.parametrize("metal", [None, {"available": False, "reason": "no Apple GPU"}, {"available": True}])
+@pytest.mark.parametrize("quantity", ["pressure", "pressure_gradient_v1"])
+def test_forced_float64_negotiates_effective_backend_for_metal_fields(ready, metal, quantity):
+    # #34 review point 2: with BLAB_FORCE_FLOAT64 the worker runs Metal requests on the CPU,
+    # so negotiation must use the CPU announcement, whatever Metal reports.
+    if metal is not None:
+        ready["backends"]["metal"] = metal
+    ready["field_quantities"] = {b: ["pressure", "pressure_gradient_v1"] for b in ("cpu", "cuda", "rocm")}
+    field = {"binary_array_schema_version": 1, "bem_backend": "metal", "precision": "float32", "field_quantity": quantity}
+    if metal is None or not metal["available"] or quantity != "pressure":
+        with pytest.raises(WorkerCompatibilityError):
+            negotiate_submission(ready, field, "bem_field")
+    ready["force_float64"] = copy.deepcopy(FORCED)
+    assert negotiate_submission(ready, field, "bem_field")["field_array_schema_version"] == 1
+    ready["backends"]["cpu"] = {"available": False, "reason": "cpu disabled"}
+    with pytest.raises(WorkerCompatibilityError, match="cpu disabled"):
+        negotiate_submission(ready, field, "bem_field")
+
+
+def test_forced_float64_negotiates_effective_backend_for_solves(ready, payload):
+    payload["solver_options"]["bem_backend"] = "metal"
+    with pytest.raises(WorkerCompatibilityError, match="not advertised"):
+        negotiate_submission(ready, payload, "solve")
+    ready["force_float64"] = copy.deepcopy(FORCED)
+    negotiate_submission(ready, payload, "solve")
+    payload["solver_options"]["bem_backend"] = "cuda"
+    with pytest.raises(WorkerCompatibilityError, match="no device"):
+        negotiate_submission(ready, payload, "solve")
+
+
+@pytest.mark.parametrize(
+    "announcement",
+    [True, {}, {"precision": "float32"}, {"precision": "float64", "backend_fallbacks": ["cpu"]},
+     {"precision": "float64", "backend_fallbacks": {"metal": 1}}],
+)
+def test_rejects_malformed_force_float64_announcement(ready, announcement):
+    ready["force_float64"] = announcement
+    with pytest.raises(WorkerCompatibilityError, match="force_float64"):
+        validate_worker_ready(ready)

@@ -45,7 +45,8 @@ driver puts it into the diagnostics as `forced_float64`.
 """
 function beat_forced_precision(precision_name::AbstractString, backend::Symbol;
                                force::Bool=beat_force_float64(),
-                               krylov::AbstractString=get(ENV, _KRYLOV_PRECISION_ENV, ""))
+                               krylov::AbstractString=get(ENV, _KRYLOV_PRECISION_ENV, ""),
+                               announce::Bool=true)
     force || return String(precision_name), backend, nothing
     lowercase(strip(krylov)) in ("f32", "float32", "single") && error(
         "$BEAT_FORCE_FLOAT64_ENV=1 contradicts $_KRYLOV_PRECISION_ENV=$(strip(krylov)); unset one of them.",
@@ -53,7 +54,7 @@ function beat_forced_precision(precision_name::AbstractString, backend::Symbol;
     effective_backend = backend == :metal ? :cpu : backend
     reason = backend == :metal ?
         "Metal has no FP64; $BEAT_FORCE_FLOAT64_ENV=1 runs the BEM on the CPU instead" : nothing
-    reason === nothing || println(stderr, "BEAT: ", reason, ".")
+    announce && reason !== nothing && println(stderr, "BEAT: ", reason, ".")
     report = Dict{String,Any}(
         "switch" => BEAT_FORCE_FLOAT64_ENV,
         "requested_precision" => String(precision_name),
