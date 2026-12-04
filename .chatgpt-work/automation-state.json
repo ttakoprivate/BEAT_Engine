@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-mx8p7tmo-cufev9pkh1d",
-    "acquired_at": "2026-12-04T08:05:12.000Z",
-    "expires_at": "2026-12-04T09:35:12.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 77
   },
   "last_completed_run": {
-    "id": "work-mx7zbrt3-t4726tvy4ge",
-    "started_at": "2026-12-03T20:00:26.247Z",
-    "completed_at": "2026-12-03T20:18:54.000Z",
-    "status": "requested_changes_pr34",
+    "id": "work-mx8p7tmo-cufev9pkh1d",
+    "started_at": "2026-12-04T08:05:12.000Z",
+    "completed_at": "2026-12-04T08:19:32Z",
+    "status": "requested_changes_pr34_rocm_dispatch",
     "source_commit": "521cb167c04d9e72efb827f84a05952269c2b918",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -46,7 +46,7 @@
       "31": "a25ea41c928ed321864c60a5ccafc3e140389813",
       "32": "b86e78ef86e083969f635f7708f84153cab524c2",
       "33": "093a4abd9d827b5b5bfd59467306928b46e641aa",
-      "34": "71e75a565f2e65a78176cf88220f0745e265b8e3",
+      "34": "9902843c80d6af1c2b9e81712efd48aaef629812",
       "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
       "memory-fork": "521cb167c04d9e72efb827f84a05952269c2b918"
     },
@@ -55,15 +55,15 @@
     "actions": [
       {
         "pr": 34,
-        "commit": "71e75a565f2e65a78176cf88220f0745e265b8e3",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/34#pullrequestreview-6177755876"
+        "commit": "9902843c80d6af1c2b9e81712efd48aaef629812",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/34#pullrequestreview-6185662608"
       }
     ],
-    "evidence": "CPU reference gate 2482 passed, switch suite 199 passed, 27 focused Julia checks, 8 public worker and 4 negotiation checks. Python 276 passed/1 Windows skip, Ruff clean. Float32 field decoding and Metal negotiation failures reproduced. Independent FP64 field matrix max error <1e-15. Reproduced relative-error test false pass and separate source worker Float32 rounding.",
+    "evidence": "Standalone CPU reference gate: 2482 passed, 0 skipped. FP64 switch suite 256 passed; Python 288 passed/1 Windows skip, Ruff lint clean, format exit 1. Public field worker 22 completed and 2 expected rejections out of 24. Independent dense FP64 field probe max relative 3.342e-15, all null errors 0. Prior field/negotiation and tiny nonzero error cases fixed. Host dispatch reproduces ROCm fall-through with switch off and on (8 checks); null tolerance changes with unrelated amplitude (6 checks). No GPU hardware qualification.",
     "pending": [
       "Owner merge decision, real h343 Mac CPU measurements at 10 and 20 kHz and separate GPU qualification. #12 awaits VACS sample; other owner merge decisions remain.",
       "PR #33 approved as measurement tools; owner merge decision and real h343 Mac measurements pending.",
-      "PR #34 awaits Claude revisions and re-review. CUDA/Metal/ROCm hardware and H-matrix FP64 remain unqualified."
+      "PR #34 awaits ROCm return and zero-reference acceptance fixes and a re-review. CUDA/Metal/ROCm hardware and H-matrix FP64 remain unqualified."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
