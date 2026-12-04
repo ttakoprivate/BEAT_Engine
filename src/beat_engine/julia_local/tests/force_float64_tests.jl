@@ -22,10 +22,15 @@ function pointwise_errors(x, y)
     return relative, absolute
 end
 
-"""Both errors within `limit`, the absolute one relative to the output's largest magnitude."""
-function within_limit(x, y, limit)
+"""
+Relative error within `limit` at non-zero reference values, and absolute error within
+`absolute_limit` at exact reference zeros. `absolute_limit` is in the output's unit (Pa, Pa/m,
+A, m/s) and independent of the other values (#34 review 2); its default 0 demands an exact zero,
+as expected when the forced and the regular run take the same FP64 CPU path.
+"""
+function within_limit(x, y, limit; absolute_limit=0.0)
     relative, absolute = pointwise_errors(x, y)
-    return relative <= limit && absolute <= limit * maximum(abs, y; init=0.0)
+    return relative <= limit && absolute <= absolute_limit
 end
 
 @testset "pointwise error helper catches a 100 % error at a tiny value" begin
@@ -34,6 +39,43 @@ end
     @test !within_limit(ComplexF64[2e-30, 1.0, 0.0], y, 1e-12)
     @test !within_limit(ComplexF64[1e-30, 1.0, 1e-3], y, 1e-12)
     @test within_limit(copy(y), y, 1e-12)
+end
+
+@testset "absolute error at an exact zero does not depend on the other values (#34 review 2)" begin
+    for s in (1.0, 1e6)
+        reference = ComplexF64[0, s]
+        result = ComplexF64[1e-7, s]
+        @test pointwise_errors(result, reference) == (0.0, 1e-7)
+        @test !within_limit(result, reference, 1e-12)
+        @test !within_limit(result, reference, 1e-12; absolute_limit=1e-8)
+        @test within_limit(result, reference, 1e-12; absolute_limit=1e-6)
+        @test within_limit(ComplexF64[0, s], reference, 1e-12)
+    end
+end
+
+# Host test of the exterior field dispatch: only the device call is replaced, the control flow
+# is the driver's (#34 review 1: the ROCm result must be returned, not passed on to the CPU path).
+struct HostRocmFieldCache end
+struct HostCudaFieldCache end
+struct HostMetalFieldCache end
+const HOST_FIELD_VALUE = ComplexF64[1.5 - 2.5im, -0.25 + 4im]
+BeatEngineCore.evaluate_galerkin_field_rocm(points, mesh, p, n, k, ::HostRocmFieldCache) =
+    HOST_FIELD_VALUE .* 1
+BeatEngineCore.evaluate_galerkin_field_cuda(points, mesh, p, n, k, ::HostCudaFieldCache) =
+    HOST_FIELD_VALUE .* 2
+BeatEngineCore.evaluate_galerkin_field_metal(points, mesh, p, n, k, ::HostMetalFieldCache) =
+    HOST_FIELD_VALUE .* 3
+
+@testset "exterior_field returns the accelerator result (#34 review 1)" begin
+    for (backend, cache, factor) in ((:rocm, HostRocmFieldCache(), 1), (:cuda, HostCudaFieldCache(), 2),
+                                     (:metal, HostMetalFieldCache(), 3))
+        for T in (Float32, Float64)
+            points = [SVector{3,T}(0, 0, 1), SVector{3,T}(1, 0, 1)]
+            pressure, neumann = zeros(Complex{T}, 3), zeros(Complex{T}, 1)
+            @test exterior_field(points, nothing, pressure, neumann, T(1), cache, backend) ==
+                  HOST_FIELD_VALUE .* factor
+        end
+    end
 end
 
 @testset "BLAB_FORCE_FLOAT64 switch values" begin

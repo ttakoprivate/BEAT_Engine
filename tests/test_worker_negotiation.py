@@ -454,7 +454,12 @@ def test_forced_float64_negotiates_effective_backend_for_metal_fields(ready, met
     if metal is not None:
         ready["backends"]["metal"] = metal
     ready["field_quantities"] = {b: ["pressure", "pressure_gradient_v1"] for b in ("cpu", "cuda", "rocm")}
-    field = {"binary_array_schema_version": 1, "bem_backend": "metal", "precision": "float32", "field_quantity": quantity}
+    field = {
+        "binary_array_schema_version": 1,
+        "bem_backend": "metal",
+        "precision": "float32",
+        "field_quantity": quantity,
+    }
     if metal is None or not metal["available"] or quantity != "pressure":
         with pytest.raises(WorkerCompatibilityError):
             negotiate_submission(ready, field, "bem_field")
@@ -478,8 +483,13 @@ def test_forced_float64_negotiates_effective_backend_for_solves(ready, payload):
 
 @pytest.mark.parametrize(
     "announcement",
-    [True, {}, {"precision": "float32"}, {"precision": "float64", "backend_fallbacks": ["cpu"]},
-     {"precision": "float64", "backend_fallbacks": {"metal": 1}}],
+    [
+        True,
+        {},
+        {"precision": "float32"},
+        {"precision": "float64", "backend_fallbacks": ["cpu"]},
+        {"precision": "float64", "backend_fallbacks": {"metal": 1}},
+    ],
 )
 def test_rejects_malformed_force_float64_announcement(ready, announcement):
     ready["force_float64"] = announcement

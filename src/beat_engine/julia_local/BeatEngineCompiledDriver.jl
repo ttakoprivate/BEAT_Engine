@@ -830,7 +830,7 @@ function exterior_field(points, mesh, pressure, neumann, wavenumber, cache, back
     if backend == :cuda
         return evaluate_galerkin_field_cuda(points, mesh, pressure, neumann, wavenumber, cache)
     elseif backend == :rocm
-        evaluate_galerkin_field_rocm(points, mesh, pressure, neumann, wavenumber, cache)
+        return evaluate_galerkin_field_rocm(points, mesh, pressure, neumann, wavenumber, cache)
     elseif backend == :metal
         return evaluate_galerkin_field_metal(points, mesh, pressure, neumann, wavenumber, cache)
     end
