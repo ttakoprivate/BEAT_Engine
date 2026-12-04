@@ -22,6 +22,8 @@ using Statistics
 using StaticArrays
 
 include(joinpath(@__DIR__, "compiled_ground_contract.jl"))
+include(joinpath(@__DIR__, "src", "BeatEngineForceFloat64.jl"))
+using .BeatEngineForceFloat64
 include(joinpath(@__DIR__, "worker_backend_availability.jl"))
 
 function emit_event(event_type::String; kwargs...)
@@ -812,9 +814,30 @@ function solve_request(request)
     end
 end
 
+"""
+`BLAB_FORCE_FLOAT64=1` against the source/legacy and deploy schemas (#26, part 2).
+
+Every path in this driver is fixed to Float32 (`FloatType = Float32` in `solve_request_impl`,
+`solve_deploy_request_impl` and `evaluate_deploy_field_request_impl`; the source path also rounds
+`frequencies_hz` to Float32). None of them honours the switch, so a request that reaches them with
+the switch on is refused here instead of returning Float32 results under an FP64 promise. The FP64
+path is the compiled driver (`BeatEngineCompiledDriver.jl`). Without the switch nothing changes.
+"""
+function refuse_forced_float64_source_request(schema::AbstractString; force::Bool=beat_force_float64())
+    force || return nothing
+    path = schema in ("boundary_lab_deploy_solve", "boundary_lab_deploy_rom",
+                      "boundary_lab_deploy_microphone_sweep", "boundary_lab_deploy_field") ?
+        "deploy schema $(repr(schema))" : "source/legacy solve request"
+    error(
+        "$BEAT_FORCE_FLOAT64_ENV=1 is set, but the $path runs only in Float32 and cannot honour it. " *
+        "Use the compiled driver for FP64, or unset $BEAT_FORCE_FLOAT64_ENV.",
+    )
+end
+
 function solve_request_with_convention(request)
     try
         schema = String(get_value(request, "schema", ""))
+        refuse_forced_float64_source_request(schema)
         if schema in ("boundary_lab_deploy_solve", "boundary_lab_deploy_rom")
             solve_deploy_request_impl(request)
         elseif schema == "boundary_lab_deploy_microphone_sweep"
