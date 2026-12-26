@@ -103,7 +103,8 @@ end
 Release decision per excitation from a componentwise absolute error bound (same units as
 `values`), without a reference. `released[j]` is `true` when the bound proves both criteria,
 `false` when the bound is finite but does not prove them (recompute in Float64 suggested), and
-`missing` when undetermined (unknown bound, or a point not resolved by its bound: ε_i >= |p_i|).
+`missing` when undetermined (unknown bound, or a point not resolved by its bound: ε_i >= |p_i|,
+except an exact zero with a zero bound, which is resolved).
 `false` is not a proof of failure. Also `main_db_bound`, `null_db_bound` (largest level bound in
 each region; points not certainly in a null count to the main region), `normalized_error`
 (max ε / max |p|) and `uncertain_points` (membership of the main region not certain).
@@ -126,7 +127,10 @@ function online_acceptance(values, error_bound; main_db=DEFAULT_MAIN_DB, floor_d
         undetermined = false
         for i in axes(v, 1)
             lower = v[i, j] - e[i, j]
-            bound = lower > 0 ? level_error_bound(e[i, j], lower) : Inf
+            # an exact zero with an exact (zero) bound is proven: |p_ref,i| = 0, no level error
+            # (REVIEW-27-80d5edb P2)
+            bound = lower > 0 ? level_error_bound(e[i, j], lower) :
+                    (iszero(v[i, j]) && iszero(e[i, j]) ? 0.0 : Inf)
             certainly_null = v[i, j] + e[i, j] < floor * (M - E)
             certainly_main = lower >= floor * (M + E)
             if certainly_null
