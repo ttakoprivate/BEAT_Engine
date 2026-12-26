@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "beat-engine"
-version = "0.8.0"
+version = "0.9.0"
 description = "BEAT numerical engine and versioned worker client for electroacoustics"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -12,7 +12,9 @@ license = {file = "LICENSE"}
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff>=0.15,<0.16", "build"]
+# NumPy/SciPy are test-only: scripts/continuous_speaker_reader.py and its tests need them;
+# the public runtime modules stay standard-library only.
+dev = ["pytest", "ruff>=0.15,<0.16", "build", "numpy", "scipy"]
 
 [project.scripts]
 beat-engine = "beat_engine.__main__:main"

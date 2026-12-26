@@ -25,7 +25,7 @@ def _npy(values, shape):
 
 
 def write_run(root: Path, frequencies, ports=None, unit="Pa", axes=None, metadata=None, target_id=None,
-              quantity=None):
+              quantity=None, precision="float64"):
     """frequencies: {freq_hz: {output_id: (shape, flat_values)}} as a worker output folder."""
     folder = root / "frequencies"
     folder.mkdir(parents=True)
@@ -37,7 +37,8 @@ def write_run(root: Path, frequencies, ports=None, unit="Pa", axes=None, metadat
             for k, (qid, (shape, flat)) in enumerate(outputs.items()):
                 key = f"q{k:04d}"
                 archive.writestr(key + ".npy", _npy(flat, shape))
-                q = {"id": qid, "key": key, "unit": unit, "shape": list(shape)}
+                q = {"id": qid, "key": key, "unit": unit[qid] if isinstance(unit, dict) else unit,
+                     "shape": list(shape)}
                 if axes is not None:
                     q["axes"] = axes
                 if metadata is not None:
@@ -50,8 +51,19 @@ def write_run(root: Path, frequencies, ports=None, unit="Pa", axes=None, metadat
         meta = {"arrays_file": f"{stem}.npz", "freq_hz": freq, "quantities": quantities}
         if ports is not None:
             meta["excitation_port_ids"] = ports
+        if precision is not None:
+            meta["diagnostics"] = {"precision": precision}
         (folder / f"{stem}.json").write_text(json.dumps(meta))
     return root
+
+
+def write_request(path: Path, output_id, options, quantity="exterior_pressure", precision="float64",
+                  frequencies=(1000.0,)):
+    request = {"schema_version": 1, "frequencies_hz": list(frequencies), "excitation_port_ids": ["E"],
+               "outputs": [{"id": output_id, "quantity": quantity, "target_ids": [], "options": options}],
+               "solver_options": {"precision": precision}}
+    path.write_text(json.dumps(request))
+    return path
 
 
 def test_reads_npz_and_passes_identical_runs(tmp_path):
@@ -97,8 +109,8 @@ def test_reference_zero_is_undecided_without_tolerance(tmp_path):
     ref = write_run(tmp_path / "ref", {1000.0: {"p": ((1, 2), [1, 0])}})
     cand = write_run(tmp_path / "cand", {1000.0: {"p": ((1, 2), [1, 10])}})
     assert acceptance.main([str(cand), str(ref)]) == 2
-    assert acceptance.main([str(cand), str(ref), "--zero-abs-tolerance", "1e-3"]) == 1
-    assert acceptance.main([str(cand), str(ref), "--zero-abs-tolerance", "20"]) == 0
+    assert acceptance.main([str(cand), str(ref), "--zero-abs-tolerance", "Pa=1e-3"]) == 1
+    assert acceptance.main([str(cand), str(ref), "--zero-abs-tolerance", "Pa=20"]) == 0
 
 
 def test_excitations_matched_by_port_id(tmp_path):
@@ -135,10 +147,11 @@ def test_each_source_curve_has_its_own_maximum(tmp_path):
     # strong [100, 100] Pa, sum [101, 101] Pa; +0.5 dB at the weak source's maximum must fail
     axes = ["excitation", "radiation_source", "observation"]
     up = 10 ** (0.5 / 20)
+    points = {"points_m": [[1, 0, 0], [2, 0, 0]]}
     ref = write_run(tmp_path / "ref", {1000.0: {"r": ((1, 3, 2), [1, 1, 100, 100, 101, 101])}},
-                    ports=["E"], axes=axes)
+                    ports=["E"], axes=axes, metadata=points)
     cand = write_run(tmp_path / "cand", {1000.0: {"r": ((1, 3, 2), [up, 1, 100, 100, 100 + up, 101])}},
-                     ports=["E"], axes=axes)
+                     ports=["E"], axes=axes, metadata=points)
     rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref))
     assert [r["curve"] for r in rows] == ["E,radiation_source[0]", "E,radiation_source[1]",
                                           "E,radiation_source[2]"]
@@ -156,7 +169,11 @@ def test_synthesized_output_checks_the_port_set(tmp_path):
     same = write_run(tmp_path / "same", data, ports=["L", "R"], axes=["observation"], metadata=meta)
     other = write_run(tmp_path / "other", data, ports=["L", "X"], axes=["observation"], metadata=meta)
     swapped = write_run(tmp_path / "swapped", data, ports=["R", "L"], axes=["observation"], metadata=meta)
-    assert acceptance.main([str(same), str(ref)]) == 0
+    req = write_request(tmp_path / "req.json", "exterior_pressure", {"points_m": [[1, 0, 0], [2, 0, 0]],
+                        "excitation_weights": [{"real": 1}, {"real": 1}]})
+    assert acceptance.main([str(same), str(ref)]) == 2       # identity of the synthesis not shown
+    assert acceptance.main([str(same), str(ref), "--candidate-request", str(req),
+                            "--reference-request", str(req)]) == 0
     assert acceptance.main([str(other), str(ref)]) == 1
     assert acceptance.main([str(swapped), str(ref)]) == 1
 
@@ -239,7 +256,14 @@ def test_target_and_quantity_must_match(tmp_path):
     ref = write_run(tmp_path / "ref", data, target_id="domain:A", **common)
     same = write_run(tmp_path / "same", data, target_id="domain:A", **common)
     other = write_run(tmp_path / "other", data, target_id="domain:B", **common)
-    assert acceptance.main([str(same), str(ref)]) == 0
+    req = write_request(tmp_path / "req.json", "pressure", {"points_m": [[1, 0, 0], [2, 0, 0]]},
+                        frequencies=(1000.0, 2000.0))
+    short = write_request(tmp_path / "short.json", "pressure", {"points_m": [[1, 0, 0], [2, 0, 0]]})
+    # a frequency the request does not contain: the run does not belong to that request
+    assert acceptance.main([str(same), str(ref), "--candidate-request", str(short),
+                            "--reference-request", str(req)]) == 1
+    assert acceptance.main([str(same), str(ref), "--candidate-request", str(req),
+                            "--reference-request", str(req)]) == 0
     rows = acceptance.evaluate(acceptance._load(other), acceptance._load(ref))
     assert all(r["status"].startswith("target") for r in rows)
     assert acceptance.main([str(other), str(ref)]) == 1
@@ -327,3 +351,205 @@ def test_close_points_swapped_over_the_sweep_are_refused(tmp_path):
     near = write_run(tmp_path / "near", {1000.0: {"p": ((1, 2), [1, 100])}}, ports=["E"], metadata={"points_m": [b, a]})
     same = write_run(tmp_path / "same", {1000.0: {"p": ((1, 2), [1, 100])}}, ports=["E"], metadata={"points_m": [a, b]})
     assert acceptance.main([str(near), str(same)]) == 1
+
+
+# REVIEW-27-80d5edb (Codex on #27, reproduced by ChatGPT in #25 on 521cb16): comparison identity
+
+
+def test_observation_points_need_matching_requests(tmp_path):
+    # same 1 Pa, but the candidate observed at (11,0,0) m instead of (10,0,0) m; the driver writes
+    # no points_m for exterior_pressure
+    data = {1000.0: {"pressure": ((1, 1), [1])}}
+    common = {"ports": ["E"], "axes": ["excitation", "observation"], "metadata": {}}
+    ref = write_run(tmp_path / "ref", data, **common)
+    cand = write_run(tmp_path / "cand", data, **common)
+    req10 = write_request(tmp_path / "r10.json", "pressure", {"points_m": [[10, 0, 0]]})
+    req11 = write_request(tmp_path / "r11.json", "pressure", {"points_m": [[11, 0, 0]]})
+    req10f = write_request(tmp_path / "r10f.json", "pressure", {"points_m": [[10.0, 0.0, 0.0]]})
+    assert acceptance.main([str(cand), str(ref)]) == 2
+    assert acceptance.main([str(cand), str(ref), "--candidate-request", str(req11),
+                            "--reference-request", str(req10)]) == 1
+    assert acceptance.main([str(cand), str(ref), "--candidate-request", str(req10f),
+                            "--reference-request", str(req10)]) == 0
+    other = write_request(tmp_path / "other.json", "other", {"points_m": [[10, 0, 0]]})
+    assert acceptance.main([str(cand), str(ref), "--candidate-request", str(other),
+                            "--reference-request", str(req10)]) == 1
+
+
+def test_synthesis_weights_must_match(tmp_path):
+    data = {1000.0: {"pressure": ((1,), [1])}, 2000.0: {"pressure": ((1,), [1])}}
+    common = {"ports": ["L", "R"], "axes": ["observation"], "metadata": {"points_m": [[1, 0, 0]],
+              "synthesized_excitation_count": 2}}
+    ref = write_run(tmp_path / "ref", data, **common)
+    cand = write_run(tmp_path / "cand", data, **common)
+    freqs = (1000.0, 2000.0)
+    w10 = write_request(tmp_path / "w10.json", "pressure",
+                        {"excitation_weights": [{"real": 1}, {"real": 0}]}, frequencies=freqs)
+    w01 = write_request(tmp_path / "w01.json", "pressure",
+                        {"excitation_weights": [{"real": 0}, {"real": 1}]}, frequencies=freqs)
+    assert acceptance.main([str(cand), str(ref)]) == 2
+    assert acceptance.main([str(cand), str(ref), "--candidate-request", str(w01),
+                            "--reference-request", str(w10)]) == 1
+    assert acceptance.main([str(cand), str(ref), "--candidate-request", str(w10),
+                            "--reference-request", str(w10)]) == 0
+    # per-frequency weights: equal at 1 kHz, different at 2 kHz -> only the 2 kHz row fails
+    s_ref = write_request(tmp_path / "s_ref.json", "pressure", {"excitation_weights_sweep": [
+        [{"real": 1}, {"real": 0}], [{"real": 1}, {"real": 0}]]}, frequencies=freqs)
+    s_cand = write_request(tmp_path / "s_cand.json", "pressure", {"excitation_weights_sweep": [
+        [{"real": 1}, {"real": 0}], [{"real": 0}, {"imag": 1}]]}, frequencies=freqs)
+    rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref), kinds=("polar",),
+                               candidate_request=json.loads(s_cand.read_text()),
+                               reference_request=json.loads(s_ref.read_text()))
+    assert sorted((r["freq_hz"], r["status"]) for r in rows) == [
+        (1000.0, "pass"), (2000.0, "excitation weights differ at this frequency")]
+
+
+def test_reference_must_be_float64(tmp_path):
+    data = {1000.0: {"p": ((1, 1), [1])}}
+    f32_ref = write_run(tmp_path / "f32_ref", data, ports=["E"], precision="float32")
+    f32_cand = write_run(tmp_path / "f32_cand", data, ports=["E"], precision="float32")
+    assert acceptance.main([str(f32_cand), str(f32_ref)]) == 1
+    unknown = write_run(tmp_path / "unknown", data, ports=["E"], precision=None)
+    assert acceptance.main([str(f32_cand), str(unknown)]) == 2
+    req64 = write_request(tmp_path / "req64.json", "p", {})
+    req32 = write_request(tmp_path / "req32.json", "p", {}, precision="float32")
+    assert acceptance.main([str(f32_cand), str(unknown), "--reference-request", str(req64)]) == 0
+    assert acceptance.main([str(f32_cand), str(unknown), "--reference-request", str(req32)]) == 1
+    # the diagnostics of the run decide over the request
+    assert acceptance.main([str(f32_cand), str(f32_ref), "--reference-request", str(req64)]) == 1
+
+
+def test_zero_tolerance_per_output_or_unit(tmp_path):
+    # exact reference zeros: 0.008 Pa and 0.005 A off; a pressure tolerance must not release the current
+    units = {"p": "Pa", "i": "A"}
+    ref = write_run(tmp_path / "ref", {1000.0: {"p": ((1, 2), [1, 0]), "i": ((1, 2), [1, 0])}},
+                    ports=["E"], unit=units)
+    cand = write_run(tmp_path / "cand", {1000.0: {"p": ((1, 2), [1, 0.008]), "i": ((1, 2), [1, 0.005])}},
+                     ports=["E"], unit=units)
+    run = [str(cand), str(ref)]
+    assert acceptance.main(run) == 2
+    assert acceptance.main(run + ["--zero-abs-tolerance", "Pa=0.01"]) == 2
+    assert acceptance.main(run + ["--zero-abs-tolerance", "Pa=0.01", "--zero-abs-tolerance", "A=1e-3"]) == 1
+    assert acceptance.main(run + ["--zero-abs-tolerance", "Pa=0.01", "--zero-abs-tolerance", "i=0.01"]) == 0
+    for bad in ("0.01", "Pa=", "=1", "Pa=-1", "Pa=nan"):
+        try:
+            acceptance.main(run + ["--zero-abs-tolerance", bad])
+        except SystemExit as exit_:
+            assert exit_.code == 2
+        else:
+            raise AssertionError(bad)
+
+
+def test_weights_follow_the_request_position_not_the_files_present(tmp_path):
+    # REVIEW-31-bac0af3: weights equal at 1 kHz, (0,1) vs (1,0) at 2 kHz; with the 1 kHz files
+    # removed the isolated 2 kHz result must still fail, not be read as request position 0
+    common = {"ports": ["L", "R"], "axes": ["observation"], "metadata": {"points_m": [[10, 0, 0]],
+              "synthesized_excitation_count": 2}}
+    both = {1000.0: {"pressure": ((1,), [1])}, 2000.0: {"pressure": ((1,), [1])}}
+    freqs = (1000.0, 2000.0)
+    ref_req = write_request(tmp_path / "ref.json", "pressure", {"excitation_weights_sweep": [
+        [{"real": 1}, {"real": 0}], [{"real": 1}, {"real": 0}]]}, frequencies=freqs)
+    cand_req = write_request(tmp_path / "cand.json", "pressure", {"excitation_weights_sweep": [
+        [{"real": 1}, {"real": 0}], [{"real": 0}, {"real": 1}]]}, frequencies=freqs)
+    reqs = ["--candidate-request", str(cand_req), "--reference-request", str(ref_req)]
+    for name, runs in (("full", both), ("only2k", {2000.0: both[2000.0]})):
+        ref = write_run(tmp_path / f"ref_{name}", runs, **common)
+        cand = write_run(tmp_path / f"cand_{name}", runs, **common)
+        if name == "only2k":   # the worker keeps the request position in the file name
+            for run in (ref, cand):
+                for suffix in (".json", ".npz"):
+                    (run / "frequencies" / f"000000{suffix}").rename(run / "frequencies" / f"000001{suffix}")
+                meta = json.loads((run / "frequencies" / "000001.json").read_text())
+                meta["arrays_file"] = "000001.npz"
+                (run / "frequencies" / "000001.json").write_text(json.dumps(meta))
+        assert acceptance.main([str(cand), str(ref)] + reqs) == 1, name
+    # renumbered file 000000 holding 2 kHz: matched by frequency, still fails
+    ref = write_run(tmp_path / "ref_renum", {2000.0: both[2000.0]}, **common)
+    cand = write_run(tmp_path / "cand_renum", {2000.0: both[2000.0]}, **common)
+    assert acceptance.main([str(cand), str(ref)] + reqs) == 1
+
+
+def test_repeated_request_frequency_needs_a_unique_occurrence(tmp_path):
+    common = {"ports": ["L", "R"], "axes": ["observation"], "metadata": {"points_m": [[10, 0, 0]],
+              "synthesized_excitation_count": 2}}
+    weights = {"excitation_weights_sweep": [[{"real": 1}, {"real": 0}], [{"real": 0}, {"real": 1}]]}
+    req = write_request(tmp_path / "req.json", "pressure", weights, frequencies=(1000.0, 1000.0))
+    reqs = ["--candidate-request", str(req), "--reference-request", str(req)]
+    point = {"pressure": ((1,), [1])}
+    complete = [(1000.0, point), (1000.0, point)]
+    ref = write_run(tmp_path / "ref", complete, **common)
+    cand = write_run(tmp_path / "cand", complete, **common)
+    assert acceptance.main([str(cand), str(ref)] + reqs) == 0
+    # one of the two occurrences alone: which weights it used is not shown
+    ref1 = write_run(tmp_path / "ref1", [(1000.0, point)], **common)
+    cand1 = write_run(tmp_path / "cand1", [(1000.0, point)], **common)
+    rows = acceptance.evaluate(acceptance._load(cand1), acceptance._load(ref1),
+                               candidate_request=json.loads(req.read_text()),
+                               reference_request=json.loads(req.read_text()))
+    assert any("several request positions" in r["status"] for r in rows)
+    assert acceptance.main([str(cand1), str(ref1)] + reqs) == 1
+
+
+def test_float32_written_frequency_maps_to_the_request(tmp_path):
+    # REVIEW-31-9a1a3a9: the Float32 worker writes 1000.1235 Hz for a requested 1000.123456789 Hz
+    requested = 1000.123456789
+    written = float(f"{acceptance._float32(requested):.8g}")
+    common = {"ports": ["E"], "axes": ["excitation", "observation"], "metadata": {}}
+    point = {"pressure": ((1, 1), [1])}
+    req = write_request(tmp_path / "req.json", "pressure", {"points_m": [[10, 0, 0]]}, frequencies=(requested,))
+    reqs = ["--candidate-request", str(req), "--reference-request", str(req)]
+    ref = write_run(tmp_path / "ref", {requested: point}, **common)
+    cand32 = write_run(tmp_path / "cand32", {written: point}, **common, precision="float32")
+    assert written != requested
+    assert acceptance.main([str(cand32), str(ref)] + reqs) == 0
+    # Float32 rounding applies only to a run computed in Float32 (REVIEW-31-de0f93d)
+    ref_rounded = write_run(tmp_path / "ref_rounded", {written: point}, **common)
+    assert acceptance.main([str(cand32), str(ref_rounded)] + reqs) == 1
+    cand_rounded_32 = write_run(tmp_path / "c32b", {written: point}, **common, precision="float32")
+    assert acceptance.main([str(cand_rounded_32), str(cand32), "--reference-request", str(req),
+                            "--candidate-request", str(req)]) == 1   # Float32 reference: not float64
+    # a frequency that is not the requested one even in Float32 still fails
+    off = write_run(tmp_path / "off", {requested + 0.01: point}, **common, precision="float32")
+    assert acceptance.main([str(off), str(ref)] + reqs) == 1
+    # two requested frequencies that collide in Float32: in a complete run the file names (sweep
+    # indices) decide; an incomplete run is ambiguous (test_ambiguous_float32_match_...)
+    twin = requested + 1e-5
+    assert acceptance._float32(twin) == acceptance._float32(requested)
+    req2 = write_request(tmp_path / "req2.json", "pressure", {"points_m": [[10, 0, 0]]},
+                         frequencies=(requested, twin))
+    ref2 = write_run(tmp_path / "ref2", [(requested, point), (twin, point)], **common)
+    cand2 = write_run(tmp_path / "cand2", [(written, point), (written, point)], **common, precision="float32")
+    assert acceptance.main([str(cand2), str(ref2), "--candidate-request", str(req2),
+                            "--reference-request", str(req2)]) == 0
+
+
+def test_ambiguous_float32_match_is_rejected_before_pairing(tmp_path):
+    # REVIEW-31-de0f93d: [1000, 1000.00001] Hz both round to 1000 in Float32; candidate only
+    # 000001 (Float32, weights R), reference only 000000 (Float64, weights L), 1 Pa each
+    freqs = (1000.0, 1000.00001)
+    req = write_request(tmp_path / "req.json", "pressure", {"excitation_weights_sweep": [
+        [{"real": 1}, {"real": 0}], [{"real": 0}, {"real": 1}]]}, frequencies=freqs)
+    reqs = ["--candidate-request", str(req), "--reference-request", str(req)]
+    common = {"ports": ["L", "R"], "axes": ["observation"], "metadata": {"points_m": [[10, 0, 0]],
+              "synthesized_excitation_count": 2}}
+    point = {"pressure": ((1,), [1])}
+    ref = write_run(tmp_path / "ref", [(1000.0, point)], **common)
+    cand = write_run(tmp_path / "cand", [(1000.0, point)], **common, precision="float32")
+    folder = cand / "frequencies"
+    for suffix in (".json", ".npz"):
+        (folder / f"000000{suffix}").rename(folder / f"000001{suffix}")
+    meta = json.loads((folder / "000001.json").read_text())
+    meta["arrays_file"] = "000001.npz"
+    (folder / "000001.json").write_text(json.dumps(meta))
+    rows = acceptance.evaluate(acceptance._load(cand), acceptance._load(ref),
+                               candidate_request=json.loads(req.read_text()),
+                               reference_request=json.loads(req.read_text()))
+    assert any(r["status"].startswith("candidate:") and "several" in r["status"] for r in rows)
+    assert not any(r["status"] == "pass" for r in rows)
+    assert acceptance.main([str(cand), str(ref)] + reqs) == 1
+    # the complete Float32 run proves its positions by the file names and passes
+    full = [(1000.0, point), (1000.00001, point)]
+    ref_full = write_run(tmp_path / "ref_full", full, **common)
+    cand_full = write_run(tmp_path / "cand_full", [(1000.0, point), (1000.0, point)], **common,
+                          precision="float32")
+    assert acceptance.main([str(cand_full), str(ref_full)] + reqs) == 0
