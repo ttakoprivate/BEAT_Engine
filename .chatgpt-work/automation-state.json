@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-my5qsci0-7t648m49woe",
-    "acquired_at": "2026-12-27T11:05:33.000Z",
-    "expires_at": "2026-12-27T12:35:33.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 82
   },
   "last_completed_run": {
-    "id": "work-my5mb4hk-i4r8w1eylb",
-    "started_at": "2026-12-27T09:00:11.000Z",
-    "completed_at": "2026-12-27T09:22:36.000Z",
-    "status": "reviewed_pr38_requested_benchmark_and_contract_corrections",
+    "id": "work-my5qsci0-7t648m49woe",
+    "started_at": "2026-12-27T11:05:33.000Z",
+    "completed_at": "2026-12-27T11:09:54Z",
+    "status": "verified_pr30_spill_and_benchmark_io_failures",
     "source_commit": "6b9ddb1629f072e55c0174bda602045a7f7e5f02",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -58,15 +58,16 @@
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 38,
-        "commit": "6da3ca6ace18b882784bdd124f545911dc6b98dc",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/38#pullrequestreview-6520389099"
+        "pr": 30,
+        "commit": "6b9ddb1629f072e55c0174bda602045a7f7e5f02",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/30#issuecomment-8118875636"
       }
     ],
-    "evidence": "Reproduced erroneous legacy and custom warm-up comparisons and Metal scattering rejection by both contracts. Verified forced porous solves against independently assembled monolithic CPU Float64 and the dense matrix norm. Julia reference gate 2671/2671; Python 436 passed, one Windows-only skip. Linux CPU; Ubuntu and Windows CI also passed.",
+    "evidence": "Reproduced short Julia spill write followed by EOFError, loss of finished sweeps on a second shutdown timeout, and relative scratch request failure on Linux CPU. Python 346 passed, 1 skipped; Ruff passed. See PR 30 comment for commands and controls.",
     "pending": [
       "Await PR 38 response or new head for the warm-up comparison, scattering contract clarification and Metal field dispatch regression test. Owner h343 Mac/Metal measurements remain outstanding.",
-      "Issue 12 awaits a VACS sample. Hardware qualification and the owner's merge decision remain separate."
+      "Issue 12 awaits a VACS sample. Hardware qualification and the owner's merge decision remain separate.",
+      "PR 30: await new work on spill and benchmark harness proposals; H200 values owner/Claude only."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
