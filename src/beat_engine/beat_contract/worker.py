@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import SYSTEM_RESULT_VERSION, SYSTEM_SOLVE_REQUEST_VERSION, validate_solve_request
+from . import SYSTEM_RESULT_VERSION, SYSTEM_SOLVE_REQUEST_VERSION, region_material_model, validate_solve_request
 
 WORKER_PROTOCOL_VERSION = 1
 FIELD_ARRAY_VERSION = 1
@@ -65,7 +65,12 @@ def validate_worker_ready(info: dict) -> None:
                 and all(isinstance(profile, str) and bool(profile.strip()) for profile in profiles),
                 f"invalid {name} capabilities; expected a list of non-empty strings.",
             )
-    for name in ("fem_wall_loss_models", "fem_wall_loss_scopes"):
+    for name in (
+        "fem_wall_loss_models",
+        "fem_wall_loss_scopes",
+        "fem_region_material_models",
+        "fem_region_material_frames",
+    ):
         if name in info:
             values = info[name]
             _require(
@@ -102,6 +107,12 @@ def validate_worker_ready(info: dict) -> None:
     for name, backend in backends.items():
         _require(isinstance(backend, dict) and type(backend.get("available")) is bool, f"invalid {name} availability.")
         _require(isinstance(backend.get("reason", ""), str), f"invalid {name} availability reason.")
+        if "fem_region_material_models" in backend:
+            models = backend["fem_region_material_models"]
+            _require(
+                isinstance(models, list) and all(isinstance(model, str) and bool(model.strip()) for model in models),
+                f"invalid {name} fem_region_material_models capabilities; expected a list of non-empty strings.",
+            )
 
 
 def negotiate_submission(info: dict, request: dict, operation: str) -> dict:
@@ -118,6 +129,20 @@ def negotiate_submission(info: dict, request: dict, operation: str) -> dict:
         return command
     if operation == "solve":
         validate_solve_request(request)
+        if any(c["kind"] == "incident_plane_wave" for c in request["compiled_system"]["components"]):
+            backend = request["solver_options"].get("bem_backend", "cpu")
+            _require(
+                backend in info.get("exterior_scattering_v1", []), f"exterior scattering v1 is unavailable on {backend}"
+            )
+            if request["solver_options"].get("symmetry") == "ground":
+                _require(
+                    backend in info.get("ground_scattering_v1", []), f"wall scattering is unavailable on {backend}"
+                )
+        if any(o["quantity"] == "exterior_absorbed_power" for o in request["outputs"]):
+            _require(
+                "exterior_absorbed_power" in info.get("optional_output_quantities", []),
+                "exterior absorbed power is unavailable; update BEAT Engine.",
+            )
         if any("mesh_data" in mesh for mesh in request["compiled_system"]["meshes"]):
             _require(1 in contracts.get("mesh_data", []), "mesh_data version 1 is unavailable; update BEAT Engine.")
         for name, version in (
@@ -153,6 +178,19 @@ def negotiate_submission(info: dict, request: dict, operation: str) -> dict:
                     model in info.get("fem_wall_loss_models", []),
                     f"thermoviscous wall loss model {model!r} is unavailable; update BEAT Engine.",
                 )
+        for region in request["compiled_system"]["regions"]:
+            loss_model = region["loss_model"]
+            model = region_material_model(loss_model)
+            if model == "air":
+                continue
+            _require(
+                model in info.get("fem_region_material_models", []),
+                f"region material model {model!r} is unavailable; update BEAT Engine.",
+            )
+            _require(
+                loss_model["frame"] in info.get("fem_region_material_frames", []),
+                f"region material frame {loss_model['frame']!r} is unavailable; update BEAT Engine.",
+            )
         options = request["solver_options"]
         kinds = {region["kind"] for region in request["compiled_system"]["regions"]}
         kind = (
@@ -265,7 +303,28 @@ def negotiate_submission(info: dict, request: dict, operation: str) -> dict:
         convention in backend.get("phasor_conventions", info.get("phasor_conventions", ["exp(-i omega t)"])),
         f"phasor convention {convention!r} is not qualified for backend {backend_name!r}.",
     )
+    if operation == "solve":
+        # A backend may qualify fewer region materials than the worker parses (the worker
+        # announces which, per backend); it falls back to the worker list.
+        for region in request["compiled_system"]["regions"]:
+            model = region_material_model(region["loss_model"])
+            if model == "air" or model in _backend_region_material_models(info, backend):
+                continue
+            qualifying = [
+                name
+                for name, candidate in info.get("backends", {}).items()
+                if model in _backend_region_material_models(info, candidate)
+            ]
+            _require(
+                False,
+                f"region material model {model!r} (region {region['id']!r}) is not qualified for backend "
+                f"{backend_name!r}; it is qualified on: {', '.join(qualifying) or 'no backend'}.",
+            )
     return command
+
+
+def _backend_region_material_models(info: dict, backend: dict) -> list:
+    return backend.get("fem_region_material_models", info.get("fem_region_material_models", ["air"]))
 
 
 def validate_worker_event(event: dict) -> None:

@@ -165,6 +165,11 @@ def main():
         action="store_true",
         help="with --reference: per output, frequency and excitation, the largest pointwise complex relative error",
     )
+    parser.add_argument(
+        "--allow-mixed-warmup",
+        action="store_true",
+        help="compare runs taken with different --warmup settings (cold and warmed sweeps)",
+    )
     args = parser.parse_args()
     reference = json.loads(args.reference.read_text()) if args.reference else None
 
@@ -175,6 +180,12 @@ def main():
         if not runs:
             raise SystemExit(f"no runs match {pattern!r}")
         stages.append((label, runs))
+    # A cold sweep (--warmup none) includes run-time compilation a warmed one does not.
+    warmups = {run.get("warmup", "two") for _, runs in stages for run in runs}
+    if len(warmups) > 1 and not args.allow_mixed_warmup:
+        parser.error(
+            f"runs differ in --warmup ({', '.join(sorted(warmups))}); pass --allow-mixed-warmup to compare them"
+        )
 
     first_median = statistics.median(r["wall_s"] for r in stages[0][1])
     for label, runs in stages:

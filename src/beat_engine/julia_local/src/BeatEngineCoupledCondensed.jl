@@ -248,11 +248,53 @@ mutable struct RefinedDenseLU
     unknown_blocks::Union{Nothing,Vector{UnitRange{Int}}}   # see SplitRefinedLU
 end
 
+"""
+    _dense_matrix_scan(matrix) -> (finite, inf_norm, max_abs)
+
+Whether every entry is finite, `opnorm(matrix, Inf)` and `maximum(abs, matrix)`, from one
+column-major pass split into row bands across threads.
+
+`opnorm(matrix, Inf)` walks a column-major matrix row by row; at the 3,116-unknown
+Multi_region_SAWMOD system that one call took 0.10 s of a 0.17 s Float32 LU (M1 Max), and the
+separate maximum another 0.04 s. Here each row's sum still adds its columns in order, as
+`opnorm` does, so the norm is bit-identical; a maximum does not depend on order. `inf_norm` and
+`max_abs` are only meaningful when `finite` holds.
+"""
+function _dense_matrix_scan(matrix::Matrix{ComplexF64})
+    rows, columns = size(matrix)
+    rows == 0 && return (finite=true, inf_norm=0.0, max_abs=0.0)
+    band_count = clamp(cld(rows, 64), 1, Threads.nthreads())
+    bands = collect(Iterators.partition(1:rows, cld(rows, band_count)))
+    scan_band = band -> begin
+        sums = zeros(Float64, length(band))
+        finite = true
+        max_abs = 0.0
+        @inbounds for column in 1:columns
+            for (local_row, row) in enumerate(band)
+                value = matrix[row, column]
+                finite &= isfinite(value)
+                magnitude = abs(value)
+                sums[local_row] += magnitude
+                max_abs = max(max_abs, magnitude)
+            end
+        end
+        (finite, maximum(sums; init=0.0), max_abs)
+    end
+    results = length(bands) == 1 ? [scan_band(only(bands))] :
+              fetch.([Threads.@spawn(scan_band(band)) for band in bands])
+    return (
+        finite=all(result -> result[1], results),
+        inf_norm=maximum(result -> result[2], results),
+        max_abs=maximum(result -> result[3], results),
+    )
+end
+
 function RefinedDenseLU(matrix::Matrix{ComplexF64})
-    all(isfinite, matrix) || throw(ArgumentError("dense coupled matrix has non-finite entries"))
+    scan = _dense_matrix_scan(matrix)
+    scan.finite || throw(ArgumentError("dense coupled matrix has non-finite entries"))
     tolerance = _dense_componentwise_enabled() ? _dense_componentwise_tolerance(size(matrix, 1)) : NaN
-    refined = RefinedDenseLU(matrix, opnorm(matrix, Inf), nothing, nothing, 0, nothing, NaN, NaN, tolerance, Float64[], Bool[], zeros(0, 0), nothing, nothing, 0, nothing)
-    if maximum(abs, matrix; init=0.0) > floatmax(Float32)
+    refined = RefinedDenseLU(matrix, scan.inf_norm, nothing, nothing, 0, nothing, NaN, NaN, tolerance, Float64[], Bool[], zeros(0, 0), nothing, nothing, 0, nothing)
+    if scan.max_abs > floatmax(Float32)
         _dense_fall_back!(refined, "an entry is outside the Float32 range")
     else
         candidate = dense_lu!(ComplexF32.(matrix); check=false)
@@ -1009,6 +1051,8 @@ widened copy of `fem_mesh`.
   consistently in Float64, so its row sums vanish to Float64 round-off on that geometry.
 - **Elements:** P1, exactly as `prepare_coupled_cache` assembles the cached system; the Float64
   stiffness and mass must have the cached stiffness's sparsity pattern, or this refuses.
+- **Regions:** a cache with per-region materials reassembles each region's `K_r`/`M_r` in
+  Float64 the same way and forms `sum_r a_r K_r + b_r M_r` on the same pattern.
 - **Walls:** wall-impedance boundary masses are widened, not reassembled: they are positive
   boundary terms with no cancellation to protect.
 - **Cache:** `store` (the cache's) keeps the matrices across frequencies, keyed by value on what
@@ -1016,11 +1060,13 @@ widened copy of `fem_mesh`.
   a mesh or loss change made in place is picked up.
 """
 function _fem_system_float64(store, fem_mesh::VolumeMesh, prepared, frequency_hz, sound_speed, density)
+    fem_regions = prepared.fem_regions
     walls = [operator.matrix for operator in prepared.wall_impedance_operators]
     cached = !isnothing(store) && haskey(store, :matrices) &&
              store[:vertices] == fem_mesh.vertices && store[:tetrahedra] == fem_mesh.tetrahedra &&
              store[:bulk_loss] == prepared.bulk_loss_factor_by_vertex && store[:walls] == walls &&
-             store[:thermoviscous] == prepared.thermoviscous_operator
+             store[:thermoviscous] == prepared.thermoviscous_operator &&
+             isequal(store[:fem_regions], fem_regions)
     matrices = cached ? store[:matrices] : nothing
     if isnothing(matrices)
         mesh = VolumeMesh{Float64}(
@@ -1045,6 +1091,8 @@ function _fem_system_float64(store, fem_mesh::VolumeMesh, prepared, frequency_hz
             walls=[SparseMatrixCSC{Float64,Int}(operator.matrix) for operator in prepared.wall_impedance_operators],
             thermoviscous=isnothing(prepared.thermoviscous_operator) ? nothing :
                 thermoviscous_surface_operator(mesh, prepared.thermoviscous_operator.face_indices),
+            region_operator=isnothing(fem_regions) ? nothing : prepare_region_fem_operator(
+                mesh, fem_regions.tetrahedron_ranges, fem_regions.materials, stiffness, mass),
         )
         if !isnothing(store)
             store[:vertices] = copy(fem_mesh.vertices)
@@ -1052,16 +1100,13 @@ function _fem_system_float64(store, fem_mesh::VolumeMesh, prepared, frequency_hz
             store[:bulk_loss] = copy(prepared.bulk_loss_factor_by_vertex)
             store[:walls] = [copy(matrix) for matrix in walls]
             store[:thermoviscous] = deepcopy(prepared.thermoviscous_operator)
+            store[:fem_regions] = deepcopy(fem_regions)
             store[:matrices] = matrices
         end
     end
     omega = 2pi * Float64(frequency_hz)
-    system = assemble_fem_dynamic_stiffness(
-        matrices.stiffness,
-        matrices.mass,
-        omega / Float64(sound_speed);
-        bulk_loss_mass=matrices.bulk_loss_mass,
-    )
+    # `matrices` carries the cache's operator fields in Float64: the same air or per-region form.
+    system = coupled_fem_dynamic_stiffness(matrices, omega, Float64(sound_speed), Float64(density))
     system = add_thermoviscous_terms(system, matrices.thermoviscous,
         Float64(frequency_hz), Float64(sound_speed), Float64(density))
     for (operator, matrix) in zip(prepared.wall_impedance_operators, matrices.walls)
@@ -2250,6 +2295,7 @@ function prepare_condensed_coupled_cache(
     wall_impedances=NamedTuple[],
     thermoviscous_walls=NamedTuple[],
     bem_backend::Symbol=:cpu,
+    fem_regions=nothing,
 ) where {T<:AbstractFloat}
     # The condensed solver's linear algebra is CPU-only; the BEM operators may
     # come from the CPU or from Metal, which hands them back as host matrices.
@@ -2268,6 +2314,7 @@ function prepare_condensed_coupled_cache(
         bulk_loss_factor_by_vertex=bulk_loss_factor_by_vertex,
         wall_impedances=wall_impedances,
         thermoviscous_walls=thermoviscous_walls,
+        fem_regions=fem_regions,
     )
     # The base order is always carried, whether or not any frequency selects it: with the q1 tier
     # enabled and a base order of 4, every frequency can select 1 or 2 and leave the base out of
@@ -2846,6 +2893,7 @@ function build_condensed_coupled_system(
     schur_block_columns::Int=32,
     allow_transducer_condensation::Bool=true,
     bem_operators=nothing,
+    fem_regions=nothing,
 ) where {T<:AbstractFloat}
     # `relative_residual` needs the monolithic coupled matrix, which this formulation never
     # forms. `fem_interior_residual` on each solution is the condensed-appropriate check.
@@ -2905,6 +2953,7 @@ function build_condensed_coupled_system(
         ),
         wall_impedances=wall_impedances,
         thermoviscous_walls=thermoviscous_walls,
+        fem_regions=fem_regions,
     ) : cache
     if !isnothing(cache)
         # Orders are compared as integers. `TriangleRule` defines no `==`, so comparing rules here
@@ -2947,12 +2996,7 @@ function build_condensed_coupled_system(
 
     omega = T(2pi) * frequency_hz
     wavenumber = omega / sound_speed
-    fem_system = assemble_fem_dynamic_stiffness(
-        prepared.stiffness,
-        prepared.mass,
-        wavenumber;
-        bulk_loss_mass=prepared.bulk_loss_mass,
-    )
+    fem_system = coupled_fem_dynamic_stiffness(prepared, omega, sound_speed, density)
     fem_system = add_thermoviscous_terms(
         fem_system, prepared.thermoviscous_operator, frequency_hz, sound_speed, density)
     wall_admittances = Complex{T}[

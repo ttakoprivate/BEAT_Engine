@@ -330,3 +330,99 @@ def test_pointwise_labels_outputs_without_an_excitation_axis():
     result = coil_result(["L"], [1, 2], axes=("observation", "transducer"))
     labels, _, verified = next(iter(compare.pointwise(outputs(result), outputs(result)).values()))
     assert labels == ["observation#1", "observation#2"] and verified
+
+
+matrix = load_script("benchmark_matrix")
+porous_requests = load_script("porous_benchmark_requests")
+
+
+def test_matrix_interleaves_rounds_and_compares_in_config_order(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(matrix.subprocess, "run", lambda command, **kwargs: calls.append((command, kwargs)))
+    other = tmp_path / "main" / "src"
+    argv = ["matrix", "--backend", "cuda", "--runs", "2", "--out-dir", str(tmp_path / "runs")]
+    argv += ["--config", f"main=req.json@{other}", "--config", "JCA limp=req.json"]
+    monkeypatch.setattr(sys, "argv", argv)
+    matrix.main()
+    runs, (compare_command, _) = calls[:-1], calls[-1]
+    outs = [Path(command[command.index("--out") + 1]).name for command, _ in runs]
+    assert outs == ["main_r1.json", "JCA_limp_r1.json", "main_r2.json", "JCA_limp_r2.json"]
+    assert all(command[command.index("--backend") + 1] == "cuda" for command, _ in runs)
+    assert all(Path(command[command.index("--out") + 1]).is_absolute() for command, _ in runs)
+    assert runs[0][1]["env"]["PYTHONPATH"].split(os.pathsep)[0] == str(other.resolve())
+    assert runs[1][1]["env"].get("PYTHONPATH") == os.environ.get("PYTHONPATH")
+    stages = [compare_command[i + 1] for i, arg in enumerate(compare_command) if arg == "--stage"]
+    assert [stage.split("=")[0] for stage in stages] == ["main", "JCA limp"]
+    assert stages[1].endswith("JCA_limp_r*.json")
+
+
+def test_matrix_config_keeps_windows_drive_letters():
+    label, request, source = matrix.parse_config(r"main=C:\runs\sawmod.json@C:\src\BEAT_main\src")
+    assert label == "main"
+    assert str(request).endswith(r"C:\runs\sawmod.json") or request.name == "sawmod.json"
+    assert str(source).endswith("src")
+
+
+def test_porous_variants_change_only_the_body_material(tmp_path, monkeypatch):
+    regions = [
+        {"id": "region:chamber", "kind": "bounded_air", "loss_model": {"bulk_loss_factor": 0.02}},
+        {"id": "region:port", "kind": "bounded_air", "loss_model": {"bulk_loss_factor": 0.01}},
+    ]
+    request = {"compiled_system": {"regions": regions}, "solver_options": {"precision": "float32"}}
+    (tmp_path / "box.json").write_text(json.dumps(request))
+    argv = ["porous", str(tmp_path / "box.json"), "--body", "region:chamber", "--out-dir", str(tmp_path / "out")]
+    monkeypatch.setattr(sys, "argv", argv)
+    porous_requests.main()
+    loss = {}
+    for name in ("air", "jca", "jcal", "limp"):
+        variant = json.loads((tmp_path / "out" / f"box_{name}.json").read_text())
+        assert variant["solver_options"] == {"precision": "float32", "phasor_convention": "exp(+i omega t)"}
+        chamber, port = variant["compiled_system"]["regions"]
+        assert port == regions[1]
+        loss[name] = chamber["loss_model"]
+    assert loss["air"] == {"bulk_loss_factor": 0.02}
+    assert (loss["jca"]["model"], loss["jca"]["frame"], loss["jca"]["porosity"]) == ("jca", "rigid", 0.98)
+    assert loss["jcal"]["static_thermal_permeability_m2"] == 2e-9 and loss["jcal"]["model"] == "jcal"
+    assert loss["limp"]["frame"] == "limp" and loss["limp"]["frame_density_kg_per_m3"] == 30.0
+
+
+def test_benchmark_records_result_arrival_and_cold_sweep(tmp_path):
+    args = argparse.Namespace(
+        label="cold",
+        backend="cpu",
+        precision="float32",
+        request=None,
+        mesh="test.msh",
+        threads="2",
+        frequencies=[100.0, 200.0],
+        warmup="none",
+    )
+    rows = [{**benchmark_result(100.0), "_arrival_s": 1.5}, {**benchmark_result(200.0), "_arrival_s": 2.0}]
+    out = tmp_path / "run.json"
+    benchmark.write_run(out, args, "test", 0.5, None, 1, 2.0, rows, None, None)
+    record = json.loads(out.read_text())
+    assert record["warmup"] == "none" and record["warmup_s"] is None
+    assert [row["arrival_s"] for row in record["frequencies"]] == [1.5, 2.0]
+    assert len(record["outputs"]) == 4
+
+
+def test_cli_refuses_mixed_warmup_unless_allowed(tmp_path, monkeypatch, capsys):
+    base = {
+        **run([1]),
+        "wall_s": 1.0,
+        "commit": "test",
+        "backend": "cpu",
+        "memory_mb": {"before_sweep": None, "peak_sweep": None},
+        "frequencies": [],
+    }
+    (tmp_path / "warm.json").write_text(json.dumps(base))  # legacy record: warmed
+    (tmp_path / "cold.json").write_text(json.dumps({**base, "warmup": "none"}))
+    argv = ["compare", "--stage", f"warm={tmp_path / 'warm.json'}", "--stage", f"cold={tmp_path / 'cold.json'}"]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as exc:
+        compare.main()
+    assert exc.value.code == 2
+    assert "--allow-mixed-warmup" in capsys.readouterr().err
+    monkeypatch.setattr(sys, "argv", [*argv, "--allow-mixed-warmup"])
+    compare.main()
+    assert "warm -> cold" in capsys.readouterr().out

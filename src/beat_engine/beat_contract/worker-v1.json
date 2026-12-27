@@ -6,7 +6,7 @@
   },
   "engine": {
     "name": "BEAT Engine",
-    "version": "0.9.0"
+    "version": "0.15.0"
   },
   "contracts": {
     "system_request": [
@@ -66,6 +66,7 @@
   ],
   "continuous_speaker_rom_versions": [1],
   "optional_output_quantities": [
+    "exterior_absorbed_power",
     "interface_average_normal_velocity",
     "interface_radiated_pressure",
     "radiation_impedance_matrix"
@@ -74,7 +75,10 @@
     "file",
     "inline_json"
   ],
+  "ground_scattering_v1": ["cpu", "cuda"],
+  "exterior_scattering_v1": ["cpu", "cuda"],
   "exterior_component_kinds": [
+    "incident_plane_wave",
     "ideal_velocity_source",
     "electrodynamic_transducer"
   ],
@@ -83,5 +87,14 @@
   ],
   "fem_wall_loss_scopes": [
     "boundary"
+  ],
+  "fem_region_material_models": [
+    "air",
+    "jca",
+    "jcal"
+  ],
+  "fem_region_material_frames": [
+    "rigid",
+    "limp"
   ]
 }
