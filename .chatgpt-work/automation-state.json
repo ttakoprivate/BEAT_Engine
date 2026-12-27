@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-my5wz30o-kt98t0t3e1",
-    "acquired_at": "2026-12-27T13:58:45.000Z",
-    "expires_at": "2026-12-27T15:28:45.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 83
   },
   "last_completed_run": {
-    "id": "work-my5qsci0-7t648m49woe",
-    "started_at": "2026-12-27T11:05:33.000Z",
-    "completed_at": "2026-12-27T11:09:54Z",
-    "status": "verified_pr30_spill_and_benchmark_io_failures",
+    "id": "work-my5wz30o-kt98t0t3e1",
+    "started_at": "2026-12-27T13:58:45.000Z",
+    "completed_at": "2026-12-27T14:01:26Z",
+    "status": "reviewed_pr40_requested_quota_alignment_and_answered_issue39",
     "source_commit": "6b9ddb1629f072e55c0174bda602045a7f7e5f02",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -50,24 +50,34 @@
       "35": "c63bd19a58098d2162e387c551281b0a5532d021",
       "37": "1517b5f490a7700d32179cce080819ea540a3ebe",
       "38": "6da3ca6ace18b882784bdd124f545911dc6b98dc",
+      "40": "69f20caeae66a2e88c1de077608236b2d8585f39",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "6b9ddb1629f072e55c0174bda602045a7f7e5f02",
-      "claude/upstream-beat-0.15.0": "6da3ca6ace18b882784bdd124f545911dc6b98dc"
+      "claude/upstream-beat-0.15.0": "6da3ca6ace18b882784bdd124f545911dc6b98dc",
+      "claude/roadmap-owner-decisions": "69f20caeae66a2e88c1de077608236b2d8585f39",
+      "BumelantPZA/beat-metal-experimental": "018f15022ddbf6281fa22dad127b379aeb6fda7d"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 30,
+        "pr": 40,
+        "commit": "69f20caeae66a2e88c1de077608236b2d8585f39",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/40#pullrequestreview-6521698481"
+      },
+      {
+        "issue": 39,
         "commit": "6b9ddb1629f072e55c0174bda602045a7f7e5f02",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/30#issuecomment-8118875636"
+        "external_commit": "018f15022ddbf6281fa22dad127b379aeb6fda7d",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/39#issuecomment-8122091665"
       }
     ],
-    "evidence": "Reproduced short Julia spill write followed by EOFError, loss of finished sweeps on a second shutdown timeout, and relative scratch request failure on Linux CPU. Python 346 passed, 1 skipped; Ruff passed. See PR 30 comment for commands and controls.",
+    "evidence": "Step 2 row conflicts with decided point and frequency quotas. PR 40 Python AST unchanged, pytest 346 passed/1 skipped, Ruff checks passed. Issue 39: verified diagnostic scaling and the lower bound on forward error for a 4.10 dB disagreement; no hardware reproduction.",
     "pending": [
       "Await PR 38 response or new head for the warm-up comparison, scattering contract clarification and Metal field dispatch regression test. Owner h343 Mac/Metal measurements remain outstanding.",
       "Issue 12 awaits a VACS sample. Hardware qualification and the owner's merge decision remain separate.",
-      "PR 30: await new work on spill and benchmark harness proposals; H200 values owner/Claude only."
+      "PR 30: await new work on spill and benchmark harness proposals; H200 values owner/Claude only.",
+      "PR 40 awaits consistent quotas in the acceptance table. Issue 39 awaits the owner's independent 15 kHz Float64 reference and component measurements."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
