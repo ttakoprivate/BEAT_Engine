@@ -187,7 +187,20 @@ end
             for (x, y) in zip(solutions, ref_solutions), (name, value) in pairs(outputs(x))
                 reference_value = getproperty(y, name)
                 @test all(!iszero, reference_value)
-                @test maxrel(value, reference_value) < 1e-5
+                pointwise = maxrel(value, reference_value)
+                scaled = maximum(abs.(value .- reference_value)) / maximum(abs, reference_value)
+                println("  simulated CUDA vs CPU condensed, $name: max pointwise rel. $pointwise, scaled $scaled")
+                if name == :interface_flux
+                    # Both paths reconstruct the flux in Float32 with different operation order, so
+                    # the difference is Float32 rounding relative to the largest entry, amplified at
+                    # smaller ones: Linux x86-64 2.7e-7 scaled / 2.3e-6 pointwise (at 0.12 max|b|),
+                    # macOS arm64 CI 1.37e-5 pointwise (PR #38). Accuracy against Float64 is
+                    # checked elsewhere; this test checks that the CUDA path reproduces the CPU one.
+                    @test scaled < 1e-5
+                    @test pointwise < 1e-4
+                else
+                    @test pointwise < 1e-5
+                end
             end
             before = FakeCondensedCuda.freed[]               # solves free their own device vectors
             release_condensed_coupled_system!(system)
