@@ -265,18 +265,20 @@ end
             # the values equal the unforced CPU Float32 ones; elsewhere the device check refuses.
             # Metal pressure itself runs on the device and is covered by the Metal CI job.
             if quantity == "pressure_gradient_v1"
-                metal_unforced = try
-                    evaluate(request("float32", "metal", quantity), nothing)
-                catch error
-                    sprint(showerror, error)
+                # Device availability decided independently of the call under test (ChatGPT review
+                # on PR #38): a request that wrongly succeeds without Metal must fail here.
+                metal_available = try
+                    BeatEngineCore.metal_module().functional()
+                catch
+                    false
                 end
-                if metal_unforced isa AbstractString
-                    @test occursin("requires a functional Metal device", metal_unforced) ||
-                          occursin("Metal.jl could not be loaded", metal_unforced)
-                else
-                    values, report = metal_unforced
+                metal_request = () -> evaluate(request("float32", "metal", quantity), nothing)
+                if metal_available
+                    values, report = metal_request()
                     @test report === nothing && eltype(values) == ComplexF32
                     @test values == unforced
+                else
+                    @test_throws r"requires a functional Metal device|Metal\.jl could not be loaded" metal_request()
                 end
             end
         end

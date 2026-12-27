@@ -52,8 +52,10 @@ application runs (`porous_benchmark_requests.py` does).
   recorded as `warmup: custom`; `--warmup-frequencies` with no value is the
   same as `--warmup none`. Each run stores the ordered `warmup_frequencies`, and
   `compare_benchmarks.py` treats runs as comparable only with the same kind and
-  list. Records without `warmup` predate it: `warmup_s: 0.0` is a cold run of
-  the earlier fork, any other is a warmed run whose list was not recorded.
+  list, and sweep 1 only with sweep 1 (`repeat_in_worker`). Records without
+  `warmup` predate it: `warmup_s: 0.0` is a cold run of the earlier fork, any
+  other is a warmed run whose list was not recorded, which always needs
+  `--allow-mixed-warmup`.
 - Skip a configuration when the diff does not touch the logic on its code path
   and a measurement has confirmed it unchanged. Plumbing for another backend
   passing through the same files does not count as a change.

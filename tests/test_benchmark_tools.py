@@ -192,6 +192,7 @@ def test_cli_compares_all_repeats_with_unavailable_memory(tmp_path, monkeypatch,
             "backend": "cpu",
             "memory_mb": {"before_sweep": None, "peak_sweep": None},
             "frequencies": [],
+            "warmup": "none",  # comparable warm-up (see test_cli_compares_only_equal_warmup_conditions)
         }
         (tmp_path / f"run{index}.json").write_text(json.dumps(record))
     monkeypatch.setattr(
@@ -211,6 +212,7 @@ def test_cli_rejects_invalid_later_repeat(tmp_path, monkeypatch):
         "backend": "cpu",
         "memory_mb": {"before_sweep": None, "peak_sweep": None},
         "frequencies": [],
+        "warmup": "none",  # so the exit below comes from the invalid repeat, not the warm-up check
     }
     (tmp_path / "run0.json").write_text(json.dumps(reference))
     (tmp_path / "run1.json").write_text(json.dumps({**reference, "outputs": {}}))
@@ -231,6 +233,7 @@ def test_cli_labels_memory_and_does_not_mix_measurements(tmp_path, monkeypatch, 
             "backend": "rocm",
             "frequencies": [],
             "memory_mb": {"before_sweep": 100.0, "peak_sweep": 120.0},
+            "warmup": "none",
         }
         if kind != "legacy":
             record["memory_measurement"] = {
@@ -439,7 +442,11 @@ def test_cli_refuses_mixed_warmup_unless_allowed(tmp_path, monkeypatch, capsys):
             {"warmup": "custom", "warmup_s": 9.0, "warmup_frequencies": [20000.0]},
             True,
         ),
-        ({"warmup_s": 2.0}, {"warmup_s": 2.5}, False),  # two legacy warmed runs, as before
+        # Review of PR #38 (2nd): two legacy warmed runs may have used any warm-up list.
+        ({"warmup_s": 2.0}, {"warmup_s": 2.5}, True),
+        # sweep 1 against a later sweep of the same cold worker; later sweeps compare with each other
+        ({"warmup": "none", "repeat_in_worker": 1}, {"warmup": "none", "repeat_in_worker": 2}, True),
+        ({"warmup": "none", "repeat_in_worker": 2}, {"warmup": "none", "repeat_in_worker": 3}, False),
         ({"warmup_s": 2.0}, {"warmup": "two", "warmup_s": 2.0, "warmup_frequencies": [250.0, 750.0]}, True),
     ],
 )
@@ -481,4 +488,4 @@ def test_benchmark_records_the_ordered_warmup_list(tmp_path):
     benchmark.write_run(out, args, "test", 0.5, 3.0, 1, 2.0, [benchmark_result(100.0)], None, None)
     record = json.loads(out.read_text())
     assert record["warmup"] == "custom" and record["warmup_frequencies"] == [20000.0, 100.0]
-    assert compare.warmup_condition(record) == ("custom", (20000.0, 100.0))
+    assert compare.warmup_condition(record) == ("custom", (20000.0, 100.0), True)
