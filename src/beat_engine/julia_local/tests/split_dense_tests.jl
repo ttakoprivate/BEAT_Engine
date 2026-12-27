@@ -61,6 +61,18 @@ dense_build(f) = split_fill!(zeros(ComplexF64, f.n, f.n), f)
     @test split[1, j] === ComplexF64(0.5) && isempty(split.stray)
 end
 
+@testset "SpilledMatrix: readable while open, scratch file gone after close (Windows EBUSY, PR #38)" begin
+    # Windows refuses to unlink an open file; the store must still build there and leave no file.
+    mktempdir() do directory
+        data = ComplexF32.(reshape(1:12, 3, 4)) .* (1 + 2im)
+        store = parentmodule(SD.SplitRefinedLU).SpilledMatrix(data, directory)
+        @test store == data && parentmodule(SD.SplitRefinedLU)._load_all(store) == data
+        @test isempty(readdir(directory)) != Sys.iswindows()   # unlinked at once except on Windows
+        finalize(store)
+        @test isempty(readdir(directory))
+    end
+end
+
 @testset "SplitRefinedLU matches RefinedDenseLU" begin
     rng = MersenneTwister(12)
     f = split_fixture(rng, 220, 16)
