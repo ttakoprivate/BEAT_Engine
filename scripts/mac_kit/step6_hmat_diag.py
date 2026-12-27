@@ -24,7 +24,7 @@ def main(paths):
             build = h.get("build") or {}
             its = h.get("gmres_iterations") or []
             ext = h.get("exterior_gmres_iterations") or []
-            shown = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in build.items()}
+            shown = {k: (float(f"{v:.4g}") if isinstance(v, float) else v) for k, v in build.items()}
             print(
                 f"{path.name} {fr.get('freq_hz')} Hz: wall {run.get('wall_s', 0):.1f} s, peak {peak or 0:.0f} MB"
                 f" | build {shown}"

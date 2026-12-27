@@ -5,6 +5,7 @@
 # faktorizált közeltér-LU-t használ (branch claude/step6-hmatrix-metal). A H-mátrixos futás továbbra is a
 # cpu backenden fut (a csatolt rendszer Float64), csak az építés elemei mennek a GPU-ra.
 # Az összegzés után tájékoztatásul az új kód CPU-s H-mátrixos futása is lefut (hmatcpu_*, nem része az ítéletnek).
+# METAL_TOL=1e-5: az ACA-tűrés a Metal-futásban (alapérték 1e-4); SKIP_HMATCPU=1: a tájékoztató CPU-futás kimarad.
 # Eredeti 73-as leírás:
 # Roadmap 6. lépés: H-mátrixos BEM-út (BLAB_COUPLED_BEM_SOLVER=hmatrix) a h343 modellen, 10 és 20 kHz.
 # Csak mérés, megoldást és alapvonalat nem változtat. Futtatás: másold _beat_kit/-be, és tedd a sorba
@@ -55,7 +56,8 @@ run() {
 
 for F in $FREQS; do
   run ref64 cpu float64 "$F" BLAB_COUPLED_BEM_SOLVER=dense
-  run hmat cpu float64 "$F" BLAB_COUPLED_BEM_SOLVER=hmatrix BLAB_HMATRIX_DEVICE=metal JULIA_LOAD_PATH="@:$KIT/fmm/env:@stdlib"
+  run hmat cpu float64 "$F" BLAB_COUPLED_BEM_SOLVER=hmatrix BLAB_HMATRIX_DEVICE=metal ${METAL_TOL:+BLAB_HMATRIX_TOL=$METAL_TOL} \
+    JULIA_LOAD_PATH="@:$KIT/fmm/env:@stdlib"
   run dense32 metal float32 "$F" BLAB_COUPLED_BEM_SOLVER=dense
 done
 
@@ -69,7 +71,7 @@ python3 "$WT/scripts/mac_kit/step6_summary.py" "$RES" --request "$RES/h343_reque
 cat summary.txt
 # Tájékoztató: ugyanez a kód CPU-s építéssel (tol 1e-6, mint a 73-as futásban), az ítéletbe nem számít.
 FAILED_MAIN=$FAILED
-for F in $FREQS; do
+[ "${SKIP_HMATCPU:-0}" = 1 ] || for F in $FREQS; do
   run hmatcpu cpu float64 "$F" BLAB_COUPLED_BEM_SOLVER=hmatrix BLAB_HMATRIX_DEVICE=cpu JULIA_LOAD_PATH="@:$KIT/fmm/env:@stdlib"
 done
 # H-mátrix-diagnosztika (építési idők, tárolás, GMRES-iterációk) frekvenciánként
