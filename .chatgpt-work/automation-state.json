@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-my69wntk-sbh0f1sm2o",
-    "acquired_at": "2026-12-27T20:00:47.000Z",
-    "expires_at": "2026-12-27T21:30:47.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 88
   },
   "last_completed_run": {
-    "id": "work-my67v0l4-ge1l8ugstlq",
-    "started_at": "2026-12-27T19:03:31.000Z",
-    "completed_at": "2026-12-27T19:09:26Z",
-    "status": "verified_benchmark_and_metal_test_fixes_on_pr38",
+    "id": "work-my69wntk-sbh0f1sm2o",
+    "started_at": "2026-12-27T20:00:47.000Z",
+    "completed_at": "2026-12-27T20:04:44Z",
+    "status": "verified_pr38_per_excitation_diagnostics",
     "source_commit": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -49,11 +49,11 @@
       "34": "2153591f9f392c804fd0bf9454b80701f652f9f3",
       "35": "c63bd19a58098d2162e387c551281b0a5532d021",
       "37": "1517b5f490a7700d32179cce080819ea540a3ebe",
-      "38": "6a1ae6a0f9075db5636442a53f10a9693783e7be",
+      "38": "aa08842589741e2d2e1ff3e5412f897b9c4765cc",
       "40": "15ffb5276e5b6685bd5467a6b8e84d4adae70bdc",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
-      "claude/upstream-beat-0.15.0": "6a1ae6a0f9075db5636442a53f10a9693783e7be",
+      "claude/upstream-beat-0.15.0": "aa08842589741e2d2e1ff3e5412f897b9c4765cc",
       "claude/roadmap-owner-decisions": "15ffb5276e5b6685bd5467a6b8e84d4adae70bdc",
       "BumelantPZA/beat-metal-experimental": "018f15022ddbf6281fa22dad127b379aeb6fda7d"
     },
@@ -62,13 +62,13 @@
     "actions": [
       {
         "pr": 38,
-        "commit": "6a1ae6a0f9075db5636442a53f10a9693783e7be",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/38#pullrequestreview-6523213914"
+        "commit": "aa08842589741e2d2e1ff3e5412f897b9c4765cc",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/38#pullrequestreview-6523468650"
       }
     ],
-    "evidence": "24/24 real comparator CLI checks with new and legacy JSON writers, Python 446 passed/1 Windows skip, lint and format passed. Julia 1.12.6 forced-Float64 272/272; missing Metal device guard correctly breaks the field test (52/53). Ubuntu CI reference gate 2673/2673; Mac CPU job cancelled without steps or log.",
+    "evidence": "Linux host tests 66/66; 5/5 diagnostic controls with separated worst absolute and relative indices, direct checks of both flux thresholds. Ubuntu and Windows each passed 2673/2673 reference checks. macOS CPU job cancelled with zero recorded steps.",
     "pending": [
-      "PR 38: only macOS output-specific evidence for the relaxed flux tolerance remains; report excitation, argmax and absolute reference value above 1e-5, or reinstate the original tolerance. Physical GPU qualification remains separate.",
+      "PR 38 diagnostic verified. Await actual macOS CPU output for flux tolerance or a change to the threshold. No further review of unchanged Linux results. Physical GPU qualification remains separate.",
       "PR 32: h343 CPU result failed step 4. Await new indicator work or owner-local raw-data diagnostics. GPU qualification remains separate.",
       "Issue 12 awaits a VACS sample. PR 30 awaits new spill/benchmark work. Issue 39 awaits the owner’s independent 15 kHz Float64 reference and component measurements."
     ],
