@@ -48,10 +48,12 @@ function metal_host_signatures()
     add(core._metal_fused_gather_tables, (regular,))
     add(core._metal_singular_gather_tables, (regular, singular, Int))
     add(core._metal_build_singular_gather_tables, (regular, singular, Int))
+    # Destination entries are Int64 (64-bit dense indices, fork commit 2b6de9b); values,
+    # columns and the mesh index tables stay Int32.
     add(core._metal_fill_singular_gather_inputs!,
-        (ntuple(_ -> Vector{Int32}, 8)..., Matrix{Int32}, Vector{Int32},
-         ntuple(_ -> Int, 4)...))
-    add(core._metal_build_singular_gather_map, (Vector{Int32}, Vector{Int32}, Nothing))
+        (Vector{Int64}, Vector{Int32}, Vector{Int64}, Vector{Int32}, Vector{Int64}, Vector{Int32},
+         Vector{Int32}, Vector{Int32}, Matrix{Int32}, Vector{Int32}, ntuple(_ -> Int, 4)...))
+    add(core._metal_build_singular_gather_map, (Vector{Int64}, Vector{Int32}, Nothing))
     add(core._launch_metal_fused_pair_kernels!,
         (shared(ComplexF32, 2), private(ComplexF32, 3), private(ComplexF32, 2),
          regular, Float32, Vector{Any}, private(Float32, 1), Dict{String,Float64}))
