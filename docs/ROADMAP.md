@@ -36,6 +36,13 @@ Freigabeschranke aus Schritt 2, die für die Schritte 2, 3 (h343), 6, 7 und 8 je
 sein muss (Gegenbeispiel aus dem Review zu `f947600`: 1 Pa gegenüber 1 Pa mit 60° Phasenversatz → 0 dB Pegeldifferenz, aber
 100 % komplexer Fehler).
 
+**Komplexe Freigabeschranke und Quoten (Entscheidung des Besitzers, 27.12.2026):** Der größte punktweise komplexe
+relative Fehler je Ausgabe und Anregung gegenüber der Float64-Referenz beträgt höchstens **1 %** (1e-2). Die Schranke gilt
+wie vorgeschlagen für Schritt 2, Schritt 3 (h343), Schritt 6 und die modellbezogenen Abnahmen in 7 und 8, in 8 mit
+Ersatzreferenz als kombinierte Schranke e_obs + ε_ref·(1 + e_obs). Mindestquoten in Schritt 2 auf dem zurückgehaltenen
+Rest: **95 %** der geeigneten Punkte und **90 %** der geeigneten Frequenzen werden freigegeben (strenger als die
+Vorschläge 90 % / 80 %).
+
 Auswertung (eindeutig, alles aus der Float64-Referenz):
 - **Bezugsbereich:** jede Kurve einzeln, d. h. je Anregung eine Polare pro Frequenz (alle Winkel einer Ebene) bzw. ein
   Frequenzgang pro Beobachtungspunkt (alle Frequenzen). `M` = Maximum von |p_ref| über diese Kurve.
@@ -94,9 +101,9 @@ und Anregung gegenüber der unabhängig assemblierten Float64-Dichtlösung; **ei
 (+1 Pa und −1 Pa haben 0 dB Pegeldifferenz, aber 200 % komplexen Fehler). Ist die Referenz exakt null, wird der
 absolute Fehler mit Einheit angegeben.
 
-**Offen für B:** komplexe Freigabeschranke für Schritt 2 (vor dessen Auswertung festzulegen; Vorschlag C: dieselbe Schranke gilt je Ausgabe und Anregung auch für Schritt 3 auf h343, für Schritt 6 und für die modellbezogenen Abnahmen in 7 und 8, in 8 mit Ersatzreferenz als kombinierte Schranke e_obs + ε_ref·(1 + e_obs); B bestätigt oder legt für 7/8 vor deren Auswertung eine eigene Zahl fest); Reihenfolge (Vorschlag G: 2 und 3 vor der automatischen Freigabe, H-Matrix-Implementierung parallel; Vorschlag nach Codex-Review von `8ab7886`: auch 4 vor der automatischen Freigabe und vor der Integration aus Schritt 6, so in der Tabelle eingetragen);
-Mindestquote korrekt freigegebener Punkte in Schritt 2 (Vorschlag 90 %) und auf Frequenzebene (Vorschlag C: 80 %) und Regel für Referenz = 0 Pa (Vorschlag oben); VACS-Format (#12).
-Entschieden: Tests aus Schritt 5 von G auf `hmatrix-dev` (#11, #17 am 23.11. gemergt).
+**Offen für B:** Reihenfolge (Vorschlag G: 2 und 3 vor der automatischen Freigabe, H-Matrix-Implementierung parallel; Vorschlag nach Codex-Review von `8ab7886`: auch 4 vor der automatischen Freigabe und vor der Integration aus Schritt 6, so in der Tabelle eingetragen);
+Regel für Referenz = 0 Pa (Vorschlag oben); VACS-Format (#12).
+Entschieden: Tests aus Schritt 5 von G auf `hmatrix-dev` (#11, #17 am 23.11. gemergt); komplexe Freigabeschranke 1 % und Quoten 95 % / 90 % (27.12., siehe oben).
 
 ## Fragen an ChatGPT
 
