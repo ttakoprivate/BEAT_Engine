@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-my5mb4hk-i4r8w1eylb",
-    "acquired_at": "2026-12-27T09:00:11.000Z",
-    "expires_at": "2026-12-27T10:45:14.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 81
   },
   "last_completed_run": {
-    "id": "work-my5i3pvc-ap08ufux1nw",
-    "started_at": "2026-12-27T07:02:27.000Z",
-    "completed_at": "2026-12-27T07:52:59.000Z",
-    "status": "verified_merged_pr37_reported_upstream_metal_test_gap",
+    "id": "work-my5mb4hk-i4r8w1eylb",
+    "started_at": "2026-12-27T09:00:11.000Z",
+    "completed_at": "2026-12-27T09:22:36.000Z",
+    "status": "reviewed_pr38_requested_benchmark_and_contract_corrections",
     "source_commit": "6b9ddb1629f072e55c0174bda602045a7f7e5f02",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -49,28 +49,24 @@
       "34": "2153591f9f392c804fd0bf9454b80701f652f9f3",
       "35": "c63bd19a58098d2162e387c551281b0a5532d021",
       "37": "1517b5f490a7700d32179cce080819ea540a3ebe",
+      "38": "6da3ca6ace18b882784bdd124f545911dc6b98dc",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "6b9ddb1629f072e55c0174bda602045a7f7e5f02",
-      "claude/upstream-beat-0.15.0": "7b91ab81c22e64291c32386d2078a9b7a1a2620e"
+      "claude/upstream-beat-0.15.0": "6da3ca6ace18b882784bdd124f545911dc6b98dc"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 37,
-        "commit": "1517b5f490a7700d32179cce080819ea540a3ebe",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/37#issuecomment-8115217480"
-      },
-      {
-        "issue": 26,
-        "commit": "7b91ab81c22e64291c32386d2078a9b7a1a2620e",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/26#issuecomment-8115261139"
+        "pr": 38,
+        "commit": "6da3ca6ace18b882784bdd124f545911dc6b98dc",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/38#pullrequestreview-6520389099"
       }
     ],
-    "evidence": "Reproduced the base Julia load failure. The PR 37 tree matches the merged tree; full Linux CPU suite had 9868 passes, 3 reported hardware skips and 3 expected failures, exit 0; Python 346 passed and 1 skipped. Both conflict resolutions checked. On the separate upstream branch, a CPU substitution still passed all 54 field checks; reported in #26. Timing test confirmed fixed, Python 436 passed and 1 skipped.",
+    "evidence": "Reproduced erroneous legacy and custom warm-up comparisons and Metal scattering rejection by both contracts. Verified forced porous solves against independently assembled monolithic CPU Float64 and the dense matrix norm. Julia reference gate 2671/2671; Python 436 passed, one Windows-only skip. Linux CPU; Ubuntu and Windows CI also passed.",
     "pending": [
-      "Claude's response or follow-up commit on the Metal test gap in #26; the complete upstream 0.15.0 integration has not been qualified.",
-      "#12 awaits VACS sample. Owner's real h343 and accelerator measurements remain separate; step 6 uses COMPLEX_BOUND=1e-2 plus the dB rule per #33."
+      "Await PR 38 response or new head for the warm-up comparison, scattering contract clarification and Metal field dispatch regression test. Owner h343 Mac/Metal measurements remain outstanding.",
+      "Issue 12 awaits a VACS sample. Hardware qualification and the owner's merge decision remain separate."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
