@@ -23,7 +23,7 @@
   "lease": {
     "holder": "work-my5i3pvc-ap08ufux1nw",
     "acquired_at": "2026-12-27T07:02:27.000Z",
-    "expires_at": "2026-12-27T08:48:18.000Z",
+    "expires_at": "2026-12-27T09:04:16.000Z",
     "fencing_token": 80
   },
   "last_completed_run": {
