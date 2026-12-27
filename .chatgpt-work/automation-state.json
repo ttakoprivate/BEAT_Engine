@@ -21,22 +21,22 @@
     22
   ],
   "lease": {
-    "holder": "work-my5i3pvc-ap08ufux1nw",
-    "acquired_at": "2026-12-27T07:02:27.000Z",
-    "expires_at": "2026-12-27T09:18:21.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 80
   },
   "last_completed_run": {
-    "id": "work-mx96dxy0-jgmm2pf7jw",
-    "started_at": "2026-12-04T16:05:51.000Z",
-    "completed_at": "2026-12-04T16:36:15.000Z",
-    "status": "approved_pr35_source_deploy_fp64_guard",
-    "source_commit": "521cb167c04d9e72efb827f84a05952269c2b918",
+    "id": "work-my5i3pvc-ap08ufux1nw",
+    "started_at": "2026-12-27T07:02:27.000Z",
+    "completed_at": "2026-12-27T07:52:59.000Z",
+    "status": "verified_merged_pr37_reported_upstream_metal_test_gap",
+    "source_commit": "6b9ddb1629f072e55c0174bda602045a7f7e5f02",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
       "14": "b2b756da7076cab3b32a63c822ec91af36a7e6ce",
       "17": "b09247b0e641a97fbd4d9cc975658d43403ca148",
-      "19": "f958cc0fdc467a598219448311a03cb0712c7823",
+      "19": "78e21810e76945a552925289f19c954114718136",
       "22": "df4d4a1a3ab20cc65519d6bf976e536edfe2b1f0",
       "23": "a4ed93d1945fdf5e6653220fb7de06a1a0e82976",
       "27": "80d5edb25c039ac028ad2e1c015b6b2511704811",
@@ -46,26 +46,31 @@
       "31": "a25ea41c928ed321864c60a5ccafc3e140389813",
       "32": "b86e78ef86e083969f635f7708f84153cab524c2",
       "33": "093a4abd9d827b5b5bfd59467306928b46e641aa",
-      "34": "26821cb197c990a3b3086ce5e1361372f17ec9dd",
-      "35": "ae5687831564c7f1a9b66f7ddc589aeb063a486c",
-      "hmatrix-dev": "143e756139ac0f8d771ff355b3ae5851b95be426",
-      "memory-fork": "521cb167c04d9e72efb827f84a05952269c2b918"
+      "34": "2153591f9f392c804fd0bf9454b80701f652f9f3",
+      "35": "c63bd19a58098d2162e387c551281b0a5532d021",
+      "37": "1517b5f490a7700d32179cce080819ea540a3ebe",
+      "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
+      "memory-fork": "6b9ddb1629f072e55c0174bda602045a7f7e5f02",
+      "claude/upstream-beat-0.15.0": "7b91ab81c22e64291c32386d2078a9b7a1a2620e"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 35,
-        "commit": "ae5687831564c7f1a9b66f7ddc589aeb063a486c",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/35#pullrequestreview-6192783179"
+        "pr": 37,
+        "commit": "1517b5f490a7700d32179cce080819ea540a3ebe",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/37#issuecomment-8115217480"
+      },
+      {
+        "issue": 26,
+        "commit": "7b91ab81c22e64291c32386d2078a9b7a1a2620e",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/26#issuecomment-8115261139"
       }
     ],
-    "evidence": "Verified public CLI and worker guards for all five valid source/deploy requests against the parent. Forced parent and unforced head yielded identical checked pressure/SPL values. Source and bundled workers rejected all five on the PR head. Julia targeted suites 383/383; complete standalone reference gate 2482/2482 after retry, no skips. Linux CPU only.",
+    "evidence": "Reproduced the base Julia load failure. The PR 37 tree matches the merged tree; full Linux CPU suite had 9868 passes, 3 reported hardware skips and 3 expected failures, exit 0; Python 346 passed and 1 skipped. Both conflict resolutions checked. On the separate upstream branch, a CPU substitution still passed all 54 field checks; reported in #26. Timing test confirmed fixed, Python 436 passed and 1 skipped.",
     "pending": [
-      "Owner merge decision, real h343 Mac CPU measurements at 10 and 20 kHz and separate GPU qualification. #12 awaits VACS sample; other owner merge decisions remain.",
-      "PR #33 approved as measurement tools; owner merge decision and real h343 Mac measurements pending.",
-      "PR #34 approved for the compiled-driver and public field worker scope; owner merge decision pending. Issue #26: source worker, deploy, H-matrix and hardware qualification remain.",
-      "PR #35 approved for refusing unsupported FP64 source/deploy requests; owner decides merge and whether native FP64 support is required."
+      "Claude's response or follow-up commit on the Metal test gap in #26; the complete upstream 0.15.0 integration has not been qualified.",
+      "#12 awaits VACS sample. Owner's real h343 and accelerator measurements remain separate; step 6 uses COMPLEX_BOUND=1e-2 plus the dB rule per #33."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
