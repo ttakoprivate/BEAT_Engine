@@ -184,12 +184,17 @@ end
             @test FakeCondensedCuda.freed[] == 2             # device A and C after the download
             @test reference.dense_lhs_adopted == false       # the CPU path has no device A to adopt
             solutions = solve_condensed_coupled_excitations(system, excitations)
-            for (x, y) in zip(solutions, ref_solutions), (name, value) in pairs(outputs(x))
+            for (excitation, (x, y)) in enumerate(zip(solutions, ref_solutions)), (name, value) in pairs(outputs(x))
                 reference_value = getproperty(y, name)
                 @test all(!iszero, reference_value)
                 pointwise = maxrel(value, reference_value)
                 scaled = maximum(abs.(value .- reference_value)) / maximum(abs, reference_value)
-                println("  simulated CUDA vs CPU condensed, $name: max pointwise rel. $pointwise, scaled $scaled")
+                worst = argmax(abs.(value .- reference_value) ./ abs.(reference_value))
+                # Enough to attribute an excess on another platform from one CI log (PR #38 review).
+                println("  simulated CUDA vs CPU condensed, excitation $excitation, $name: max pointwise rel. ",
+                        "$pointwise at index $(Tuple(worst)) (|reference| $(abs(reference_value[worst])), ",
+                        "max|reference| $(maximum(abs, reference_value))), scaled $scaled",
+                        pointwise >= 1e-5 ? "  [above the former pointwise bound 1e-5]" : "")
                 if name == :interface_flux
                     # Both paths reconstruct the flux in Float32 with different operation order, so
                     # the difference is Float32 rounding relative to the largest entry, amplified at
