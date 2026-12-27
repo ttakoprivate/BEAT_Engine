@@ -22,7 +22,13 @@ Numbers in that file are development measurements, not release benchmarks.
 
 Layout:
 - `hmat_core.jl`, `hmat_fast.jl`, `hmat_ka.jl`, `hmat_c.jl` – H-matrix code.
-- `hmat_engine_solver.jl` – `hmatrix_bem_solver()`: the H-matrix solver for the engine hook
+- `hmat_engine_solver.jl` – `hmatrix_bem_solver()`: the H-matrix solver for the engine hook.
+  Settings: `BLAB_HMATRIX_DEVICE=cpu|metal` (entries of the build on the CPU in Float64, or on the Apple
+  GPU with the Float32 entry kernel and exact Float64 near entries; blocks, preconditioner and GMRES stay
+  ComplexF64 on the CPU; ACA tolerance default 1e-6 / 1e-4), `BLAB_HMATRIX_BATCH` (right-hand sides
+  GMRES solves side by side, default 8), `BLAB_HMATRIX_TOL/ETA/LEAF/RTOL/MAXITER`. The interface
+  radiation replay applies H(C) and one near-field LU per frequency. Mac check: `scripts/mac_kit/74_step6_hmatrix_metal_h343.sh`.
+  Earlier description:
   `build_condensed_coupled_system(...; bem_solver=...)` (roadmap step 6, part 2; CPU Float64 validated on the
   test fixture by `tests/hmat_engine_hook_test.jl`, no engine switch yet).
 - `tests/` – standalone test drivers (run from a work directory holding the engine's

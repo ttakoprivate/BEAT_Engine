@@ -381,6 +381,10 @@ def write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, befo
                 "diagnostics": {k: v for k, v in diagnostics.items() if isinstance(v, (int, float, str, bool))},
             }
         )
+        # The external BEM solver's own report (H-matrix build seconds, storage, GMRES iterations) is a
+        # small nested dict; keep it as-is so step-6 runs show where the H-matrix time goes.
+        if isinstance(diagnostics.get("coupled_bem_solver_diagnostics"), dict):
+            frequencies[-1]["coupled_bem_solver_diagnostics"] = diagnostics["coupled_bem_solver_diagnostics"]
         outputs.update(outputs_of(result, requested_frequency=requested_frequency, frequency_index=index))
     record = {
         "label": args.label,

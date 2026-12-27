@@ -39,6 +39,7 @@ struct HMatCoupledSolve
     colsdof::Vector{Int}
     stats::Vector{NamedTuple}
     build::NamedTuple              # build diagnostics (storage ratios, block counts, seconds)
+    batch::Int                     # right-hand sides solved side by side (`_hmat_batched_gmres`)
 end
 Base.size(S::HMatCoupledSolve, d::Integer) = size(S.base, d)
 Base.size(S::HMatCoupledSolve) = size(S.base)
@@ -52,45 +53,211 @@ function _hmat_coupled_mul(S::HMatCoupledSolve, x::AbstractVector)
     return y
 end
 
-function Base.:\(S::HMatCoupledSolve, rhs::AbstractVecOrMat)
-    n = size(S, 1); b = S.base
-    D = Diagonal(b.row_scale)
-    A = LinearMap{ComplexF64}(v -> D * _hmat_coupled_mul(S, v), n, n)
-    P = LinearMap{ComplexF64}(v -> b.precond \ (D \ v), n, n)
-    R = rhs isa AbstractVector ? reshape(rhs, :, 1) : rhs
-    X = zeros(ComplexF64, n, size(R, 2))
-    failed = Int[]; failed_residuals = Float64[]
-    for c in axes(R, 2)
-        r = D * ComplexF64.(R[:, c])
-        if iszero(r)
-            push!(S.stats, (iterations=0, solved=true, residual=0.0, seconds=0.0)); continue
+# The same product for a matrix of vectors: the sparse parts and every H block act on all columns at
+# once (one matrix-matrix product per block instead of one matrix-vector product per block and column).
+function _hmat_coupled_mul(S::HMatCoupledSolve, X::AbstractMatrix)
+    b = S.base
+    Y = Matrix{ComplexF64}(b.rest * X)
+    data = isempty(b.Q) ? zeros(ComplexF64, size(b.flux, 1), size(X, 2)) : b.flux * X[b.Q, :]
+    isempty(b.M) || (data .+= b.motion_flux * X[b.M, :])
+    Y[b.B, :] .+= _hmul_mat(S.HA, X[b.B, :]) .- _hmul_mat(S.HC, data[S.colsdof, :])
+    return Y
+end
+
+"""
+    _hmul_mat(H, X) -> H * X
+
+H-matrix times a matrix. The blocks are split into one contiguous chunk per thread; each chunk adds
+into its own result and the results are summed, so no two tasks write the same rows. For a vector
+`hmul` (hmat_core.jl) is the reference; this agrees with it column by column up to rounding.
+"""
+function _hmul_mat(H::HMat, X::AbstractMatrix)
+    k = size(X, 2)
+    nd = length(H.dense); nl = length(H.lr); total = nd + nl
+    total == 0 && return zeros(ComplexF64, H.n, k)
+    nt = max(1, min(Threads.nthreads(), cld(total, 64)))
+    parts = Vector{Matrix{ComplexF64}}(undef, nt)
+    ranges = collect(Iterators.partition(1:total, cld(total, nt)))
+    @sync for (t, r) in enumerate(ranges)
+        Threads.@spawn begin
+            local acc = zeros(ComplexF64, H.n, k)   # task-local (a name the function never assigns)
+            for q in r
+                if q <= nd
+                    blk = H.dense[q]
+                    acc[blk.rows, :] .+= blk.M * X[blk.cols, :]
+                else
+                    blk = H.lr[q - nd]
+                    acc[blk.rows, :] .+= blk.U * (blk.V' * X[blk.cols, :])
+                end
+            end
+            parts[t] = acc
         end
-        t = @elapsed x, st = gmres(A, r; N=P, ldiv=false, rtol=b.rtol, atol=0.0, memory=min(b.maxiter, 300),
-            itmax=b.maxiter, restart=b.maxiter > 300)
-        X[:, c] = x
-        push!(S.stats, (iterations=st.niter, solved=st.solved, residual=norm(r - A * x) / norm(r), seconds=t))
-        st.solved || (push!(failed, c); push!(failed_residuals, S.stats[end].residual))
     end
-    isempty(failed) || throw(FmmNotConvergedError(failed, failed_residuals, X))
+    total_y = parts[1]
+    for t in 2:length(ranges); total_y .+= parts[t]; end
+    return total_y
+end
+
+# Bordered near-field preconditioner (BeatEngineFmm.FmmBorderedPreconditioner) applied to a matrix of
+# vectors: the same three solves as its vector `\`, each with all columns in one call.
+function _hmat_precond_ldiv(P, R::AbstractMatrix)
+    rB = R[P.B, :]; rS = R[P.S2, :]
+    Y = P.fa \ rB
+    XS = P.fz \ (rS .- P.PSB * Y)
+    XB = Y .- P.fa \ (P.PBS * XS)
+    out = zeros(ComplexF64, size(R))
+    out[P.B, :] = XB; out[P.S2, :] = XS
+    return out
+end
+
+"""
+    _hmat_batched_gmres(apply, precond, R; rtol, maxiter, batch=8, memory=300) -> (X, stats)
+
+Right-preconditioned GMRES for every column of `R` (x0 = 0, modified Gram-Schmidt, Givens rotations,
+restart every `memory` iterations when `maxiter > memory`), the columns run side by side: each step
+calls `apply(V)` (the operator) and `precond(V)` (the right preconditioner) once on the matrix of the
+columns still iterating, so the H-matrix product and the near-field factor solves are matrix
+operations. Each column keeps its own Krylov basis, Hessenberg matrix and stopping test
+`||r|| <= rtol ||b||` (the test of `Krylov.gmres` with `atol = 0`), so its iterate is that of a separate
+GMRES run up to rounding. Columns go in chunks of `batch` (memory: one basis vector per column and
+iteration). `stats[c] = (iterations, solved, residual, seconds)`: `residual` is the true relative
+residual `||b - A x|| / ||b||`, `seconds` the column's share of its chunk. Zero columns give zero with
+0 iterations.
+"""
+function _hmat_batched_gmres(apply, precond, R::AbstractMatrix; rtol::Float64, maxiter::Int, batch::Int=8,
+        memory::Int=300)
+    n, k = size(R)
+    X = zeros(ComplexF64, n, k)
+    stats = Vector{NamedTuple}(undef, k)
+    todo = Int[]
+    for c in 1:k
+        if iszero(view(R, :, c))
+            stats[c] = (iterations=0, solved=true, residual=0.0, seconds=0.0)
+        else
+            push!(todo, c)
+        end
+    end
+    mem = max(1, min(memory, maxiter))
+    for chunk in Iterators.partition(todo, max(1, batch))
+        cols = collect(chunk); m = length(cols)
+        t = @elapsed begin
+            B = ComplexF64.(R[:, cols])
+            bnorm = [norm(view(B, :, i)) for i in 1:m]
+            Xc = zeros(ComplexF64, n, m)
+            iters = zeros(Int, m); done = falses(m)
+            Rres = copy(B)                                   # current residual (x0 = 0)
+            while true
+                cycle = [i for i in 1:m if !done[i] && iters[i] < maxiter]
+                isempty(cycle) && break
+                beta = [norm(view(Rres, :, i)) for i in cycle]
+                V = [[Rres[:, i] ./ beta[q]] for (q, i) in enumerate(cycle)]
+                Hc = [Vector{Vector{ComplexF64}}() for _ in cycle]
+                cs = [Float64[] for _ in cycle]; sn = [ComplexF64[] for _ in cycle]
+                g = [ComplexF64[beta[q]] for q in eachindex(cycle)]
+                live = collect(eachindex(cycle)); j = 0
+                while !isempty(live) && j < mem
+                    j += 1
+                    W = apply(precond(reduce(hcat, [V[q][end] for q in live])))
+                    still = Int[]
+                    for (p, q) in enumerate(live)
+                        i = cycle[q]
+                        w = W[:, p]
+                        h = zeros(ComplexF64, j + 1)
+                        for l in 1:j
+                            h[l] = dot(V[q][l], w)
+                            w .-= h[l] .* V[q][l]
+                        end
+                        h[j + 1] = norm(w)
+                        hnext = real(h[j + 1])
+                        for l in 1:(j - 1)
+                            a = cs[q][l] * h[l] + sn[q][l] * h[l + 1]
+                            h[l + 1] = -conj(sn[q][l]) * h[l] + cs[q][l] * h[l + 1]
+                            h[l] = a
+                        end
+                        G, rr = givens(h[j], h[j + 1], 1, 2)
+                        h[j] = rr; h[j + 1] = 0
+                        push!(cs[q], G.c); push!(sn[q], G.s)
+                        push!(g[q], -conj(G.s) * g[q][j]); g[q][j] = G.c * g[q][j]
+                        push!(Hc[q], h[1:j])
+                        iters[i] += 1
+                        converged = abs(g[q][j + 1]) <= rtol * bnorm[i] || hnext == 0
+                        if converged
+                            done[i] = true
+                        elseif iters[i] < maxiter
+                            push!(V[q], w ./ hnext)
+                            push!(still, q)
+                        end
+                    end
+                    live = still
+                end
+                # x += P \ (V y) with H y = g for every column of this cycle, then the true residual
+                U = zeros(ComplexF64, n, length(cycle))
+                for q in eachindex(cycle)
+                    jj = length(Hc[q]); jj == 0 && continue
+                    Hm = zeros(ComplexF64, jj, jj)
+                    for l in 1:jj; Hm[1:l, l] = Hc[q][l]; end
+                    y = UpperTriangular(Hm) \ g[q][1:jj]
+                    for l in 1:jj; U[:, q] .+= y[l] .* V[q][l]; end
+                end
+                Xc[:, cycle] .+= precond(U)
+                Rres[:, cycle] = B[:, cycle] .- apply(Xc[:, cycle])
+                for (q, i) in enumerate(cycle)
+                    # a restart (iteration budget left, estimate not yet below rtol) restarts from the true residual
+                    done[i] = done[i] || norm(view(Rres, :, i)) <= rtol * bnorm[i]
+                end
+                maxiter > mem || break
+            end
+            for (q, i) in enumerate(cols)
+                X[:, i] = Xc[:, q]
+            end
+        end
+        for (q, i) in enumerate(cols)
+            residual = norm(view(Rres, :, q)) / bnorm[q]
+            stats[i] = (iterations=iters[q], solved=done[q], residual=residual, seconds=t / m)
+        end
+    end
+    return X, stats
+end
+
+function Base.:\(S::HMatCoupledSolve, rhs::AbstractVecOrMat)
+    b = S.base
+    D = Diagonal(b.row_scale)
+    R = rhs isa AbstractVector ? reshape(rhs, :, 1) : rhs
+    apply = V -> D * _hmat_coupled_mul(S, V)
+    precond = V -> _hmat_precond_ldiv(b.precond, D \ V)
+    X, st = _hmat_batched_gmres(apply, precond, D * ComplexF64.(R); rtol=b.rtol, maxiter=b.maxiter,
+                                batch=S.batch)
+    append!(S.stats, st)
+    failed = [c for c in eachindex(st) if !st[c].solved]
+    isempty(failed) || throw(FmmNotConvergedError(failed, [st[c].residual for c in failed], X))
     return rhs isa AbstractVector ? vec(X) : X
 end
 
 """
     hmatrix_bem_solver(; tol=1e-6, eta=1.0, leaf=48, rtol=1e-9, maxiter=300, entry_type=Float64,
-                       todev=identity, solves=nothing)
+                       todev=identity, device="cpu", batch=8, solves=nothing)
 
 Returns a `bem_solver` for `build_condensed_coupled_system`. `tol`: ACA/recompression tolerance;
 `eta`: admissibility; `leaf`: cluster leaf size; `rtol`: GMRES relative residual of the row-scaled
-system. `entry_type`/`todev` select the far-field entry kernel (Float64 CPU here; Float32 + device
-array constructor for Metal/CUDA). If `solves` is a vector, every `HMatCoupledSolve` is pushed to it
+system. `entry_type`/`todev` select the entry kernel of the build (Float64 on the CPU; Float32 and
+`Metal.MtlArray` on Apple GPUs, see `hmatrix_options_from_env`); the near-field entries the build
+corrects exactly stay Float64 and the H blocks, the solve and the preconditioner are ComplexF64 in
+every case. `device` is only reported. `batch`: right-hand sides that GMRES solves side by side
+(`_hmat_batched_gmres`). If `solves` is a vector, every `HMatCoupledSolve` is pushed to it
 (iterations, residuals and build diagnostics for tests and reports). The returned hook also has
 `exterior_solve` (A \\ R on H(A), used by `retain_interface_radiation`); if `exterior_stats` is a vector,
-each of its GMRES columns pushes `(iterations, solved, residual, seconds)` there.
+each of its GMRES columns pushes `(iterations, solved, residual, seconds)` there. The near-field LU of
+the exterior solve is factored once per frequency and kept for all its calls. Once H(C) exists,
+`flux_operator_mul` applies it to right-hand sides whose normal data lie on its columns (the replay of
+`interface_radiation_traces`); other right-hand sides keep the exact direct sum.
 """
 function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48, rtol::Float64=1e-9,
-        maxiter::Int=300, entry_type::Type=Float64, todev=identity, solves=nothing, exterior_stats=nothing)
+        maxiter::Int=300, entry_type::Type=Float64, todev=identity, device::AbstractString="cpu", batch::Int=8,
+        solves=nothing, exterior_stats=nothing)
     return context -> begin
         T = context.scalar_type
+        # The coupled system stays Float64 (on the Metal backend too: entry_type only sets the precision of
+        # the device entry kernel of the build, never of the stored blocks or of the solve).
         T === Float64 || error("The H-matrix BEM solver is validated with Float64 systems only (got $T).")
         bem = context.bem_mesh; prepared = context.prepared; k = context.wavenumber
         symmetry = context.symmetry_mode
@@ -107,13 +274,25 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
         admA = _hmat_admissible(imgV, 0.0)
         t_A = @elapsed (HA, _, _) = hbuild_gpu(o, g, todev, root, (a, b) -> admA(a, b, eta), tol, nB)
         dofof = [el.dp0_dof for el in op.elements]
-        # C * Q for prescribed BEM normal data: exact direct sum (hook sign: C = -fmm_rhs).
+        # H(C) and its DP0 columns once `factorize` has built them (per frequency, like this closure).
+        hc_ref = Ref{Any}(nothing)
+        # C * Q for prescribed BEM normal data (hook sign: C = -fmm_rhs). A column whose normal data lie
+        # on the columns of H(C) uses H(C) (the same operator as in the coupled solve: -C ~ H(C)); any
+        # other column, and every column before `factorize`, the exact direct sum.
         flux_operator_mul = Q -> begin
             out = zeros(ComplexF64, nB, size(Q, 2))
+            viah = Int[]
+            hc = hc_ref[]
             for c in axes(Q, 2)
-                iszero(Q[:, c]) && continue
-                out[:, c] .= .-rhs_direct(op, ComplexF64.(Q[:, c:c]))
+                q = view(Q, :, c)
+                iszero(q) && continue
+                if !isnothing(hc) && all(d -> hc.oncols[d] || iszero(q[d]), eachindex(q))
+                    push!(viah, c)
+                else
+                    out[:, c] .= .-rhs_direct(op, ComplexF64.(Q[:, c:c]))
+                end
             end
+            isempty(viah) || (out[:, viah] .= .-_hmul_mat(hc.HC, ComplexF64.(Q[hc.colsdof, viah])))
             out
         end
         factorize = (rest, layout) -> begin
@@ -136,36 +315,28 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             t_P = @elapsed base = FmmCoupledSolve(op, rest, B, Qr, Mr, flux, motion; rtol=rtol, maxiter=maxiter)
             build = (operator_s=t_op, build_A_s=t_A, build_C_s=t_C, preconditioner_s=t_P,
                      storage_A=hstorage(HA) / nB^2, storage_C=hstorage(HC) / (nB * length(cols)),
-                     flux_columns=length(cols), tol=tol, eta=eta, leaf=leaf, rtol=rtol, maxiter=maxiter)
-            S = HMatCoupledSolve(base, HA, HC, colsdof, NamedTuple[], build)
+                     flux_columns=length(cols), tol=tol, eta=eta, leaf=leaf, rtol=rtol, maxiter=maxiter,
+                     device=String(device), entry_type=string(entry_type), batch=batch)
+            oncols = falses(dp0.global_dof_count); oncols[colsdof] .= true
+            hc_ref[] = (; HC, colsdof, oncols)
+            S = HMatCoupledSolve(base, HA, HC, colsdof, NamedTuple[], build, batch)
             isnothing(solves) || push!(solves, S)
             S
         end
         # A \ R for the interface radiation replay (`retain_interface_radiation`): GMRES on H(A) alone,
         # right-preconditioned with the near-field LU of A and row-scaled like the coupled solve.
+        exterior_ref = Ref{Any}(nothing)
         exterior_solve = R -> begin
-            An, _ = fmm_near_blocks(op)
-            F = lu(An)
-            D = Diagonal(1 ./ max.(vec(sqrt.(sum(abs2, An; dims=2))), floatmin(Float64)))
-            Aop = LinearMap{ComplexF64}(v -> D * hmul(HA, v), nB, nB)
-            P = LinearMap{ComplexF64}(v -> F \ (D \ v), nB, nB)
-            X = zeros(ComplexF64, nB, size(R, 2))
-            failed = Int[]; failed_residuals = Float64[]
-            for c in axes(R, 2)
-                r = D * ComplexF64.(R[:, c])
-                if iszero(r)
-                    isnothing(exterior_stats) || push!(exterior_stats, (iterations=0, solved=true, residual=0.0, seconds=0.0))
-                    continue
-                end
-                t = @elapsed x, st = gmres(Aop, r; N=P, ldiv=false, rtol=rtol, atol=0.0, memory=min(maxiter, 300),
-                    itmax=maxiter, restart=maxiter > 300)
-                X[:, c] = x
-                residual = norm(r - Aop * x) / norm(r)
-                isnothing(exterior_stats) ||
-                    push!(exterior_stats, (iterations=st.niter, solved=st.solved, residual=residual, seconds=t))
-                st.solved || (push!(failed, c); push!(failed_residuals, residual))
+            if isnothing(exterior_ref[])
+                An, _ = fmm_near_blocks(op)
+                exterior_ref[] = (F=lu(An), D=Diagonal(1 ./ max.(vec(sqrt.(sum(abs2, An; dims=2))), floatmin(Float64))))
             end
-            isempty(failed) || throw(FmmNotConvergedError(failed, failed_residuals, X))
+            F = exterior_ref[].F; D = exterior_ref[].D
+            X, st = _hmat_batched_gmres(V -> D * _hmul_mat(HA, V), V -> F \ (D \ V), D * ComplexF64.(R);
+                                        rtol=rtol, maxiter=maxiter, batch=batch)
+            isnothing(exterior_stats) || append!(exterior_stats, st)
+            failed = [c for c in eachindex(st) if !st[c].solved]
+            isempty(failed) || throw(FmmNotConvergedError(failed, [st[c].residual for c in failed], X))
             X
         end
         (; flux_operator_mul, factorize, exterior_solve)
@@ -175,9 +346,14 @@ end
 """
     hmatrix_options_from_env(env=ENV)
 
-H-matrix settings for the driver switch `BLAB_COUPLED_BEM_SOLVER=hmatrix`: `BLAB_HMATRIX_TOL` (1e-6),
-`BLAB_HMATRIX_ETA` (1.0), `BLAB_HMATRIX_LEAF` (48), `BLAB_HMATRIX_RTOL` (1e-9), `BLAB_HMATRIX_MAXITER`
-(300). The defaults are the values of the hook tests; they are not a qualified accuracy setting.
+H-matrix settings for the driver switch `BLAB_COUPLED_BEM_SOLVER=hmatrix`: `BLAB_HMATRIX_TOL` (1e-6 on
+the CPU, 1e-4 on Metal), `BLAB_HMATRIX_ETA` (1.0), `BLAB_HMATRIX_LEAF` (48), `BLAB_HMATRIX_RTOL` (1e-9),
+`BLAB_HMATRIX_MAXITER` (300), `BLAB_HMATRIX_BATCH` (8, right-hand sides per GMRES batch) and
+`BLAB_HMATRIX_DEVICE` (`cpu` or `metal`: where the entries of the build are computed; `metal` needs
+Metal.jl on JULIA_LOAD_PATH and must be set before this file is loaded). On Metal the entry kernel is
+Float32, so the ACA tolerance default is 1e-4: Float32 entries cannot resolve 1e-6 (Metal, tol 1e-4 on
+h343 at 20 kHz, 21.11.2026: max error vs dense Float64 ~3e-4, docs/FMM_PLAN.md). The defaults are the
+values of the hook tests; they are not a qualified accuracy setting.
 """
 function hmatrix_options_from_env(env=ENV)
     read(name, T, default) = begin
@@ -188,9 +364,30 @@ function hmatrix_options_from_env(env=ENV)
             throw(ArgumentError("$name must be a positive $(T === Int ? "integer" : "finite number"), got \"$raw\"."))
         value
     end
-    return (tol=read("BLAB_HMATRIX_TOL", Float64, 1e-6), eta=read("BLAB_HMATRIX_ETA", Float64, 1.0),
+    device = lowercase(strip(String(get(env, "BLAB_HMATRIX_DEVICE", "cpu"))))
+    device in ("", "cpu") && (device = "cpu")
+    device in ("cpu", "metal") ||
+        throw(ArgumentError("BLAB_HMATRIX_DEVICE must be cpu or metal, got \"$(get(env, "BLAB_HMATRIX_DEVICE", ""))\"."))
+    return (tol=read("BLAB_HMATRIX_TOL", Float64, device == "metal" ? 1e-4 : 1e-6), eta=read("BLAB_HMATRIX_ETA", Float64, 1.0),
             leaf=read("BLAB_HMATRIX_LEAF", Int, 48), rtol=read("BLAB_HMATRIX_RTOL", Float64, 1e-9),
-            maxiter=read("BLAB_HMATRIX_MAXITER", Int, 300))
+            maxiter=read("BLAB_HMATRIX_MAXITER", Int, 300), batch=read("BLAB_HMATRIX_BATCH", Int, 8), device=device)
+end
+
+# BLAB_HMATRIX_DEVICE=metal: Metal.jl is loaded when this file is loaded (at top level, before the first
+# request, so its device methods are visible to the requests: world age), never in the middle of a request.
+const _HMAT_METAL = lowercase(strip(String(get(ENV, "BLAB_HMATRIX_DEVICE", "cpu")))) == "metal" ?
+    (Core.eval(@__MODULE__, :(import Metal)); getfield(@__MODULE__, :Metal)) : nothing
+
+"""Entry kernel of the build for `device`: `(; entry_type, todev)`."""
+function hmatrix_device_kernel(device::AbstractString)
+    device == "cpu" && return (; entry_type=Float64, todev=identity)
+    if device == "metal"
+        isnothing(_HMAT_METAL) && error("BLAB_HMATRIX_DEVICE=metal must be set before hmat_engine_solver.jl is " *
+                                        "loaded (Metal.jl is loaded with it).")
+        mtl = _HMAT_METAL.MtlArray
+        return (; entry_type=Float32, todev=x -> mtl(x))
+    end
+    throw(ArgumentError("Unknown H-matrix device \"$device\" (cpu or metal)."))
 end
 
 """
@@ -201,10 +398,12 @@ reports the frequency solved since its previous call (build seconds and storage 
 H(C), GMRES iterations, residuals and seconds per right-hand side, and the same for the exterior
 replay solve) and then forgets it, so every frequency carries only its own values.
 """
-function hmatrix_external_bem_solver(; options...)
+function hmatrix_external_bem_solver(; device::AbstractString="cpu", options...)
     solves = HMatCoupledSolve[]
     exterior = NamedTuple[]
-    hook = hmatrix_bem_solver(; options..., solves=solves, exterior_stats=exterior)
+    kernel = hmatrix_device_kernel(device)
+    hook = hmatrix_bem_solver(; options..., device=device, entry_type=kernel.entry_type, todev=kernel.todev,
+                              solves=solves, exterior_stats=exterior)
     diagnostics = () -> begin
         isempty(solves) && isempty(exterior) && return nothing
         d = Dict{String,Any}("solver" => "hmatrix")

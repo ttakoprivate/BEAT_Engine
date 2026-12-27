@@ -29,11 +29,19 @@ end
 
 @testset "hmatrix settings from the environment" begin
     o = hmatrix_options_from_env(Dict{String,String}())
-    @test o == (tol=1e-6, eta=1.0, leaf=48, rtol=1e-9, maxiter=300)
+    @test o == (tol=1e-6, eta=1.0, leaf=48, rtol=1e-9, maxiter=300, batch=8, device="cpu")
+    o = hmatrix_options_from_env(Dict("BLAB_HMATRIX_DEVICE" => " Metal "))
+    @test o.device == "metal" && o.tol == 1e-4
+    @test hmatrix_options_from_env(Dict("BLAB_HMATRIX_DEVICE" => "metal", "BLAB_HMATRIX_TOL" => "1e-5")).tol == 1e-5
+    @test hmatrix_options_from_env(Dict("BLAB_HMATRIX_BATCH" => "3")).batch == 3
+    @test_throws ArgumentError hmatrix_options_from_env(Dict("BLAB_HMATRIX_DEVICE" => "cuda"))
+    @test hmatrix_device_kernel("cpu") == (; entry_type=Float64, todev=identity)
+    isnothing(_HMAT_METAL) && @test_throws ErrorException hmatrix_device_kernel("metal")
     o = hmatrix_options_from_env(Dict("BLAB_HMATRIX_TOL" => "1e-8", "BLAB_HMATRIX_LEAF" => "32", "BLAB_HMATRIX_RTOL" => " 1e-12 "))
     @test o.tol == 1e-8 && o.leaf == 32 && o.rtol == 1e-12 && o.eta == 1.0 && o.maxiter == 300
     for (name, value) in (("BLAB_HMATRIX_TOL", "0"), ("BLAB_HMATRIX_TOL", "abc"), ("BLAB_HMATRIX_ETA", "-1"),
-                          ("BLAB_HMATRIX_LEAF", "1.5"), ("BLAB_HMATRIX_MAXITER", "0"), ("BLAB_HMATRIX_RTOL", "Inf"))
+                          ("BLAB_HMATRIX_LEAF", "1.5"), ("BLAB_HMATRIX_MAXITER", "0"), ("BLAB_HMATRIX_RTOL", "Inf"),
+                          ("BLAB_HMATRIX_BATCH", "0"))
         @test_throws ArgumentError hmatrix_options_from_env(Dict(name => value))
     end
     @test haskey(BeatEngineCoupledCondensed._EXTERNAL_BEM_SOLVERS, "hmatrix")
