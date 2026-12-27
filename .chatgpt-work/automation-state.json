@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-my5z6avc-28y3jppe04a",
-    "acquired_at": "2026-12-27T15:00:21.000Z",
-    "expires_at": "2026-12-27T16:30:21.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 84
   },
   "last_completed_run": {
-    "id": "work-my5wz30o-kt98t0t3e1",
-    "started_at": "2026-12-27T13:58:45.000Z",
-    "completed_at": "2026-12-27T14:01:26Z",
-    "status": "reviewed_pr40_requested_quota_alignment_and_answered_issue39",
+    "id": "work-my5z6avc-28y3jppe04a",
+    "started_at": "2026-12-27T15:00:21.000Z",
+    "completed_at": "2026-12-27T15:05:28Z",
+    "status": "approved_pr40_diagnosed_metal_signature_and_reviewed_h343_indicator_results",
     "source_commit": "6b9ddb1629f072e55c0174bda602045a7f7e5f02",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -50,11 +50,11 @@
       "35": "c63bd19a58098d2162e387c551281b0a5532d021",
       "37": "1517b5f490a7700d32179cce080819ea540a3ebe",
       "38": "6da3ca6ace18b882784bdd124f545911dc6b98dc",
-      "40": "69f20caeae66a2e88c1de077608236b2d8585f39",
+      "40": "d13acbb0f15b1a518622e71da8a5e5afc217cac6",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "6b9ddb1629f072e55c0174bda602045a7f7e5f02",
       "claude/upstream-beat-0.15.0": "6da3ca6ace18b882784bdd124f545911dc6b98dc",
-      "claude/roadmap-owner-decisions": "69f20caeae66a2e88c1de077608236b2d8585f39",
+      "claude/roadmap-owner-decisions": "d13acbb0f15b1a518622e71da8a5e5afc217cac6",
       "BumelantPZA/beat-metal-experimental": "018f15022ddbf6281fa22dad127b379aeb6fda7d"
     },
     "source_changes": false,
@@ -62,22 +62,25 @@
     "actions": [
       {
         "pr": 40,
-        "commit": "69f20caeae66a2e88c1de077608236b2d8585f39",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/40#pullrequestreview-6521698481"
+        "commit": "d13acbb0f15b1a518622e71da8a5e5afc217cac6",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/40#pullrequestreview-6522018824"
       },
       {
-        "issue": 39,
-        "commit": "6b9ddb1629f072e55c0174bda602045a7f7e5f02",
-        "external_commit": "018f15022ddbf6281fa22dad127b379aeb6fda7d",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/39#issuecomment-8122091665"
+        "pr": 38,
+        "commit": "6da3ca6ace18b882784bdd124f545911dc6b98dc",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/38#issuecomment-8123335893"
+      },
+      {
+        "pr": 32,
+        "commit": "b86e78ef86e083969f635f7708f84153cab524c2",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/32#issuecomment-8123344649"
       }
     ],
-    "evidence": "Step 2 row conflicts with decided point and frequency quotas. PR 40 Python AST unchanged, pytest 346 passed/1 skipped, Ruff checks passed. Issue 39: verified diagnostic scaling and the lower bound on forward error for a 4.10 dB disagreement; no hardware reproduction.",
+    "evidence": "PR 40 quota boundary cases 3/3, pytest 346 passed/1 skipped, Ruff lint and format passed. Metal job log identified gather-map Int32/Int64 dispatch mismatch; source reproduced on PRs 40 and 38 and memory-fork. PR 32 h343 reported extrema exclude scalar calibration in all 4 groups, projection checks 3/3, summary tests 12 passed. No local hardware reproduction.",
     "pending": [
-      "Await PR 38 response or new head for the warm-up comparison, scattering contract clarification and Metal field dispatch regression test. Owner h343 Mac/Metal measurements remain outstanding.",
-      "Issue 12 awaits a VACS sample. Hardware qualification and the owner's merge decision remain separate.",
-      "PR 30: await new work on spill and benchmark harness proposals; H200 values owner/Claude only.",
-      "PR 40 awaits consistent quotas in the acceptance table. Issue 39 awaits the owner's independent 15 kHz Float64 reference and component measurements."
+      "PR 38 awaits corrections or new responses on warm-up, scattering contract and Metal regressions including gather-map precompile signature. PR 40 awaits owner's merge decision.",
+      "PR 32: h343 CPU result failed step 4. Await new indicator work or owner-local raw-data diagnostics. GPU qualification remains separate.",
+      "Issue 12 awaits a VACS sample. PR 30 awaits new spill/benchmark work. Issue 39 awaits the owner's independent 15 kHz Float64 reference and component measurements."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
   },
