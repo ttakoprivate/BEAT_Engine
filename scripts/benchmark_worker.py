@@ -319,6 +319,7 @@ def main():
             args.warmup = "none"
         elif args.warmup_frequencies is not None:
             args.warmup = "custom"  # compare_benchmarks refuses to mix it with 'two' unless allowed
+        args.warmup_used = warmup  # stored with each run, compared by compare_benchmarks.py
         warmup_s = submit(worker, build(warmup), scratch / "warmup.json")[0] if warmup else None
         sweeps = []
         for repeat in range(args.repeats):
@@ -360,6 +361,7 @@ def write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, befo
         "host": platform.machine(),
         "startup_s": startup_s,
         "warmup": getattr(args, "warmup", "two"),
+        "warmup_frequencies": getattr(args, "warmup_used", None),
         "warmup_s": warmup_s,
         "repeat_in_worker": repeat,
         "wall_s": wall_s,

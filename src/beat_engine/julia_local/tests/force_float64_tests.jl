@@ -258,16 +258,27 @@ end
                 encoded = write_field_binary_result(request(precision, backend, quantity), request_path, values)
                 @test encoded["dtype"] == "complex128"
             end
-            # Without the switch a Metal request stays on Metal (upstream 0.11.0 added Metal
-            # gradients): no CPU substitution, so either Metal answers in Float32 or, on a host
-            # without Metal, the request fails naming Metal instead of silently using the CPU.
-            metal_unforced = try
-                first(evaluate(request("float32", "metal", quantity), nothing))
-            catch error
-                sprint(showerror, error)
+            # Without the switch nothing is promoted or substituted by BLAB_FORCE_FLOAT64: no report,
+            # requested Float32. Upstream 0.11.0 (a0f9099) serves Metal pressure gradients by first
+            # requiring a functional Metal device and then using the host (CPU) evaluator at the
+            # requested precision (BeatEngineCompiledDriver.jl, `cache_backend`), so on a Metal host
+            # the values equal the unforced CPU Float32 ones; elsewhere the device check refuses.
+            # Metal pressure itself runs on the device and is covered by the Metal CI job.
+            if quantity == "pressure_gradient_v1"
+                metal_unforced = try
+                    evaluate(request("float32", "metal", quantity), nothing)
+                catch error
+                    sprint(showerror, error)
+                end
+                if metal_unforced isa AbstractString
+                    @test occursin("requires a functional Metal device", metal_unforced) ||
+                          occursin("Metal.jl could not be loaded", metal_unforced)
+                else
+                    values, report = metal_unforced
+                    @test report === nothing && eltype(values) == ComplexF32
+                    @test values == unforced
+                end
             end
-            @test metal_unforced isa AbstractArray ? eltype(metal_unforced) == ComplexF32 :
-                  occursin("Metal", metal_unforced)
         end
     end
 end

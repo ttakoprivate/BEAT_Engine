@@ -155,6 +155,27 @@ def sections(runs):
     return {k: v for k, v in totals.items() if v >= 0.01}
 
 
+def warmup_condition(run):
+    """(kind, ordered warm-up frequencies or None when the record does not say) of one run.
+
+    Records without `warmup` predate it: the fork's cold runs (empty --warmup-frequencies) wrote
+    only `warmup_s: 0.0`, every other legacy run was warmed with a list it did not store.
+    """
+    if "warmup" not in run:
+        return ("none", ()) if run.get("warmup_s") == 0.0 else ("two", None)
+    if run["warmup"] == "none":
+        return ("none", ())
+    listed = run.get("warmup_frequencies")
+    return (run["warmup"], None if listed is None else tuple(float(f) for f in listed))
+
+
+def describe_warmup(condition):
+    kind, frequencies = condition
+    if kind == "none" or frequencies is None:
+        return kind if frequencies is not None else f"{kind} (frequencies not recorded)"
+    return f"{kind} at {', '.join(f'{f:g}' for f in frequencies)} Hz"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--stage", action="append", required=True, help="LABEL=GLOB")
@@ -180,11 +201,13 @@ def main():
         if not runs:
             raise SystemExit(f"no runs match {pattern!r}")
         stages.append((label, runs))
-    # A cold sweep (--warmup none) includes run-time compilation a warmed one does not.
-    warmups = {run.get("warmup", "two") for _, runs in stages for run in runs}
+    # A cold sweep (--warmup none) includes run-time compilation a warmed one does not, and a
+    # warm-up at other frequencies absorbs other compilation: compare only equal conditions.
+    warmups = {warmup_condition(run) for _, runs in stages for run in runs}
     if len(warmups) > 1 and not args.allow_mixed_warmup:
         parser.error(
-            f"runs differ in --warmup ({', '.join(sorted(warmups))}); pass --allow-mixed-warmup to compare them"
+            f"runs differ in their warm-up ({'; '.join(sorted(map(describe_warmup, warmups)))}); "
+            "pass --allow-mixed-warmup to compare them"
         )
 
     first_median = statistics.median(r["wall_s"] for r in stages[0][1])

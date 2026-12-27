@@ -426,3 +426,59 @@ def test_cli_refuses_mixed_warmup_unless_allowed(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", [*argv, "--allow-mixed-warmup"])
     compare.main()
     assert "warm -> cold" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "first, second, refused",
+    [
+        # Review of PR #38: a pre-0.15 fork cold run stored only warmup_s 0.0.
+        ({"warmup_s": 0.0}, {"warmup": "two", "warmup_s": 2.0, "warmup_frequencies": [250.0, 750.0]}, True),
+        ({"warmup_s": 0.0}, {"warmup": "none", "warmup_s": None, "warmup_frequencies": []}, False),
+        (
+            {"warmup": "custom", "warmup_s": 1.0, "warmup_frequencies": [100.0]},
+            {"warmup": "custom", "warmup_s": 9.0, "warmup_frequencies": [20000.0]},
+            True,
+        ),
+        ({"warmup_s": 2.0}, {"warmup_s": 2.5}, False),  # two legacy warmed runs, as before
+        ({"warmup_s": 2.0}, {"warmup": "two", "warmup_s": 2.0, "warmup_frequencies": [250.0, 750.0]}, True),
+    ],
+)
+def test_cli_compares_only_equal_warmup_conditions(tmp_path, monkeypatch, capsys, first, second, refused):
+    base = {
+        **run([1]),
+        "wall_s": 1.0,
+        "commit": "test",
+        "backend": "cpu",
+        "memory_mb": {"before_sweep": None, "peak_sweep": None},
+        "frequencies": [],
+    }
+    (tmp_path / "a.json").write_text(json.dumps({**base, **first}))
+    (tmp_path / "b.json").write_text(json.dumps({**base, **second}))
+    argv = ["compare", "--stage", f"A={tmp_path / 'a.json'}", "--stage", f"B={tmp_path / 'b.json'}"]
+    monkeypatch.setattr(sys, "argv", argv)
+    if refused:
+        with pytest.raises(SystemExit) as exc:
+            compare.main()
+        assert exc.value.code == 2 and "--allow-mixed-warmup" in capsys.readouterr().err
+        monkeypatch.setattr(sys, "argv", [*argv, "--allow-mixed-warmup"])
+    compare.main()
+    assert "A -> B" in capsys.readouterr().out
+
+
+def test_benchmark_records_the_ordered_warmup_list(tmp_path):
+    args = argparse.Namespace(
+        label="custom",
+        backend="cpu",
+        precision="float32",
+        request=None,
+        mesh="test.msh",
+        threads="2",
+        frequencies=[100.0],
+        warmup="custom",
+        warmup_used=[20000.0, 100.0],
+    )
+    out = tmp_path / "run.json"
+    benchmark.write_run(out, args, "test", 0.5, 3.0, 1, 2.0, [benchmark_result(100.0)], None, None)
+    record = json.loads(out.read_text())
+    assert record["warmup"] == "custom" and record["warmup_frequencies"] == [20000.0, 100.0]
+    assert compare.warmup_condition(record) == ("custom", (20000.0, 100.0))
