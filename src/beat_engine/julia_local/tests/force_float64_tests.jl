@@ -258,9 +258,16 @@ end
                 encoded = write_field_binary_result(request(precision, backend, quantity), request_path, values)
                 @test encoded["dtype"] == "complex128"
             end
-            # Without the switch Metal gradients stay rejected, as before.
-            quantity == "pressure_gradient_v1" &&
-                @test_throws "require CPU, CUDA, or ROCm" evaluate(request("float32", "metal", quantity), nothing)
+            # Without the switch a Metal request stays on Metal (upstream 0.11.0 added Metal
+            # gradients): no CPU substitution, so either Metal answers in Float32 or, on a host
+            # without Metal, the request fails naming Metal instead of silently using the CPU.
+            metal_unforced = try
+                first(evaluate(request("float32", "metal", quantity), nothing))
+            catch error
+                sprint(showerror, error)
+            end
+            @test metal_unforced isa AbstractArray ? eltype(metal_unforced) == ComplexF32 :
+                  occursin("Metal", metal_unforced)
         end
     end
 end
