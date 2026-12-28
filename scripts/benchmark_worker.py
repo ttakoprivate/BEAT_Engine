@@ -165,8 +165,38 @@ def source_request(mesh: Path, backend: str, frequencies, scale: float, tag: int
     }
 
 
+def _sweep_row(original, frequency):
+    """Index of `frequency` in the request's own sweep (exact, or within Float32 rounding)."""
+    for index, value in enumerate(original):
+        if math.isclose(float(value), float(frequency), rel_tol=2e-6, abs_tol=1e-5):
+            return index
+    return None
+
+
 def system_request(path: Path, backend: str, precision: str, frequencies):
+    """The stored request with `frequencies` (any subset or repetition of its own sweep when it
+    has per-frequency weights) and the benchmark backend and precision.
+
+    `excitation_weights_sweep` holds one row per sweep frequency, so its rows are re-selected for
+    the requested frequencies (PR #38 review: replacing only frequencies_hz kept the wrong rows).
+    """
     request = json.loads(path.read_text())
+    original = list(request.get("frequencies_hz") or [])
+    for output in request.get("outputs", []):
+        options = output.get("options") or {}
+        sweep = options.get("excitation_weights_sweep")
+        if not sweep:
+            continue
+        if len(sweep) != len(original):
+            raise ValueError(f"output {output.get('id')!r}: excitation_weights_sweep does not match frequencies_hz")
+        rows = [_sweep_row(original, f) for f in frequencies]
+        missing = [f for f, row in zip(frequencies, rows) if row is None]
+        if missing:
+            raise ValueError(
+                f"output {output.get('id')!r} has per-frequency excitation weights, but {missing} Hz "
+                "is not in the request's own sweep"
+            )
+        options["excitation_weights_sweep"] = [sweep[row] for row in rows]
     request["frequencies_hz"] = frequencies
     request.setdefault("solver_options", {}).update({"bem_backend": backend, "precision": precision})
     return request

@@ -32,7 +32,7 @@ for F in $FREQS; do
       --threads "$CORES" --label "u015 $1" --out "$RES/${1}_$F.json" > "$RES/${1}_$F.log" 2>&1 \
       || { echo "HIBA $1 $F"; tail -3 "$RES/${1}_$F.log"; FAILED=1; }
   done
-  echo "=== $F Hz"; python3 "$WT/scripts/mac_kit/u015_check.py" "$RES/ref64_$F.json" "$RES/f32_$F.json" --complex-bound 0.01 \
+  echo "=== $F Hz"; python3 "$WT/scripts/mac_kit/u015_check.py" "$RES/ref64_$F.json" "$RES/f32_$F.json" --request "$REQ" --complex-bound 0.01 \
     | tee "$RES/check_$F.txt" || VERDICT=1
 done
 git -C "$B" worktree remove --force "$WT"

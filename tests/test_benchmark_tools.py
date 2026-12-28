@@ -489,3 +489,34 @@ def test_benchmark_records_the_ordered_warmup_list(tmp_path):
     record = json.loads(out.read_text())
     assert record["warmup"] == "custom" and record["warmup_frequencies"] == [20000.0, 100.0]
     assert compare.warmup_condition(record) == ("custom", (20000.0, 100.0), True)
+
+
+def weighted_request(tmp_path):
+    request = {
+        "frequencies_hz": [10000.0, 20000.0],
+        "outputs": [
+            {"id": "polar", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": [[1], [-1]]}},
+            {"id": "plain", "quantity": "exterior_pressure", "options": {"excitation_weights": [1]}},
+        ],
+    }
+    path = tmp_path / "req.json"
+    path.write_text(json.dumps(request))
+    return path
+
+
+@pytest.mark.parametrize(
+    "frequencies, rows",
+    [([20000.0], [[-1]]), ([20000.0, 20000.0], [[-1], [-1]]), ([20000.0, 10000.0], [[-1], [1]])],
+)
+def test_system_request_selects_the_sweep_weights_of_each_frequency(tmp_path, frequencies, rows):
+    # Review of PR #38 (Mac kit 75): replacing only frequencies_hz kept both weight rows.
+    request = benchmark.system_request(weighted_request(tmp_path), "cpu", "float64", frequencies)
+    assert request["frequencies_hz"] == frequencies
+    assert request["outputs"][0]["options"]["excitation_weights_sweep"] == rows
+    assert request["outputs"][1]["options"] == {"excitation_weights": [1]}
+    assert request["solver_options"] == {"bem_backend": "cpu", "precision": "float64"}
+
+
+def test_system_request_refuses_a_frequency_without_sweep_weights(tmp_path):
+    with pytest.raises(ValueError, match="not in the request's own sweep"):
+        benchmark.system_request(weighted_request(tmp_path), "cpu", "float64", [15000.0])
