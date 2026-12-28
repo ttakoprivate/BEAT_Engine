@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-my6xntbc-ydm5rh4v8r",
-    "acquired_at": "2026-12-28T07:05:45.000Z",
-    "expires_at": "2026-12-28T08:35:45.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 90
   },
   "last_completed_run": {
-    "id": "work-my6c64ow-yvs2t6tnmkr",
-    "started_at": "2026-12-27T21:04:08.000Z",
-    "completed_at": "2026-12-27T21:12:08Z",
-    "status": "verified_mac_reports_and_standalone_cpu_entry",
+    "id": "work-my6xntbc-ydm5rh4v8r",
+    "started_at": "2026-12-28T07:05:45.000Z",
+    "completed_at": "2026-12-28T07:14:16Z",
+    "status": "reviewed_step6_metal_gmres_and_build_identity",
     "source_commit": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -55,26 +55,22 @@
       "memory-fork": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
       "claude/upstream-beat-0.15.0": "aa08842589741e2d2e1ff3e5412f897b9c4765cc",
       "claude/roadmap-owner-decisions": "15ffb5276e5b6685bd5467a6b8e84d4adae70bdc",
-      "BumelantPZA/beat-metal-experimental": "018f15022ddbf6281fa22dad127b379aeb6fda7d"
+      "BumelantPZA/beat-metal-experimental": "018f15022ddbf6281fa22dad127b379aeb6fda7d",
+      "claude/step6-hmatrix-metal": "1aa8f84fae200a3d3c614091e1055e2032f80cba"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
         "pr": 33,
-        "commit": "093a4abd9d827b5b5bfd59467306928b46e641aa",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/33#issuecomment-8130475735"
-      },
-      {
-        "pr": 38,
-        "commit": "aa08842589741e2d2e1ff3e5412f897b9c4765cc",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/38#issuecomment-8130576495"
+        "commit": "1aa8f84fae200a3d3c614091e1055e2032f80cba",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/33#issuecomment-8142553195"
       }
     ],
-    "evidence": "PR33: 29 summary tests passed. Replayed reported peaks, 82.9% and 76.4%, exit 1. Verified writer drops nested solver diagnostics. PR38: Linux standalone CPU Float32 compiled request at 500 Hz produced one finite complex pressure, exit 0. Python 446 passed, 1 skipped, Ruff exit 0.",
+    "evidence": "At 1aa8f84, batched GMRES reports solved for an explicit 1.9073486328125e-6 residual at 1e-9 tolerance. Step 6 summary accepts CPU build or wrong ACA tolerance for Metal kit. Diagnostic writer fixed. Replayed reported 81.2% and 78.2% against 35% memory cap. CPU hook 159/159, threaded products 36/36; macOS 20 kHz crash not reproduced. Python 288 passed/1 skipped, Ruff clean.",
     "pending": [
+      "PR33 new Metal branch awaits fixes to GMRES status, build identity checks, and follow-up on h343 memory target / CPU crash.",
       "PR38 awaits h343 Metal test on the current head and the independent macOS CPU flux diagnostic. Application requires Boundary Lab version compatibility. See standalone captured-request option in review.",
-      "PR33 h343 CPU H-matrix Float64 exceeds the memory limit. Await new measurements or implementation.",
       "PR 32: h343 CPU result failed step 4. Await new indicator work or owner-local raw-data diagnostics. GPU qualification remains separate.",
       "Issue 12 awaits a VACS sample. PR 30 awaits new spill/benchmark work. Issue 39 awaits the owner’s independent 15 kHz Float64 reference and component measurements."
     ],
