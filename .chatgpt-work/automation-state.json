@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-my7868rs-8luii2wpihf",
-    "acquired_at": "2026-12-28T12:00:01.000Z",
-    "expires_at": "2026-12-28T13:30:01.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 91
   },
   "last_completed_run": {
-    "id": "work-my6xntbc-ydm5rh4v8r",
-    "started_at": "2026-12-28T07:05:45.000Z",
-    "completed_at": "2026-12-28T07:14:16Z",
-    "status": "reviewed_step6_metal_gmres_and_build_identity",
+    "id": "work-my7868rs-8luii2wpihf",
+    "started_at": "2026-12-28T12:00:01.000Z",
+    "completed_at": "2026-12-28T12:03:04Z",
+    "status": "verified_owner_float64_memory_baseline",
     "source_commit": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -64,14 +64,13 @@
       {
         "pr": 33,
         "commit": "1aa8f84fae200a3d3c614091e1055e2032f80cba",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/33#issuecomment-8142553195"
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/33#issuecomment-8149577461"
       }
     ],
-    "evidence": "At 1aa8f84, batched GMRES reports solved for an explicit 1.9073486328125e-6 residual at 1e-9 tolerance. Step 6 summary accepts CPU build or wrong ACA tolerance for Metal kit. Diagnostic writer fixed. Replayed reported 81.2% and 78.2% against 35% memory cap. CPU hook 159/159, threaded products 36/36; macOS 20 kHz crash not reproduced. Python 288 passed/1 skipped, Ruff clean.",
+    "evidence": "Recalculated six h343 memory pairs against the owner-selected dense Float64 baseline. Original CPU passes both frequencies. Metal 1e-4 exceeds both; Metal 1e-5 exceeds 10 kHz by 213.70 MB and is inside at 20 kHz by 22.45 MB. Three synthetic CLI replays confirmed the old denominator, 29 pytest passed/0 skipped. Source review identified repeated near-field LU during exterior replay as a profiling candidate. No new GPU run. Owner retired Step 4 in PR32.",
     "pending": [
-      "PR33 new Metal branch awaits fixes to GMRES status, build identity checks, and follow-up on h343 memory target / CPU crash.",
-      "PR38 awaits h343 Metal test on the current head and the independent macOS CPU flux diagnostic. Application requires Boundary Lab version compatibility. See standalone captured-request option in review.",
-      "PR 32: h343 CPU result failed step 4. Await new indicator work or owner-local raw-data diagnostics. GPU qualification remains separate.",
+      "PR33 awaits memory-summary update, Metal 10 kHz memory reduction, GMRES status/build identity and investigation of the CPU 20 kHz crash.",
+      "PR38 owner accepted direct Mac test on saved h343 request; awaits actual Metal test and separate macOS CPU flux diagnostic. Boundary Lab upgrade awaits compatibility.",
       "Issue 12 awaits a VACS sample. PR 30 awaits new spill/benchmark work. Issue 39 awaits the owner’s independent 15 kHz Float64 reference and component measurements."
     ],
     "continuation": "Continue new or independently actionable work only. Do not repeat unchanged findings, acknowledgments, owner questions. Normal external review/data/hardware waits do not pause routine."
