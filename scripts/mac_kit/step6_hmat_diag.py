@@ -31,6 +31,13 @@ def main(paths):
                 f" | GMRES its {min(its) if its else '-'}..{max(its) if its else '-'} ({len(its)} rhs)"
                 f" | exterior its {min(ext) if ext else '-'}..{max(ext) if ext else '-'} ({len(ext)} rhs)"
             )
+            split = {
+                k: h[k]
+                for k in ("gmres_apply_s", "gmres_precond_s", "exterior_gmres_apply_s", "exterior_gmres_precond_s")
+                if isinstance(h.get(k), (int, float))
+            }
+            if split:
+                print("    GMRES time split (s): " + ", ".join(f"{k} {v:.1f}" for k, v in split.items()))
     return 0
 
 

@@ -68,34 +68,65 @@ end
     _hmul_mat(H, X) -> H * X
 
 H-matrix times a matrix. The blocks are split into one contiguous chunk per thread; each chunk adds
-into its own result and the results are summed, so no two tasks write the same rows. For a vector
-`hmul` (hmat_core.jl) is the reference; this agrees with it column by column up to rounding.
+into its own result and the results are summed, so no two tasks write the same rows. Every buffer a
+task uses (its result, the gathered block columns, the block product, the rank-k intermediate) is
+allocated before the tasks start, so the tasks themselves do not allocate; BLAS runs single-threaded
+while the tasks run (one BLAS call per task, no oversubscription) and its thread count is restored
+afterwards. For a vector `hmul` (hmat_core.jl) is the reference; this agrees with it column by column
+up to rounding.
 """
 function _hmul_mat(H::HMat, X::AbstractMatrix)
     k = size(X, 2)
     nd = length(H.dense); nl = length(H.lr); total = nd + nl
     total == 0 && return zeros(ComplexF64, H.n, k)
+    Xd = X isa Matrix{ComplexF64} ? X : Matrix{ComplexF64}(X)
+    maxr = 0; maxc = 0; maxk = 0
+    for b in H.dense; maxr = max(maxr, length(b.rows)); maxc = max(maxc, length(b.cols)); end
+    for b in H.lr; maxr = max(maxr, length(b.rows)); maxc = max(maxc, length(b.cols)); maxk = max(maxk, size(b.U, 2)); end
     nt = max(1, min(Threads.nthreads(), cld(total, 64)))
-    parts = Vector{Matrix{ComplexF64}}(undef, nt)
     ranges = collect(Iterators.partition(1:total, cld(total, nt)))
-    @sync for (t, r) in enumerate(ranges)
-        Threads.@spawn begin
-            local acc = zeros(ComplexF64, H.n, k)   # task-local (a name the function never assigns)
-            for q in r
-                if q <= nd
-                    blk = H.dense[q]
-                    acc[blk.rows, :] .+= blk.M * X[blk.cols, :]
-                else
-                    blk = H.lr[q - nd]
-                    acc[blk.rows, :] .+= blk.U * (blk.V' * X[blk.cols, :])
-                end
-            end
-            parts[t] = acc
+    acc = [zeros(ComplexF64, H.n, k) for _ in ranges]
+    xbuf = [Matrix{ComplexF64}(undef, maxc, k) for _ in ranges]
+    ybuf = [Matrix{ComplexF64}(undef, maxr, k) for _ in ranges]
+    tbuf = [Matrix{ComplexF64}(undef, max(maxk, 1), k) for _ in ranges]
+    blas_threads = BLAS.get_num_threads()
+    length(ranges) > 1 && BLAS.set_num_threads(1)
+    try
+        @sync for (t, r) in enumerate(ranges)
+            Threads.@spawn _hmul_mat_chunk!(acc[t], xbuf[t], ybuf[t], tbuf[t], H, Xd, r, nd)
+        end
+    finally
+        BLAS.set_num_threads(blas_threads)
+    end
+    out = acc[1]
+    for t in 2:length(ranges); out .+= acc[t]; end
+    return out
+end
+
+# One task of `_hmul_mat`: blocks `r` (dense first, then low-rank) into `acc`, with preallocated buffers.
+function _hmul_mat_chunk!(acc, xbuf, ybuf, tbuf, H::HMat, X::Matrix{ComplexF64}, r, nd::Int)
+    k = size(X, 2)
+    for q in r
+        blk = q <= nd ? H.dense[q] : H.lr[q - nd]
+        rows = blk.rows; cols = blk.cols
+        nr = length(rows); nc = length(cols)
+        xb = view(xbuf, 1:nc, :); yb = view(ybuf, 1:nr, :)
+        @inbounds for j in 1:k, p in 1:nc
+            xb[p, j] = X[cols[p], j]
+        end
+        if q <= nd
+            mul!(yb, blk.M, xb)
+        else
+            rk = size(blk.U, 2)
+            tb = view(tbuf, 1:rk, :)
+            mul!(tb, adjoint(blk.V), xb)
+            mul!(yb, blk.U, tb)
+        end
+        @inbounds for j in 1:k, p in 1:nr
+            acc[rows[p], j] += yb[p, j]
         end
     end
-    total_y = parts[1]
-    for t in 2:length(ranges); total_y .+= parts[t]; end
-    return total_y
+    return nothing
 end
 
 # Bordered near-field preconditioner (BeatEngineFmm.FmmBorderedPreconditioner) applied to a matrix of
@@ -120,8 +151,9 @@ columns still iterating, so the H-matrix product and the near-field factor solve
 operations. Each column keeps its own Krylov basis, Hessenberg matrix and stopping test
 `||r|| <= rtol ||b||` (the test of `Krylov.gmres` with `atol = 0`), so its iterate is that of a separate
 GMRES run up to rounding. Columns go in chunks of `batch` (memory: one basis vector per column and
-iteration). `stats[c] = (iterations, solved, residual, seconds)`: `residual` is the true relative
-residual `||b - A x|| / ||b||`, `seconds` the column's share of its chunk. Zero columns give zero with
+iteration). `stats[c] = (iterations, solved, residual, seconds, apply_s, precond_s)`: `residual` is the
+true relative residual `||b - A x|| / ||b||`, `seconds` the column's share of its chunk, `apply_s` and
+`precond_s` its share of the time spent in `apply` and `precond`. Zero columns give zero with
 0 iterations.
 """
 function _hmat_batched_gmres(apply, precond, R::AbstractMatrix; rtol::Float64, maxiter::Int, batch::Int=8,
@@ -132,7 +164,7 @@ function _hmat_batched_gmres(apply, precond, R::AbstractMatrix; rtol::Float64, m
     todo = Int[]
     for c in 1:k
         if iszero(view(R, :, c))
-            stats[c] = (iterations=0, solved=true, residual=0.0, seconds=0.0)
+            stats[c] = (iterations=0, solved=true, residual=0.0, seconds=0.0, apply_s=0.0, precond_s=0.0)
         else
             push!(todo, c)
         end
@@ -140,6 +172,9 @@ function _hmat_batched_gmres(apply, precond, R::AbstractMatrix; rtol::Float64, m
     mem = max(1, min(memory, maxiter))
     for chunk in Iterators.partition(todo, max(1, batch))
         cols = collect(chunk); m = length(cols)
+        t_apply = Ref(0.0); t_prec = Ref(0.0)
+        A_ = V -> (t0 = time(); Y = apply(V); t_apply[] += time() - t0; Y)
+        P_ = V -> (t0 = time(); Y = precond(V); t_prec[] += time() - t0; Y)
         t = @elapsed begin
             B = ComplexF64.(R[:, cols])
             bnorm = [norm(view(B, :, i)) for i in 1:m]
@@ -157,7 +192,7 @@ function _hmat_batched_gmres(apply, precond, R::AbstractMatrix; rtol::Float64, m
                 live = collect(eachindex(cycle)); j = 0
                 while !isempty(live) && j < mem
                     j += 1
-                    W = apply(precond(reduce(hcat, [V[q][end] for q in live])))
+                    W = A_(P_(reduce(hcat, [V[q][end] for q in live])))
                     still = Int[]
                     for (p, q) in enumerate(live)
                         i = cycle[q]
@@ -199,8 +234,8 @@ function _hmat_batched_gmres(apply, precond, R::AbstractMatrix; rtol::Float64, m
                     y = UpperTriangular(Hm) \ g[q][1:jj]
                     for l in 1:jj; U[:, q] .+= y[l] .* V[q][l]; end
                 end
-                Xc[:, cycle] .+= precond(U)
-                Rres[:, cycle] = B[:, cycle] .- apply(Xc[:, cycle])
+                Xc[:, cycle] .+= P_(U)
+                Rres[:, cycle] = B[:, cycle] .- A_(Xc[:, cycle])
                 for (q, i) in enumerate(cycle)
                     # a restart (iteration budget left, estimate not yet below rtol) restarts from the true residual
                     done[i] = done[i] || norm(view(Rres, :, i)) <= rtol * bnorm[i]
@@ -213,7 +248,8 @@ function _hmat_batched_gmres(apply, precond, R::AbstractMatrix; rtol::Float64, m
         end
         for (q, i) in enumerate(cols)
             residual = norm(view(Rres, :, q)) / bnorm[q]
-            stats[i] = (iterations=iters[q], solved=done[q], residual=residual, seconds=t / m)
+            stats[i] = (iterations=iters[q], solved=done[q], residual=residual, seconds=t / m,
+                        apply_s=t_apply[] / m, precond_s=t_prec[] / m)
         end
     end
     return X, stats
@@ -346,14 +382,15 @@ end
 """
     hmatrix_options_from_env(env=ENV)
 
-H-matrix settings for the driver switch `BLAB_COUPLED_BEM_SOLVER=hmatrix`: `BLAB_HMATRIX_TOL` (1e-6 on
-the CPU, 1e-4 on Metal), `BLAB_HMATRIX_ETA` (1.0), `BLAB_HMATRIX_LEAF` (48), `BLAB_HMATRIX_RTOL` (1e-9),
-`BLAB_HMATRIX_MAXITER` (300), `BLAB_HMATRIX_BATCH` (8, right-hand sides per GMRES batch) and
-`BLAB_HMATRIX_DEVICE` (`cpu` or `metal`: where the entries of the build are computed; `metal` needs
-Metal.jl on JULIA_LOAD_PATH and must be set before this file is loaded). On Metal the entry kernel is
-Float32, so the ACA tolerance default is 1e-4: Float32 entries cannot resolve 1e-6 (Metal, tol 1e-4 on
-h343 at 20 kHz, 21.11.2026: max error vs dense Float64 ~3e-4, docs/FMM_PLAN.md). The defaults are the
-values of the hook tests; they are not a qualified accuracy setting.
+H-matrix settings for the driver switch `BLAB_COUPLED_BEM_SOLVER=hmatrix`: `BLAB_HMATRIX_TOL` (1e-6 with
+Float64 entries, 1e-5 with Float32 entries), `BLAB_HMATRIX_ETA` (1.0), `BLAB_HMATRIX_LEAF` (48),
+`BLAB_HMATRIX_RTOL` (1e-9), `BLAB_HMATRIX_MAXITER` (300), `BLAB_HMATRIX_BATCH` (8, right-hand sides per
+GMRES batch) and `BLAB_HMATRIX_DEVICE`: where the entries of the build are computed, `cpu` (Float64),
+`metal` (Apple GPU, Float32), `cuda` (NVIDIA GPU, Float32) or `cuda64` (NVIDIA GPU, Float64). The GPU
+devices need Metal.jl or CUDA.jl on JULIA_LOAD_PATH, and the variable must be set before this file is
+loaded. Float32 entries cannot resolve 1e-6; on h343 (Metal, 27./28.12.2026) tol 1e-4 gave a max complex
+error of 2.5e-2 at 20 kHz, tol 1e-5 gave 4.0e-3. The defaults are the values of the hook tests and of
+that check; they are not a qualified accuracy setting.
 """
 function hmatrix_options_from_env(env=ENV)
     read(name, T, default) = begin
@@ -366,17 +403,20 @@ function hmatrix_options_from_env(env=ENV)
     end
     device = lowercase(strip(String(get(env, "BLAB_HMATRIX_DEVICE", "cpu"))))
     device in ("", "cpu") && (device = "cpu")
-    device in ("cpu", "metal") ||
-        throw(ArgumentError("BLAB_HMATRIX_DEVICE must be cpu or metal, got \"$(get(env, "BLAB_HMATRIX_DEVICE", ""))\"."))
-    return (tol=read("BLAB_HMATRIX_TOL", Float64, device == "metal" ? 1e-4 : 1e-6), eta=read("BLAB_HMATRIX_ETA", Float64, 1.0),
+    device in ("cpu", "metal", "cuda", "cuda64") ||
+        throw(ArgumentError("BLAB_HMATRIX_DEVICE must be cpu, metal, cuda or cuda64, got \"$(get(env, "BLAB_HMATRIX_DEVICE", ""))\"."))
+    return (tol=read("BLAB_HMATRIX_TOL", Float64, device in ("metal", "cuda") ? 1e-5 : 1e-6), eta=read("BLAB_HMATRIX_ETA", Float64, 1.0),
             leaf=read("BLAB_HMATRIX_LEAF", Int, 48), rtol=read("BLAB_HMATRIX_RTOL", Float64, 1e-9),
             maxiter=read("BLAB_HMATRIX_MAXITER", Int, 300), batch=read("BLAB_HMATRIX_BATCH", Int, 8), device=device)
 end
 
 # BLAB_HMATRIX_DEVICE=metal: Metal.jl is loaded when this file is loaded (at top level, before the first
 # request, so its device methods are visible to the requests: world age), never in the middle of a request.
-const _HMAT_METAL = lowercase(strip(String(get(ENV, "BLAB_HMATRIX_DEVICE", "cpu")))) == "metal" ?
+const _HMAT_DEVICE_AT_LOAD = lowercase(strip(String(get(ENV, "BLAB_HMATRIX_DEVICE", "cpu"))))
+const _HMAT_METAL = _HMAT_DEVICE_AT_LOAD == "metal" ?
     (Core.eval(@__MODULE__, :(import Metal)); getfield(@__MODULE__, :Metal)) : nothing
+const _HMAT_CUDA = _HMAT_DEVICE_AT_LOAD in ("cuda", "cuda64") ?
+    (Core.eval(@__MODULE__, :(import CUDA)); getfield(@__MODULE__, :CUDA)) : nothing
 
 """Entry kernel of the build for `device`: `(; entry_type, todev)`."""
 function hmatrix_device_kernel(device::AbstractString)
@@ -387,7 +427,13 @@ function hmatrix_device_kernel(device::AbstractString)
         mtl = _HMAT_METAL.MtlArray
         return (; entry_type=Float32, todev=x -> mtl(x))
     end
-    throw(ArgumentError("Unknown H-matrix device \"$device\" (cpu or metal)."))
+    if device in ("cuda", "cuda64")
+        isnothing(_HMAT_CUDA) && error("BLAB_HMATRIX_DEVICE=$device must be set before hmat_engine_solver.jl is " *
+                                       "loaded (CUDA.jl is loaded with it).")
+        cu = _HMAT_CUDA.CuArray
+        return (; entry_type=device == "cuda" ? Float32 : Float64, todev=x -> cu(x))
+    end
+    throw(ArgumentError("Unknown H-matrix device \"$device\" (cpu, metal, cuda or cuda64)."))
 end
 
 """
@@ -414,10 +460,14 @@ function hmatrix_external_bem_solver(; device::AbstractString="cpu", options...)
             d["gmres_relative_residuals"] = [s.residual for s in S.stats]
             d["gmres_solved"] = [s.solved for s in S.stats]
             d["gmres_s"] = [s.seconds for s in S.stats]
+            d["gmres_apply_s"] = sum(s.apply_s for s in S.stats; init=0.0)
+            d["gmres_precond_s"] = sum(s.precond_s for s in S.stats; init=0.0)
         end
         d["exterior_gmres_iterations"] = [s.iterations for s in exterior]
         d["exterior_gmres_relative_residuals"] = [s.residual for s in exterior]
         d["exterior_gmres_s"] = [s.seconds for s in exterior]
+        d["exterior_gmres_apply_s"] = sum(s.apply_s for s in exterior; init=0.0)
+        d["exterior_gmres_precond_s"] = sum(s.precond_s for s in exterior; init=0.0)
         empty!(solves); empty!(exterior)
         d
     end
