@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-my8rz8ug-iqblfuwa8rf",
-    "acquired_at": "2026-12-29T14:02:13.000Z",
-    "expires_at": "2026-12-29T15:32:13.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 98
   },
   "last_completed_run": {
-    "id": "work-my8nshdk-f7zfnkb1uxb",
-    "started_at": "2026-12-29T12:04:59.000Z",
-    "completed_at": "2026-12-29T13:42:11.000Z",
-    "status": "reviewed_step6_fixes_teardown_status_pending",
+    "id": "work-my8rz8ug-iqblfuwa8rf",
+    "started_at": "2026-12-29T14:02:13.000Z",
+    "completed_at": "2026-12-29T14:05:48Z",
+    "status": "verified_step6_teardown_fix",
     "source_commit": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -52,13 +52,13 @@
       "38": "572829830833f94635387231c0b3a300f7dc50aa",
       "40": "15ffb5276e5b6685bd5467a6b8e84d4adae70bdc",
       "41": "7da51284d32752517138d080b5a59c9981a4bdab",
-      "42": "4e4c710b5fd437f8bfc1b3ade10649c7b1689636",
+      "42": "73bfede0936879afa97033099b53ac536f7c3cf2",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
       "claude/upstream-beat-0.15.0": "572829830833f94635387231c0b3a300f7dc50aa",
       "claude/roadmap-owner-decisions": "15ffb5276e5b6685bd5467a6b8e84d4adae70bdc",
       "BumelantPZA/beat-metal-experimental": "018f15022ddbf6281fa22dad127b379aeb6fda7d",
-      "claude/step6-hmatrix-metal": "4e4c710b5fd437f8bfc1b3ade10649c7b1689636",
+      "claude/step6-hmatrix-metal": "73bfede0936879afa97033099b53ac536f7c3cf2",
       "claude/spill-write-and-harness-fixes": "7da51284d32752517138d080b5a59c9981a4bdab"
     },
     "source_changes": false,
@@ -66,22 +66,17 @@
     "actions": [
       {
         "pr": 42,
-        "commit": "99faadc42c9276288e1d0a58a9c02a95bc0b02f0",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/42#pullrequestreview-6545107289"
-      },
-      {
-        "pr": 42,
-        "commit": "4e4c710b5fd437f8bfc1b3ade10649c7b1689636",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/42#pullrequestreview-6545699852"
+        "commit": "73bfede0936879afa97033099b53ac536f7c3cf2",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/42#pullrequestreview-6546009174"
       }
     ],
-    "evidence": "Verified the three original findings were addressed at 4e4c710. Reproduced an unrecorded teardown timeout with retained sweep data. Both full CPU reference gates 4394/4394; head Python 313/1 skipped, GMRES 64/64, hook 163/163. CI Julia 1.12.7 still fails on Ubuntu and Windows. Strict pointwise replay remainder and hardware qualification remain open.",
+    "evidence": "Verified both teardown counterexamples against the parent and head with a separate JSON-lines process. Eight scenario expectations passed. Head: 316 Python tests passed, one Windows-only skip; Ruff checks passed. Ubuntu and Windows CPU CI failed.",
     "pending": [
       "PR38 awaits real h343 Metal results and required macOS evidence.",
       "Issue 12 awaits owner VACS sample.",
       "PR41 macOS Float32 parity failure still needs output/index identification and macOS Float64 reference; Metal CI cancelled.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
-      "PR42: completed sweeps survive and singular GMRES fix verified. Teardown failure leaves status sweeping; preserve primary and secondary errors. Real hardware qualification and strict all-point 1% pending."
+      "PR42: strict pointwise replay target, CPU CI failures and real hardware qualification remain open."
     ],
     "continuation": "Respond to new changes or owner evidence; do not repeat already reported findings."
   },
