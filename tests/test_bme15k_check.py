@@ -136,9 +136,15 @@ def test_error_at_an_exact_zero_reference_is_open_not_pass(tmp_path, capsys):
     assert "exact-zero reference: max |error| 1.000e+02 Pa at point 1" in out
 
 
-def test_exact_zero_row_reproduced_exactly_passes(tmp_path, capsys):
-    code, out = run(tmp_path, capsys, bench_row([0, 0]), c=one_row([0, 0]))
+def test_exact_zero_row_reproduced_exactly_passes_next_to_a_compared_row(tmp_path, capsys):
+    values = [1, 2, 0.5, 0, 0, 0]
+    code, out = run(tmp_path, capsys, bench(values), c=neutral(values))
     assert code == 0 and "c: PASS" in out
+
+
+def test_output_of_only_exact_zeros_is_not_a_pass(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, bench_row([0, 0]), c=one_row([0, 0]))
+    assert code == 3 and "no nonzero reference point in any row" in out
 
 
 def test_control_solved_on_another_path_is_unsuitable(tmp_path, capsys):
@@ -168,3 +174,43 @@ def test_kit_warms_up_only_at_the_measured_frequency():
     kit = (Path(__file__).resolve().parents[1] / "scripts" / "mac_kit" / "76_bme15k_float64_h343.sh").read_text()
     assert '--frequencies "$FREQ" --warmup-frequencies "$FREQ"' in kit
     assert "--role memory-fork-f32=metal:float32" in kit
+
+
+# Second review of #43 (ChatGPT, 29.12.2026).
+
+
+def empty_polar(run_or_neutral, neutral_form):
+    if neutral_form:
+        run_or_neutral["outputs"]["exterior_pressure:polar_h"] = {"values": [], "shape": [0, 2]}
+    else:
+        key = "exterior_pressure:polar_h@0:15000.0"
+        run_or_neutral["outputs"][key] = ["", [0, 2], {"unit": "Pa", "axes": ["excitation", "point"]}]
+    return run_or_neutral
+
+
+def test_output_without_excitation_rows_fails_alone(tmp_path, capsys):
+    ref = bench(REF)
+    ref["outputs"] = {}
+    empty_polar(ref, False)
+    code, out = run(
+        tmp_path, capsys, ref, bme={"outputs": {"exterior_pressure:polar_h": {"values": [], "shape": [0, 2]}}}
+    )
+    assert code == 3 and "polar_h@0:15000.0: FAIL (no excitation row)" in out
+
+
+def test_output_without_excitation_rows_fails_next_to_a_passing_one(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, empty_polar(bench(REF), False), bme=empty_polar(neutral(REF), True))
+    assert code == 3 and "no excitation row" in out and "bme: FAIL" in out
+
+
+@pytest.mark.parametrize("bound", ["nan", "inf", "-0.1"])
+def test_complex_bound_must_be_finite_and_nonnegative(tmp_path, capsys, bound):
+    (tmp_path / "ref.json").write_text(json.dumps(bench_row([1, 1])))
+    (tmp_path / "c.json").write_text(json.dumps(one_row([1, -1])))
+    code = check.main([str(tmp_path / "ref.json"), f"c={tmp_path / 'c.json'}", "--complex-bound", bound])
+    assert code == 1 and "--complex-bound must be finite" in capsys.readouterr().out
+
+
+def test_phase_error_fails_with_the_default_bound(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, bench_row([1, 1]), c=one_row([1, -1]))
+    assert code == 3 and "complex 2.000e+00 -> FAIL" in out

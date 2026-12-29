@@ -19,7 +19,8 @@ the row, its level below the peak, both complex values). With two or more candid
 point where the candidates disagree most in level, with each candidate's error there against
 the reference: that names the side which deviates (ChatGPT, #39, 27.12.2026). Rule (owner,
 28.12.2026): <= 0.1 dB within 20 dB of the maximum, <= 1 dB deeper, complex error <= 1e-2.
-Exact-zero reference points: the largest absolute error (with unit and index) is printed; a
+Every output needs at least one excitation row and one nonzero reference point; the complex
+bound must be finite and nonnegative. Exact-zero reference points: the largest absolute error (with unit and index) is printed; a
 nonzero one makes the row OPEN (no absolute bound is set), never PASS. --role NAME=BACKEND:PRECISION
 checks that a benchmark_worker.py candidate was really solved so in every row (a fallback is an
 input error). Exit 0: every candidate passes, 2: none fails but some is OPEN, 3: some candidate
@@ -154,7 +155,16 @@ def judge(values, reference, bound):
         status = "PASS"
     else:
         status = "FAIL"  # empty row: nothing compared
-    return {"near": near, "deep": deep, "rel": rel, "worst": worst, "peak": peak, "zero": zero, "status": status}
+    return {
+        "near": near,
+        "deep": deep,
+        "rel": rel,
+        "worst": worst,
+        "peak": peak,
+        "zero": zero,
+        "status": status,
+        "compared": compared,
+    }
 
 
 def below_peak(b, peak):
@@ -189,8 +199,11 @@ def compare(ref, candidates, bound):
                 raise InputError(str(error)) from error
             ident = ref["outputs"][key][2] if len(ref["outputs"][key]) > 2 else {}
             unit = (ident or {}).get("unit", "?")
+            rows = compared = 0
             for index, label, v, r in split_rows(values, reference, labels):
                 j = judge(v, r, bound)
+                rows += 1
+                compared += j["compared"]
                 statuses.add(j["status"])
                 aligned_rows.setdefault((key, index), {})[name] = (label, verified, v, r)
                 line = (
@@ -208,6 +221,14 @@ def compare(ref, candidates, bound):
                 if j["zero"][1] is not None:
                     line += f"; exact-zero reference: max |error| {j['zero'][0]:.3e} {unit} at point {j['zero'][1]}"
                 print(line)
+            # Every output must be compared somewhere: no rows, or only exact-zero references, is
+            # not a pass (#43 review: an empty polar passed alongside a valid one).
+            if rows == 0:
+                print(f"{key}: FAIL (no excitation row)")
+                statuses.add("FAIL")
+            elif compared == 0:
+                print(f"{key}: FAIL (no nonzero reference point in any row)")
+                statuses.add("FAIL")
         verdict = "FAIL" if "FAIL" in statuses else "OPEN" if "OPEN" in statuses else "PASS"
         print(f"{name}: {verdict}")
         verdicts[name] = verdict
@@ -254,6 +275,8 @@ def main(argv=None):
     a = p.parse_args(argv)
     try:
         ref = json.loads(a.reference.read_text())
+        if not (math.isfinite(a.complex_bound) and a.complex_bound >= 0):
+            raise InputError(f"--complex-bound must be finite and >= 0, got {a.complex_bound}")
         check_reference(ref, a.frequency)
         candidates = {}
         for spec in a.candidates:
