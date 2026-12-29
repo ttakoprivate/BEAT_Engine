@@ -161,8 +161,8 @@ class WorkerProcess(IdleCleanupMixin):
         self.environment["JULIA_NUM_THREADS"] = resolve_julia_threads(julia_threads)
         apply_cpu_quota_to_blas(self.environment)
         self.backend_label = backend_label
-        if startup_timeout_s <= 0:
-            raise ValueError("startup_timeout_s must be positive.")
+        if not (math.isfinite(startup_timeout_s) and 0 < startup_timeout_s <= threading.TIMEOUT_MAX):
+            raise ValueError(f"startup_timeout_s must be finite and in (0, {threading.TIMEOUT_MAX:g}] seconds.")
         self.startup_timeout_s = startup_timeout_s
         self._lock = threading.Lock()
         self._available = threading.Condition(self._lock)

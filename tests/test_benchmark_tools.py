@@ -258,9 +258,13 @@ def test_cli_labels_memory_and_does_not_mix_measurements(tmp_path, monkeypatch, 
 
 def test_system_request_selects_weight_rows_for_the_chosen_frequencies(tmp_path):
     w10, w20 = [{"real": 1.0}], [{"real": 0.5, "imag": 0.2}]
-    captured = {"frequencies_hz": [10000.0, 20000.0], "outputs": [
-        {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": [w10, w20]}},
-        {"id": "p1", "quantity": "polar_pressure"}]}
+    captured = {
+        "frequencies_hz": [10000.0, 20000.0],
+        "outputs": [
+            {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": [w10, w20]}},
+            {"id": "p1", "quantity": "polar_pressure"},
+        ],
+    }
     path = tmp_path / "request.json"
     path.write_text(json.dumps(captured))
 
@@ -281,8 +285,16 @@ def test_weight_rows_keep_sweep_positions_and_prefer_exact_matches(tmp_path):
 
     def request(frequencies, sweep):
         path = tmp_path / "request.json"
-        path.write_text(json.dumps({"frequencies_hz": frequencies, "outputs": [
-            {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": sweep}}]}))
+        path.write_text(
+            json.dumps(
+                {
+                    "frequencies_hz": frequencies,
+                    "outputs": [
+                        {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": sweep}}
+                    ],
+                }
+            )
+        )
         return path
 
     def rows(path, frequencies, indices=None):
@@ -321,8 +333,16 @@ def test_weight_rows_reordered_close_sweep_uses_exact_matching(tmp_path):
     captured_hz = [10000.0, 20000.00001, 20000.0]
     by_frequency = {10000.0: [], 20000.00001: a, 20000.0: b}
     path = tmp_path / "request.json"
-    path.write_text(json.dumps({"frequencies_hz": captured_hz, "outputs": [
-        {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": [[], a, b]}}]}))
+    path.write_text(
+        json.dumps(
+            {
+                "frequencies_hz": captured_hz,
+                "outputs": [
+                    {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": [[], a, b]}}
+                ],
+            }
+        )
+    )
 
     built = benchmark.system_request(path, "cpu", "float64", [10000.0, 20000.0, 20000.00001])
     assert built["outputs"][0]["options"]["excitation_weights_sweep"] == [[], b, a]
@@ -331,3 +351,80 @@ def test_weight_rows_reordered_close_sweep_uses_exact_matching(tmp_path):
         chosen = list(chosen)
         built = benchmark.system_request(path, "cpu", "float64", chosen)
         assert built["outputs"][0]["options"]["excitation_weights_sweep"] == [by_frequency[f] for f in chosen]
+
+
+class _OldClient:
+    """Worker class of an older checkout: no startup_timeout_s parameter (ChatGPT review on PR #33)."""
+
+    def __init__(self, julia_executable, solver_script, julia_threads=None, julia_project=None):
+        pass
+
+
+class _NewClient:
+    def __init__(self, julia_executable, solver_script, startup_timeout_s=300.0):
+        pass
+
+
+@pytest.mark.parametrize("text", [None, "", "  "])
+def test_startup_timeout_unset_passes_nothing(text):
+    # Unset: every client keeps its own default, also an older one selected with PYTHONPATH.
+    assert benchmark.worker_startup_options(_OldClient, text) == {}
+    assert benchmark.worker_startup_options(_NewClient, text) == {}
+
+
+def test_startup_timeout_set_is_passed_to_new_client():
+    assert benchmark.worker_startup_options(_NewClient, "900") == {"startup_timeout_s": 900.0}
+
+
+def test_startup_timeout_set_with_old_client_is_refused_clearly():
+    with pytest.raises(SystemExit, match="no startup_timeout_s parameter"):
+        benchmark.worker_startup_options(_OldClient, "900")
+
+
+@pytest.mark.parametrize("text", ["1e300", "nan", "inf", "-inf", "0", "-5", "abc"])
+def test_startup_timeout_invalid_values_are_refused(text):
+    with pytest.raises(SystemExit, match="BEAT_WORKER_STARTUP_TIMEOUT_S"):
+        benchmark.worker_startup_options(_NewClient, text)
+
+
+def test_current_engine_worker_accepts_the_option():
+    from beat_engine import EngineWorker
+
+    assert benchmark.worker_startup_options(EngineWorker, "2") == {"startup_timeout_s": 2.0}
+
+
+diag = load_script("mac_kit/step6_hmat_diag")
+
+
+def test_warmup_memory_and_swap_are_recorded(tmp_path):
+    # ChatGPT review on PR #33: the warm-up was not measured, so swap or an overrun there was invisible.
+    with benchmark.PeakMemory(os.getpid()) as memory:
+        pass
+    assert set(memory.swap_mb) == {"start", "peak"}
+    if Path("/proc/meminfo").exists():
+        assert isinstance(memory.swap_mb["peak"], float)
+    args = argparse.Namespace(
+        label="test", backend="cpu", precision="float32", request=None, mesh="test.msh", threads="2", frequencies=[]
+    )
+    warm = {"before_mb": 10.0, "peak_mb": 20.0, "swap_mb": {"start": 0.0, "peak": 5.0}, "frequencies_hz": [2000.0]}
+    out = tmp_path / "run.json"
+    benchmark.write_run(
+        out, args, "test", 0, 0, 1, 1, [], 1.0, 2.0, warmup_memory=warm, sweep_swap_mb={"start": 5.0, "peak": 6.0}
+    )
+    record = json.loads(out.read_text())
+    assert record["warmup_memory"] == warm
+    assert record["sweep_swap_mb"] == {"start": 5.0, "peak": 6.0}
+    assert record["memory_mb"] == {"before_sweep": 1.0, "peak_sweep": 2.0}
+
+
+def test_hmat_diag_says_not_measured_instead_of_zero(tmp_path, capsys):
+    run = {
+        "wall_s": 1.0,
+        "memory_mb": {"before_sweep": None, "peak_sweep": None},
+        "frequencies": [{"freq_hz": 20000.0, "coupled_bem_solver_diagnostics": {"build": {}}}],
+    }
+    path = tmp_path / "unmeasured.json"
+    path.write_text(json.dumps(run))
+    assert diag.main([str(path)]) == 0
+    text = capsys.readouterr().out
+    assert "not measured" in text and "peak 0 MB" not in text

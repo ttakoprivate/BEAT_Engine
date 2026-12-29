@@ -23,6 +23,7 @@ import argparse
 import array
 import base64
 import ctypes
+import inspect
 import json
 import math
 import os
@@ -81,6 +82,49 @@ def windows_working_set_reader(pid):
     return read
 
 
+def swap_used_reader():
+    """Callable returning the machine's used swap in bytes (macOS vm.swapusage, Linux /proc/meminfo), or None."""
+    if sys.platform == "darwin":
+        try:
+            libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        except OSError:
+            return lambda: None
+
+        class XswUsage(ctypes.Structure):
+            _fields_ = [
+                ("total", ctypes.c_uint64),
+                ("avail", ctypes.c_uint64),
+                ("used", ctypes.c_uint64),
+                ("pagesize", ctypes.c_uint32),
+                ("encrypted", ctypes.c_bool),
+            ]
+
+        buf = XswUsage()
+        size = ctypes.c_size_t(ctypes.sizeof(buf))
+
+        def read_darwin():
+            size.value = ctypes.sizeof(buf)
+            ok = libc.sysctlbyname(b"vm.swapusage", ctypes.byref(buf), ctypes.byref(size), None, 0) == 0
+            return int(buf.used) if ok else None
+
+        return read_darwin
+    meminfo = Path("/proc/meminfo")
+    if meminfo.exists():
+
+        def read_linux():
+            values = {}
+            for line in meminfo.read_text().splitlines():
+                key, _, rest = line.partition(":")
+                if key in ("SwapTotal", "SwapFree"):
+                    values[key] = int(rest.split()[0]) * 1024
+            if len(values) != 2:
+                return None
+            return values["SwapTotal"] - values["SwapFree"]
+
+        return read_linux
+    return lambda: None
+
+
 class PeakMemory:
     """Peak memory of one process, polled from a thread.
 
@@ -92,6 +136,8 @@ class PeakMemory:
     def __init__(self, pid: int, interval_s: float = MEMORY_POLL_INTERVAL_S):
         self.pid, self.interval_s, self.peak = pid, interval_s, None
         self._read = self._reader()
+        self._read_swap = swap_used_reader()
+        self.swap_start = self.swap_peak = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
 
@@ -126,10 +172,24 @@ class PeakMemory:
     def peak_mb(self) -> float | None:
         return None if self.peak is None else self.peak / 2**20
 
+    @property
+    def swap_mb(self) -> dict:
+        """Machine-wide used swap at the start of the phase and its sampled peak (MB; None = not measured)."""
+        mb = lambda v: None if v is None else v / 2**20  # noqa: E731
+        return {"start": mb(self.swap_start), "peak": mb(self.swap_peak)}
+
     def _sample(self):
         value = self._read()
         if value is not None:
             self.peak = value if self.peak is None else max(self.peak, value)
+        try:
+            swap = self._read_swap()
+        except (OSError, ValueError):
+            swap = None
+        if swap is not None:
+            if self.swap_start is None:
+                self.swap_start = swap
+            self.swap_peak = swap if self.swap_peak is None else max(self.swap_peak, swap)
 
     def _loop(self):
         while not self._stop.is_set():
@@ -298,6 +358,46 @@ def submit(worker, request, path: Path):
     return time.perf_counter() - started, rows
 
 
+STARTUP_TIMEOUT_ENV = "BEAT_WORKER_STARTUP_TIMEOUT_S"
+
+
+def parse_startup_timeout(text):
+    """Seconds from BEAT_WORKER_STARTUP_TIMEOUT_S: finite and 0 < s <= threading.TIMEOUT_MAX."""
+    try:
+        seconds = float(text)
+    except (TypeError, ValueError):
+        raise SystemExit(f"{STARTUP_TIMEOUT_ENV}={text!r} is not a number of seconds.") from None
+    if not (math.isfinite(seconds) and 0 < seconds <= threading.TIMEOUT_MAX):
+        raise SystemExit(
+            f"{STARTUP_TIMEOUT_ENV}={text!r} must be finite and in (0, {threading.TIMEOUT_MAX:g}] seconds."
+        )
+    return seconds
+
+
+def worker_startup_options(worker_class, text):
+    """Keyword arguments for the worker's start-up limit.
+
+    BEAT_WORKER_STARTUP_TIMEOUT_S unset: nothing is passed, so every client (also an older checkout
+    selected with PYTHONPATH) keeps its own default. Set: the value is validated and passed; a client
+    without the `startup_timeout_s` parameter is refused with a clear message. A first start that loads
+    and compiles optional packages (e.g. CUDA.jl for BLAB_HMATRIX_DEVICE=cuda) can need longer than the
+    default.
+    """
+    if text is None or text.strip() == "":
+        return {}
+    seconds = parse_startup_timeout(text)
+    try:
+        accepts = "startup_timeout_s" in inspect.signature(worker_class).parameters
+    except (TypeError, ValueError):
+        accepts = False
+    if not accepts:
+        raise SystemExit(
+            f"{STARTUP_TIMEOUT_ENV} is set, but the beat_engine client in use ({worker_class.__module__}) "
+            "has no startup_timeout_s parameter. Unset the variable or use a newer checkout."
+        )
+    return {"startup_timeout_s": seconds}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     what = parser.add_mutually_exclusive_group(required=True)
@@ -339,14 +439,12 @@ def main():
     ).stdout.strip()
     scratch = args.out.with_suffix(".requests")
     scratch.mkdir(parents=True, exist_ok=True)
-    # BEAT_WORKER_STARTUP_TIMEOUT_S: worker start-up limit in seconds (default 300). A first start that loads
-    # and compiles optional packages (e.g. CUDA.jl for BLAB_HMATRIX_DEVICE=cuda) can need longer.
     worker = EngineWorker(
         julia_executable="julia",
         solver_script=script,
         julia_threads=args.threads,
         julia_project=paths.project,
-        startup_timeout_s=float(os.environ.get("BEAT_WORKER_STARTUP_TIMEOUT_S", "300")),
+        **worker_startup_options(EngineWorker, os.environ.get(STARTUP_TIMEOUT_ENV)),
     )
     try:
         started = time.perf_counter()
@@ -359,23 +457,60 @@ def main():
         freqs = list(args.frequencies)
         picks = [len(freqs) // 4, 3 * len(freqs) // 4]
         warm = None if positions is None else [positions[k] for k in picks]
-        warmup_s, _ = submit(worker, build([freqs[k] for k in picks], warm), scratch / "warmup.json")
+        # The warm-up is measured separately from the sweep (process footprint and machine swap), so a
+        # warm-up that already exhausts memory is visible and not hidden behind the sweep's numbers.
+        warm_memory = PeakMemory(worker._process.pid)
+        warm_before_mb = warm_memory.current_mb()
+        with warm_memory:
+            warmup_s, _ = submit(worker, build([freqs[k] for k in picks], warm), scratch / "warmup.json")
+        warmup_memory = {
+            "before_mb": warm_before_mb,
+            "peak_mb": warm_memory.peak_mb,
+            "swap_mb": warm_memory.swap_mb,
+            "frequencies_hz": [float(freqs[k]) for k in picks],
+        }
         sweeps = []
         for repeat in range(args.repeats):
             memory = PeakMemory(worker._process.pid)
             before_mb = memory.current_mb()
             with memory:
                 wall_s, rows = submit(worker, build(freqs, positions), scratch / f"sweep_{repeat + 1}.json")
-            sweeps.append((wall_s, rows, before_mb, memory.peak_mb))
+            sweeps.append((wall_s, rows, before_mb, memory.peak_mb, memory.swap_mb))
     finally:
         worker.terminate()
 
-    for repeat, (wall_s, rows, before_mb, peak_mb) in enumerate(sweeps, start=1):
+    for repeat, (wall_s, rows, before_mb, peak_mb, swap_mb) in enumerate(sweeps, start=1):
         out = args.out if args.repeats == 1 else args.out.with_name(f"{args.out.stem}_r{repeat}.json")
-        write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, before_mb, peak_mb)
+        write_run(
+            out,
+            args,
+            commit,
+            startup_s,
+            warmup_s,
+            repeat,
+            wall_s,
+            rows,
+            before_mb,
+            peak_mb,
+            warmup_memory=warmup_memory,
+            sweep_swap_mb=swap_mb,
+        )
 
 
-def write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, before_mb, peak_mb):
+def write_run(
+    out,
+    args,
+    commit,
+    startup_s,
+    warmup_s,
+    repeat,
+    wall_s,
+    rows,
+    before_mb,
+    peak_mb,
+    warmup_memory=None,
+    sweep_swap_mb=None,
+):
     frequencies, outputs = [], {}
     for index, (result, requested_frequency) in enumerate(zip(rows, args.frequencies, strict=True)):
         diagnostics = result.get("diagnostics") or {}
@@ -406,6 +541,9 @@ def write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, befo
         "repeat_in_worker": repeat,
         "wall_s": wall_s,
         "memory_mb": {"before_sweep": before_mb, "peak_sweep": peak_mb},
+        # Warm-up phase (process footprint, machine swap) and the sweep's machine swap; None = not measured.
+        "warmup_memory": warmup_memory,
+        "sweep_swap_mb": sweep_swap_mb,
         "memory_measurement": {
             "metric": {"win32": "working_set", "linux": "resident_set", "darwin": "phys_footprint"}.get(
                 sys.platform, "unavailable"

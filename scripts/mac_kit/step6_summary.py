@@ -52,13 +52,22 @@ MEMORY_RATIO = 0.35
 REQUIRED_HZ = (10000.0, 20000.0)
 # Coupled-driver quantities whose first axis is "excitation" (BeatEngineCompiledDriver.jl, quantity_wire).
 EXCITATION_LEADING = {
-    "fem_nodal_pressure", "bem_boundary_pressure", "bem_boundary_neumann", "interface_average_normal_velocity",
-    "interface_normal_derivative", "diaphragm_velocity", "voice_coil_current", "interface_radiated_pressure",
+    "fem_nodal_pressure",
+    "bem_boundary_pressure",
+    "bem_boundary_neumann",
+    "interface_average_normal_velocity",
+    "interface_normal_derivative",
+    "diaphragm_velocity",
+    "voice_coil_current",
+    "interface_radiated_pressure",
     "exterior_pressure",
 }
 # name: (backend, precision, coupled_bem_solver values accepted)
-ROLES = {"ref64": ("cpu", "float64", (None, "dense")), "hmat": ("cpu", "float64", ("hmatrix",)),
-         "dense32": ("metal", "float32", (None, "dense"))}
+ROLES = {
+    "ref64": ("cpu", "float64", (None, "dense")),
+    "hmat": ("cpu", "float64", ("hmatrix",)),
+    "dense32": ("metal", "float32", (None, "dense")),
+}
 METHOD_KEYS = ("metric", "scope", "peak_kind")
 
 
@@ -84,7 +93,7 @@ def curves(shape, values):
         for n in reversed(shape[:-1]):
             index.append(rest % n)
             rest //= n
-        out.append(("[" + ",".join(map(str, reversed(index))) + ",:]", values[c * width:(c + 1) * width]))
+        out.append(("[" + ",".join(map(str, reversed(index))) + ",:]", values[c * width : (c + 1) * width]))
     return out
 
 
@@ -107,9 +116,12 @@ def compare_curve(cand, ref, zero_tol, complex_bound=None):
         db = math.inf if c == 0 else abs(20 * math.log10(abs(c) / abs(r)))
         key = "db_main" if abs(r) >= floor else "db_null"
         row[key] = max(row[key], db)
-    failed = (row["db_main"] > MAIN_DB or row["db_null"] > NULL_DB
-              or (complex_bound is not None and row["rel"] > complex_bound)
-              or (row["zero_abs"] is not None and zero_tol is not None and not row["zero_abs"] <= zero_tol))
+    failed = (
+        row["db_main"] > MAIN_DB
+        or row["db_null"] > NULL_DB
+        or (complex_bound is not None and row["rel"] > complex_bound)
+        or (row["zero_abs"] is not None and zero_tol is not None and not row["zero_abs"] <= zero_tol)
+    )
     undecided = row["zero_abs"] is not None and zero_tol is None
     row["status"] = "fail" if failed else "undecided" if undecided else "pass"
     return row
@@ -139,8 +151,9 @@ def check_identity(tag, f, runs, commit, report):
     for name, run in present.items():
         backend, precision, solvers = ROLES[name]
         if run.get("backend") != backend or run.get("precision") != precision:
-            report["failures"].append(f"{tag} Hz: {name} ran {run.get('backend')}/{run.get('precision')}, "
-                                      f"not {backend}/{precision}")
+            report["failures"].append(
+                f"{tag} Hz: {name} ran {run.get('backend')}/{run.get('precision')}, not {backend}/{precision}"
+            )
         rows = run.get("frequencies") or []
         try:
             at_f = len(rows) == 1 and math.isclose(float(rows[0].get("requested_freq_hz")), f)
@@ -152,8 +165,10 @@ def check_identity(tag, f, runs, commit, report):
         diagnostics = rows[0].get("diagnostics") or {}
         effective = (diagnostics.get("bem_backend"), diagnostics.get("precision"))
         if effective != (backend, precision):
-            report["failures"].append(f"{tag} Hz: {name} effectively ran {effective[0]}/{effective[1]} "
-                                      f"(row diagnostics), not {backend}/{precision}")
+            report["failures"].append(
+                f"{tag} Hz: {name} effectively ran {effective[0]}/{effective[1]} "
+                f"(row diagnostics), not {backend}/{precision}"
+            )
         solver = diagnostics.get("coupled_bem_solver")
         if solver not in solvers:
             report["failures"].append(f"{tag} Hz: {name} ran coupled_bem_solver={solver!r}, not {solvers[-1]!r}")
@@ -162,8 +177,11 @@ def check_identity(tag, f, runs, commit, report):
         if any(not v for v in values.values()) or len(set(values.values())) > 1:
             report["failures"].append(f"{tag} Hz: runs differ in or lack {field}: {values}")
     if commit:
-        stale = {n: r.get("commit") for n, r in present.items()
-                 if not str(r.get("commit") or "x").startswith(commit) and not commit.startswith(str(r.get("commit")))}
+        stale = {
+            n: r.get("commit")
+            for n, r in present.items()
+            if not str(r.get("commit") or "x").startswith(commit) and not commit.startswith(str(r.get("commit")))
+        }
         if stale:
             report["failures"].append(f"{tag} Hz: runs are not from commit {commit}: {stale}")
 
@@ -175,7 +193,7 @@ def requested_outputs(request):
 
 
 def output_name(key):
-    """"quantity:id" of a worker output key "quantity:id@index:frequency" (ids may contain @)."""
+    """ "quantity:id" of a worker output key "quantity:id@index:frequency" (ids may contain @)."""
     return key.rsplit("@", 1)[0]
 
 
@@ -198,7 +216,8 @@ def selected_weights(options, freq, request_freqs):
     # Same rule as benchmark_worker.weight_row_indices for a single-frequency run: an exact match
     # wins over a close one; candidate positions with different rows cannot be told apart.
     candidates = [i for i, g in enumerate(captured) if g == freq] or [
-        i for i, g in enumerate(captured) if math.isclose(g, freq, rel_tol=1e-9, abs_tol=1e-6)]
+        i for i, g in enumerate(captured) if math.isclose(g, freq, rel_tol=1e-9, abs_tol=1e-6)
+    ]
     if not candidates:
         return None, f"no excitation_weights_sweep row for {freq:g} Hz in the captured request"
     if len({json.dumps(sweep[i], sort_keys=True) for i in candidates}) > 1:
@@ -220,7 +239,9 @@ def shape_problem(quantity, spec, shape, excitations, freq=None, request_freqs=N
         return None if n_points is not None and shape == expected else f"expected [observation] = {expected}"
     if quantity == "exterior_pressure":
         expected = [excitations, n_points]
-        return None if n_points is not None and shape == expected else f"expected [excitation, observation] = {expected}"
+        return (
+            None if n_points is not None and shape == expected else f"expected [excitation, observation] = {expected}"
+        )
     if quantity == "interface_radiated_pressure":
         ok = n_points is not None and len(shape) == 3 and shape[0] == excitations and shape[-1] == n_points
         return None if ok else f"expected [excitation={excitations}, radiation_source, observation={n_points}]"
@@ -274,8 +295,13 @@ def evaluate(res, freqs, complex_bound, zero_tol, request=None, commit=None):
             if not rvals or not curves(rshape, rvals):
                 report["failures"].append(f"{tag} Hz: {key}: no values (shape {rshape})")
                 continue
-            problem = shape_problem(quantity, wanted.get(output_name(key)), rshape, excitations,
-                                    f, request.get("frequencies_hz")) if request is not None else None
+            problem = (
+                shape_problem(
+                    quantity, wanted.get(output_name(key)), rshape, excitations, f, request.get("frequencies_hz")
+                )
+                if request is not None
+                else None
+            )
             if problem:
                 report["failures"].append(f"{tag} Hz: {key}: shape {rshape} does not fit the request: {problem}")
             for (label, rc), (_, cc) in zip(curves(rshape, rvals), curves(cshape, cvals)):
@@ -284,7 +310,8 @@ def evaluate(res, freqs, complex_bound, zero_tol, request=None, commit=None):
                 entry["rows"].append(row)
                 if row["status"] != "pass":
                     report["failures" if row["status"] == "fail" else "undecided"].append(
-                        f"{tag} Hz: {row['output']} {label} {row['status']}")
+                        f"{tag} Hz: {row['output']} {label} {row['status']}"
+                    )
         extra = sorted(set(cand_out) - set(ref_out))
         if extra:
             report["failures"].append(f"{tag} Hz: H-matrix run has outputs the reference lacks: {extra}")
@@ -293,9 +320,13 @@ def evaluate(res, freqs, complex_bound, zero_tol, request=None, commit=None):
         methods = {n: method(runs[n]) for n in runs if runs[n] is not None}
         comparable = len(set(methods.values())) == 1 and None not in next(iter(methods.values()))
         complete = h is not None and len(dense) == 2 and comparable
-        entry["memory"] = {"hmat_mb": h, "ref64_mb": r64, "dense32_mb": d32,
-                           "ratio": h / min(dense) if complete else None,
-                           "method": {n: dict(zip(METHOD_KEYS, m)) for n, m in methods.items()}}
+        entry["memory"] = {
+            "hmat_mb": h,
+            "ref64_mb": r64,
+            "dense32_mb": d32,
+            "ratio": h / min(dense) if complete else None,
+            "method": {n: dict(zip(METHOD_KEYS, m)) for n, m in methods.items()},
+        }
         if runs["dense32"] is None:
             report["limited"].append(f"{tag} Hz: dense Float32 memory baseline missing")
         if complete:
@@ -353,13 +384,17 @@ def main(argv=None):
         print(f"== {entry['freq_hz']:g} Hz")
         for row in entry["rows"]:
             zero = "" if row["zero_abs"] is None else f"  |Δ| at ref=0: {row['zero_abs']:.3g}"
-            print(f"  {row['status']:9s} {row['output']} {row['curve']}: max complex rel {row['rel']:.3e}, "
-                  f"{row['db_main']:.4f} dB (<=20 dB), {row['db_null']:.3f} dB (nulls){zero}")
+            print(
+                f"  {row['status']:9s} {row['output']} {row['curve']}: max complex rel {row['rel']:.3e}, "
+                f"{row['db_main']:.4f} dB (<=20 dB), {row['db_null']:.3f} dB (nulls){zero}"
+            )
         mem = entry.get("memory") or {}
         if mem:
             ratio = "n/a" if mem.get("ratio") is None else f"{mem['ratio']:.1%}"
-            print(f"  memory peak MB: hmat {mem.get('hmat_mb')}, dense64 {mem.get('ref64_mb')}, "
-                  f"dense32 {mem.get('dense32_mb')} -> {ratio} (criterion <= 35 %)")
+            print(
+                f"  memory peak MB: hmat {mem.get('hmat_mb')}, dense64 {mem.get('ref64_mb')}, "
+                f"dense32 {mem.get('dense32_mb')} -> {ratio} (criterion <= 35 %)"
+            )
         if entry.get("wall_s"):
             print(f"  wall s (single runs, no timing claim): {entry['wall_s']}")
     for label in ("limited", "failures", "undecided"):

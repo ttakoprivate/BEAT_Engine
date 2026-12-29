@@ -31,6 +31,23 @@ function _hmat_admissible(images, pad::Float64)
     end
 end
 
+# Bytes of a CSC matrix: values, row indices and column pointers (`nothing` for other types).
+_hmat_csc_bytes(A::SparseMatrixCSC{T,Ti}) where {T,Ti} =
+    nnz(A) * (sizeof(T) + sizeof(Ti)) + (size(A, 2) + 1) * sizeof(Ti)
+_hmat_csc_bytes(A) = A isa AbstractMatrix && isbitstype(eltype(A)) ? sizeof(eltype(A)) * length(A) : 0
+
+# GB of the L and U factors of an UMFPACK LU (entries, row indices, column pointers), or `nothing`.
+function _hmat_umfpack_gb(F)
+    F isa SparseArrays.UMFPACK.UmfpackLU || return nothing
+    try
+        lnz, unz, nrow, ncol, _ = SparseArrays.UMFPACK.umf_lunz(F)
+        T = eltype(F); Ti = Int
+        return ((lnz + unz) * (sizeof(T) + sizeof(Ti)) + (nrow + ncol + 2) * sizeof(Ti)) / 1e9
+    catch
+        return nothing
+    end
+end
+
 """Coupled solve object for the hook: `size` and `\\` like `SplitGMRES` / `FmmCoupledSolve`."""
 struct HMatCoupledSolve
     base::FmmCoupledSolve          # rest, ranges, flux maps, bordered near preconditioner, row scale
@@ -154,7 +171,10 @@ GMRES run up to rounding. Columns go in chunks of `batch` (memory: one basis vec
 iteration). `stats[c] = (iterations, solved, residual, seconds, apply_s, precond_s)`: `residual` is the
 true relative residual `||b - A x|| / ||b||`, `seconds` the column's share of its chunk, `apply_s` and
 `precond_s` its share of the time spent in `apply` and `precond`. Zero columns give zero with
-0 iterations.
+0 iterations. `solved` comes only from the explicitly recomputed residual after each cycle (finite and
+`<= rtol`): when the Arnoldi estimate or a basis breakdown ends a cycle early but the true residual is
+still too large, the column restarts from that residual while it has iterations left, otherwise it is
+reported unsolved. A non-finite residual stops the column (unsolved).
 """
 function _hmat_batched_gmres(apply, precond, R::AbstractMatrix; rtol::Float64, maxiter::Int, batch::Int=8,
         memory::Int=300)
@@ -180,9 +200,16 @@ function _hmat_batched_gmres(apply, precond, R::AbstractMatrix; rtol::Float64, m
             bnorm = [norm(view(B, :, i)) for i in 1:m]
             Xc = zeros(ComplexF64, n, m)
             iters = zeros(Int, m); done = falses(m)
+            dead = falses(m)                                 # non-finite true residual: stop, unsolved
             Rres = copy(B)                                   # current residual (x0 = 0)
             while true
-                cycle = [i for i in 1:m if !done[i] && iters[i] < maxiter]
+                fill!(done, false)                           # `done` inside a cycle = Arnoldi estimate only
+                for i in 1:m
+                    rn = norm(view(Rres, :, i))
+                    isfinite(rn) || (dead[i] = true)
+                    done[i] = isfinite(rn) && rn <= rtol * bnorm[i]
+                end
+                cycle = [i for i in 1:m if !done[i] && !dead[i] && iters[i] < maxiter]
                 isempty(cycle) && break
                 beta = [norm(view(Rres, :, i)) for i in cycle]
                 V = [[Rres[:, i] ./ beta[q]] for (q, i) in enumerate(cycle)]
@@ -235,12 +262,10 @@ function _hmat_batched_gmres(apply, precond, R::AbstractMatrix; rtol::Float64, m
                     for l in 1:jj; U[:, q] .+= y[l] .* V[q][l]; end
                 end
                 Xc[:, cycle] .+= P_(U)
+                # The status is decided from this true residual at the top of the loop: a column whose
+                # estimate (or a breakdown) ended the cycle but whose true residual exceeds rtol restarts
+                # from it while it has iterations left (ChatGPT review on PR #33).
                 Rres[:, cycle] = B[:, cycle] .- A_(Xc[:, cycle])
-                for (q, i) in enumerate(cycle)
-                    # a restart (iteration budget left, estimate not yet below rtol) restarts from the true residual
-                    done[i] = done[i] || norm(view(Rres, :, i)) <= rtol * bnorm[i]
-                end
-                maxiter > mem || break
             end
             for (q, i) in enumerate(cols)
                 X[:, i] = Xc[:, q]
@@ -353,11 +378,18 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
                      storage_A=hstorage(HA) / nB^2, storage_C=hstorage(HC) / (nB * length(cols)),
                      flux_columns=length(cols), tol=tol, eta=eta, leaf=leaf, rtol=rtol, maxiter=maxiter,
                      device=String(device), entry_type=string(entry_type), batch=batch,
-                     # memory picture (GB, ComplexF64 = 16 B, sparse entry = 24 B): H blocks, the bordered
-                     # preconditioner's dense |S2| x |S2| factor, and the sparse non-BEM system `rest`
+                     # memory picture (GB). H_*: entry payload of the H blocks (16 B per stored ComplexF64,
+                     # no block headers). precond_dense: the bordered preconditioner's dense |S2| x |S2|
+                     # factor. *_csc: full CSC storage (values, row indices and column pointers) of `rest`
+                     # and of the border blocks P_BS / P_SB. near_lu: UMFPACK L and U of the near-field
+                     # block from umf_lunz (entries + row indices + column pointers; UMFPACK's own
+                     # workspace not included; `nothing` if not available). None of these is a process
+                     # peak: that is `memory_mb` of the benchmark run.
                      border_order=length(base.precond.S2), H_A_GB=16 * hstorage(HA) / 1e9,
                      H_C_GB=16 * hstorage(HC) / 1e9, precond_dense_GB=16 * length(base.precond.S2)^2 / 1e9,
-                     rest_nnz=nnz(base.rest), rest_GB=24 * nnz(base.rest) / 1e9)
+                     rest_nnz=nnz(base.rest), rest_csc_GB=_hmat_csc_bytes(base.rest) / 1e9,
+                     border_csc_GB=(_hmat_csc_bytes(base.precond.PBS) + _hmat_csc_bytes(base.precond.PSB)) / 1e9,
+                     near_lu_GB=_hmat_umfpack_gb(base.precond.fa))
             oncols = falses(dp0.global_dof_count); oncols[colsdof] .= true
             hc_ref[] = (; HC, colsdof, oncols)
             S = HMatCoupledSolve(base, HA, HC, colsdof, NamedTuple[], build, batch)
