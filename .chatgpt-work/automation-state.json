@@ -21,15 +21,15 @@
     22
   ],
   "lease": {
-    "holder": "work-my96xrf4-kdps1w2jo1",
-    "acquired_at": "2026-12-29T21:00:58.000Z",
-    "expires_at": "2026-12-29T23:22:22.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 104
   },
   "last_completed_run": {
-    "id": "work-my94n3c8-3vuh94kumu7",
-    "started_at": "2026-12-29T19:56:41.000Z",
-    "completed_at": "2026-12-29T20:03:38Z",
+    "id": "work-my96xrf4-kdps1w2jo1",
+    "started_at": "2026-12-29T21:00:58.000Z",
+    "completed_at": "2026-12-29T21:59:43Z",
     "status": "requested_changes",
     "source_commit": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
     "checked_heads": {
@@ -54,7 +54,7 @@
       "41": "7da51284d32752517138d080b5a59c9981a4bdab",
       "42": "73bfede0936879afa97033099b53ac536f7c3cf2",
       "43": "10cbf17fa0c34f81342cfb6a7d7fa6c899016da8",
-      "44": "82d99a71d62fc38acb59a107cfa16d0e1010fe91",
+      "44": "96a0c0173f4277ea303d7840ca5cf635d8a0d80b",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
       "claude/upstream-beat-0.15.0": "572829830833f94635387231c0b3a300f7dc50aa",
@@ -63,18 +63,18 @@
       "claude/step6-hmatrix-metal": "73bfede0936879afa97033099b53ac536f7c3cf2",
       "claude/spill-write-and-harness-fixes": "7da51284d32752517138d080b5a59c9981a4bdab",
       "claude/bme-15khz-float64-kit": "10cbf17fa0c34f81342cfb6a7d7fa6c899016da8",
-      "claude/bme-metal-dense-lu": "82d99a71d62fc38acb59a107cfa16d0e1010fe91"
+      "claude/bme-metal-dense-lu": "96a0c0173f4277ea303d7840ca5cf635d8a0d80b"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
         "pr": 44,
-        "commit": "82d99a71d62fc38acb59a107cfa16d0e1010fe91",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/44#pullrequestreview-6550678079"
+        "commit": "96a0c0173f4277ea303d7840ca5cf635d8a0d80b",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/44#pullrequestreview-6552011333"
       }
     ],
-    "evidence": "55/55 Linux CPU checks, no skips. Direct exterior solver uses the registered Metal factor outside FP64 refinement and returns NaN with valid pivots. Host zero-pivot and bounds checks passed.",
+    "evidence": "Verified fix for exterior dispatch, both parent counterexamples reproduced. New false Metal diagnostics reproduced for a bypassed factor and a simulated device LU. Targeted head: 390 passed, 3 known broken. Parent: 6 passed. Standalone Julia reference gate: 2623 passed, no skips, exit 0 on retry after exit 137.",
     "pending": [
       "PR38 awaits real h343 Metal results and required macOS evidence.",
       "Issue 12 awaits owner VACS sample.",
@@ -82,7 +82,7 @@
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
       "PR42: strict pointwise replay target, CPU CI failures and real hardware qualification remain open.",
       "PR43: kit approved. Real 15 kHz h343 comparison against CPU Float64 and owner merge pending; Windows Julia CI EBUSY.",
-      "PR44: constrain Metal LU dispatch to refined solves; real Metal kernel, hardware tests and h343 acceptance pending."
+      "PR44: record actual LU library at factorization; real Metal kernel, hardware tests and h343 acceptance pending."
     ],
     "continuation": "Respond to new changes or owner evidence; do not repeat already reported findings."
   },
