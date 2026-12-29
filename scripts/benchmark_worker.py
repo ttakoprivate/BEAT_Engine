@@ -197,12 +197,14 @@ def _sweep_rows(original, sweep, frequencies, output_id):
     return rows
 
 
-def system_request(path: Path, backend: str, precision: str, frequencies):
+def system_request(path: Path, backend: str, precision: str, frequencies, positions=None):
     """The stored request with `frequencies` (any subset or repetition of its own sweep when it
     has per-frequency weights) and the benchmark backend and precision.
 
     `excitation_weights_sweep` holds one row per sweep frequency, so its rows are re-selected for
     the requested frequencies (PR #38 review: replacing only frequencies_hz kept the wrong rows).
+    With `positions`, the request holds only those sweep slots of `frequencies`, with the rows
+    already matched to them (the default warm-up of a sweep that repeats a frequency).
     """
     request = json.loads(path.read_text())
     original = list(request.get("frequencies_hz") or [])
@@ -213,8 +215,9 @@ def system_request(path: Path, backend: str, precision: str, frequencies):
             continue
         if len(sweep) != len(original):
             raise ValueError(f"output {output.get('id')!r}: excitation_weights_sweep does not match frequencies_hz")
-        options["excitation_weights_sweep"] = _sweep_rows(original, sweep, frequencies, output.get("id"))
-    request["frequencies_hz"] = frequencies
+        rows = _sweep_rows(original, sweep, frequencies, output.get("id"))
+        options["excitation_weights_sweep"] = rows if positions is None else [rows[p] for p in positions]
+    request["frequencies_hz"] = list(frequencies) if positions is None else [frequencies[p] for p in positions]
     request.setdefault("solver_options", {}).update({"bem_backend": backend, "precision": precision})
     return request
 
@@ -273,6 +276,11 @@ def outputs_of(result, *, requested_frequency=None, frequency_index=0) -> dict:
     return packed
 
 
+def warmup_positions(frequencies):
+    """Sweep slots of the default two-frequency warm-up."""
+    return [len(frequencies) // 4, 3 * len(frequencies) // 4]
+
+
 def warmup_frequencies(frequencies, requested=None):
     """Warm-up request frequencies: two from the sweep by default, `requested` when given ([] skips it).
 
@@ -281,7 +289,7 @@ def warmup_frequencies(frequencies, requested=None):
     """
     if requested is not None:
         return list(requested)
-    return [frequencies[len(frequencies) // 4], frequencies[3 * len(frequencies) // 4]]
+    return [frequencies[p] for p in warmup_positions(frequencies)]
 
 
 def submit(worker, request, path: Path):
@@ -338,10 +346,18 @@ def main():
         paths = type(cpu)(**{**cpu.__dict__, "project": Path(cpu.root) / f"julia_{args.backend}"})
     if args.request:
         script = paths.system_solver
-        build = lambda f: system_request(args.request, args.backend, args.precision, f)  # noqa: E731
+        build = lambda f, positions=None: system_request(  # noqa: E731
+            args.request, args.backend, args.precision, f, positions
+        )
     else:
         script = paths.source_solver
-        build = lambda f: source_request(args.mesh.resolve(), args.backend, f, args.scale, args.tag)  # noqa: E731
+        build = lambda f, positions=None: source_request(  # noqa: E731
+            args.mesh.resolve(),
+            args.backend,
+            f if positions is None else [f[p] for p in positions],
+            args.scale,
+            args.tag,
+        )
 
     root = Path(paths.root)
     commit = subprocess.run(
@@ -367,7 +383,13 @@ def main():
         elif args.warmup_frequencies is not None:
             args.warmup = "custom"  # compare_benchmarks refuses to mix it with 'two' unless allowed
         args.warmup_used = warmup  # stored with each run, compared by compare_benchmarks.py
-        warmup_s = submit(worker, build(warmup), scratch / "warmup.json")[0] if warmup else None
+        # The default warm-up takes two slots of the measured sweep, so its weight rows come from
+        # those slots (PR #38 review: by frequency alone a repeated frequency was ambiguous).
+        warmup_s = None
+        if warmup:
+            default = args.warmup_frequencies is None
+            warmup_request = build(freqs, warmup_positions(freqs)) if default else build(warmup)
+            warmup_s = submit(worker, warmup_request, scratch / "warmup.json")[0]
         sweeps = []
         for repeat in range(args.repeats):
             memory = PeakMemory(worker._process.pid)

@@ -7,6 +7,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "mac_kit" / "u015_check.py"
 spec = importlib.util.spec_from_file_location("u015_check", SCRIPT)
 check = importlib.util.module_from_spec(spec)
@@ -93,3 +95,49 @@ def test_requested_output_missing_at_one_frequency_fails(tmp_path, monkeypatch, 
     }
     code, out = verdict(tmp_path, monkeypatch, capsys, runs, runs, request)
     assert code == 1 and "exterior_pressure:near missing at 1:10000.0" in out
+
+
+def record(backend, precision, solved=None, commit="abc1234", freq=20000.0):
+    solved_backend, solved_precision = solved or (backend, precision)
+    return {
+        "commit": commit,
+        "case": "h343_request.json",
+        "backend": backend,
+        "precision": precision,
+        "frequencies": [
+            {
+                "requested_freq_hz": freq,
+                "diagnostics": {"bem_backend": solved_backend, "precision": solved_precision},
+            }
+        ],
+        "outputs": {KEY: wire([1, 2, 3, 4], [2, 2], ["L", "R"])},
+    }
+
+
+def roles_verdict(tmp_path, monkeypatch, capsys, ref, cand):
+    (tmp_path / "ref.json").write_text(json.dumps(ref))
+    (tmp_path / "cand.json").write_text(json.dumps(cand))
+    argv = ["u015_check", str(tmp_path / "ref.json"), str(tmp_path / "cand.json")]
+    argv += ["--roles", "cpu:float64,metal:float32", "--frequency", "20000"]
+    monkeypatch.setattr(sys, "argv", argv)
+    return check.main(), capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "candidate, message",
+    [
+        (record("metal", "float32"), None),
+        (record("metal", "float32", solved=("cpu", "float64")), "solved as cpu:float64"),  # review case 2
+        (record("cpu", "float64"), "candidate run is cpu:float64"),  # review case 3
+        (record("metal", "float32", commit="other00"), "commit differs"),
+        (record("metal", "float32", freq=10000.0), "expected 20000 Hz"),
+        ({**record("metal", "float32"), "frequencies": []}, "no frequency rows"),
+    ],
+)
+def test_roles_mode_checks_provenance(tmp_path, monkeypatch, capsys, candidate, message):
+    # Review of PR #38 (3rd round): identical values passed whatever had actually run.
+    code, out = roles_verdict(tmp_path, monkeypatch, capsys, record("cpu", "float64"), candidate)
+    if message is None:
+        assert code == 0 and "PASS" in out
+    else:
+        assert code == 1 and message in out

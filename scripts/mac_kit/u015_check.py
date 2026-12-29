@@ -78,12 +78,49 @@ def request_coverage(request, outputs):
     return ok
 
 
+def provenance(ref, cand, roles, frequency):
+    """Mac acceptance mode: both runs from one commit and case, at `frequency`, each in its role
+    (backend:precision) in the record and in every frequency row's diagnostics (PR #38 review: a
+    second CPU/Float64 file passed as the Metal candidate)."""
+    ok = True
+
+    def fail(message):
+        nonlocal ok
+        print(f"FAIL: {message}")
+        ok = False
+
+    for field in ("commit", "case"):
+        if not ref.get(field) or ref.get(field) != cand.get(field):
+            fail(f"{field} differs or is missing: reference {ref.get(field)!r}, candidate {cand.get(field)!r}")
+    for name, run, role in (("reference", ref, roles[0]), ("candidate", cand, roles[1])):
+        backend, precision = role.split(":")
+        if (run.get("backend"), run.get("precision")) != (backend, precision):
+            fail(f"{name} run is {run.get('backend')}:{run.get('precision')}, expected {role}")
+        rows = run.get("frequencies") or []
+        if not rows:
+            fail(f"{name} run has no frequency rows")
+        for row in rows:
+            diagnostics = row.get("diagnostics") or {}
+            got = f"{diagnostics.get('bem_backend')}:{diagnostics.get('precision')}"
+            if got != role:
+                fail(f"{name} {row.get('requested_freq_hz')} Hz was solved as {got}, expected {role}")
+            if frequency is not None and not math.isclose(float(row.get("requested_freq_hz", math.nan)), frequency):
+                fail(f"{name} row at {row.get('requested_freq_hz')} Hz, expected {frequency:g} Hz")
+    return ok
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("reference", type=Path)
     p.add_argument("candidate", type=Path)
     p.add_argument("--request", type=Path, help="the solved request: every output it asks for must be compared")
     p.add_argument("--complex-bound", type=float, default=0.01)
+    p.add_argument(
+        "--roles",
+        help="Mac acceptance mode, e.g. cpu:float64,metal:float32: commit, case, frequency and the backend "
+        "and precision of each run (record and per-frequency diagnostics) must match",
+    )
+    p.add_argument("--frequency", type=float, help="with --roles: the one frequency both runs must hold")
     a = p.parse_args()
     ref, cand = json.loads(a.reference.read_text()), json.loads(a.candidate.read_text())
     if not ref.get("outputs"):
@@ -93,6 +130,12 @@ def main():
         print("FAIL: outputs/frequencies differ")
         return 1
     ok = True
+    if a.roles is not None:
+        roles = a.roles.split(",")
+        if len(roles) != 2 or not all(r.count(":") == 1 for r in roles):
+            print("FAIL: --roles needs REFERENCE_BACKEND:PRECISION,CANDIDATE_BACKEND:PRECISION")
+            return 1
+        ok &= provenance(ref, cand, roles, a.frequency)
     if a.request is not None:
         ok &= request_coverage(json.loads(a.request.read_text()), ref["outputs"])
     for key in sorted(ref["outputs"]):

@@ -549,3 +549,47 @@ def test_system_request_keeps_positions_of_the_unchanged_sweep(tmp_path):
     assert request["outputs"][0]["options"]["excitation_weights_sweep"] == [[1], [-1]]
     with pytest.raises(ValueError, match="different excitation weights"):
         benchmark.system_request(path, "cpu", "float32", [20000.0])
+
+
+def test_default_warmup_takes_the_weight_rows_of_its_sweep_slots(tmp_path, monkeypatch):
+    # Review of PR #38 (3rd round): a full sweep that repeats a frequency failed in the warm-up.
+    sweep = [10000.0, 20000.0, 20000.0, 30000.0]
+    request = {
+        "frequencies_hz": sweep,
+        "outputs": [
+            {
+                "id": "polar",
+                "quantity": "exterior_pressure",
+                "options": {"excitation_weights_sweep": [[1], [2], [3], [4]]},
+            }
+        ],
+    }
+    (tmp_path / "req.json").write_text(json.dumps(request))
+    submitted = []
+
+    class StubWorker:
+        def __init__(self, **kwargs):
+            self._process = SimpleNamespace(pid=0)
+            self._worker_info = {}
+
+        def ensure_started(self):
+            pass
+
+        def submit(self, path):
+            submitted.append(json.loads(Path(path).read_text()))
+            raise SystemExit("stop after the first request")
+
+        def terminate(self):
+            pass
+
+    monkeypatch.setattr(benchmark, "EngineWorker", StubWorker)
+    monkeypatch.setattr(
+        benchmark, "engine_paths", lambda backend: SimpleNamespace(root=str(tmp_path), system_solver="s", project="p")
+    )
+    argv = ["bench", "--request", str(tmp_path / "req.json"), "--backend", "cpu", "--out", str(tmp_path / "run.json")]
+    monkeypatch.setattr(sys, "argv", [*argv, "--frequencies", *map(str, sweep)])
+    with pytest.raises(SystemExit, match="stop after the first request"):
+        benchmark.main()
+    (warmup,) = submitted
+    assert warmup["frequencies_hz"] == [20000.0, 30000.0]  # slots 1 and 3
+    assert warmup["outputs"][0]["options"]["excitation_weights_sweep"] == [[2], [4]]
