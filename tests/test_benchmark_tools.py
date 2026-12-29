@@ -528,3 +528,38 @@ def test_completed_run_writes_every_sweep_and_status(tmp_path, monkeypatch):
     for repeat in (1, 2):
         record = json.loads((tmp_path / f"run_r{repeat}.json").read_text())
         assert record["repeat_in_worker"] == repeat and "sweep_swap_mb" in record
+
+
+class _TeardownTimeout(_FakeWorker):
+    def terminate(self):
+        raise benchmark.subprocess.TimeoutExpired(["julia", "--worker"], 2.0)
+
+
+def test_teardown_failure_after_finished_sweeps_is_recorded(tmp_path, monkeypatch):
+    # ChatGPT review on PR #42: a teardown timeout left the status at "sweeping" without an error.
+    out = _run_main(tmp_path, monkeypatch, {})
+    monkeypatch.setattr(benchmark, "EngineWorker", _TeardownTimeout)
+    with pytest.raises(benchmark.subprocess.TimeoutExpired):
+        benchmark.main()
+    status = _status(out)
+    assert status["state"] == "failed" and status["failed_phase"] == "teardown"
+    assert status["completed_sweeps"] == [1, 2] and status["teardown"] == "failed"
+    assert "TimeoutExpired" in status["error"] and status["error"] == status["teardown_error"]
+    assert (tmp_path / "run_r1.json").exists() and (tmp_path / "run_r2.json").exists()
+
+
+def test_teardown_failure_after_a_sweep_failure_keeps_the_primary_error(tmp_path, monkeypatch):
+    out = _run_main(tmp_path, monkeypatch, {3: "exit"})
+    monkeypatch.setattr(benchmark, "EngineWorker", _TeardownTimeout)
+    with pytest.raises(RuntimeError, match="code 7"):
+        benchmark.main()
+    status = _status(out)
+    assert status["state"] == "failed" and status["failed_phase"] == "sweep 2"
+    assert "code 7" in status["error"] and "TimeoutExpired" in status["teardown_error"]
+    assert status["teardown"] == "failed" and status["completed_sweeps"] == [1]
+
+
+def test_clean_teardown_is_recorded(tmp_path, monkeypatch):
+    out = _run_main(tmp_path, monkeypatch, {})
+    benchmark.main()
+    assert _status(out)["teardown"] == "done"

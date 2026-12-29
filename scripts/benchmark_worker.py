@@ -516,11 +516,47 @@ def main():
             write_status(args, status)
         except OSError:
             pass
+        # Teardown is its own phase; a teardown failure is recorded separately and never replaces the
+        # primary error, which is what propagates (ChatGPT review on PR #42).
+        teardown(worker, args, status, primary_failed=True)
         raise
-    finally:
-        worker.terminate()
+    teardown(worker, args, status, primary_failed=False)
     status["state"] = "completed"
     write_status(args, status)
+
+
+def teardown(worker, args, status, primary_failed):
+    """Stop the worker as phase "teardown"; record a failure there in the status file.
+
+    After a primary failure the teardown error is kept as `teardown_error` next to the primary
+    `error` and swallowed, so the primary error propagates. Without one the run is marked failed in
+    phase "teardown" (finished sweeps stay listed) and the teardown error propagates.
+    """
+    status["teardown"] = "running"
+    try:
+        write_status(args, status)  # a teardown that hangs or is killed shows as such
+    except OSError:
+        pass
+    try:
+        worker.terminate()
+    except BaseException as exc:
+        status["teardown"] = "failed"
+        status["teardown_error"] = f"{type(exc).__name__}: {exc}"
+        if not primary_failed:
+            status.update(state="failed", failed_phase="teardown", error=status["teardown_error"])
+        try:
+            write_status(args, status)
+        except OSError:
+            pass
+        if not primary_failed:
+            raise
+        return
+    status["teardown"] = "done"
+    if primary_failed:
+        try:
+            write_status(args, status)
+        except OSError:
+            pass
 
 
 def run_path(args, repeat):
