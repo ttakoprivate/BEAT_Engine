@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-my8f8s7s-e1bkud1ub08",
-    "acquired_at": "2026-12-29T08:05:43.000Z",
-    "expires_at": "2026-12-29T09:35:43.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 94
   },
   "last_completed_run": {
-    "id": "work-my8cyapx-n7ut74vk50p",
-    "started_at": "2026-12-29T07:01:34.000Z",
-    "completed_at": "2026-12-29T07:55:02.000Z",
-    "status": "reviewed_spill_fixes_mac_validation_and_hmatrix_preconditioner",
+    "id": "work-my8f8s7s-e1bkud1ub08",
+    "started_at": "2026-12-29T08:05:43.000Z",
+    "completed_at": "2026-12-29T08:15:04.000Z",
+    "status": "reviewed_windows_spill_finalization",
     "source_commit": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -51,59 +51,30 @@
       "37": "1517b5f490a7700d32179cce080819ea540a3ebe",
       "38": "572829830833f94635387231c0b3a300f7dc50aa",
       "40": "15ffb5276e5b6685bd5467a6b8e84d4adae70bdc",
-      "41": "8caa8f4a9b875b6015f53cef6dab3addd0abc856",
+      "41": "7da51284d32752517138d080b5a59c9981a4bdab",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
       "claude/upstream-beat-0.15.0": "572829830833f94635387231c0b3a300f7dc50aa",
       "claude/roadmap-owner-decisions": "15ffb5276e5b6685bd5467a6b8e84d4adae70bdc",
       "BumelantPZA/beat-metal-experimental": "018f15022ddbf6281fa22dad127b379aeb6fda7d",
       "claude/step6-hmatrix-metal": "3a31f581fdbd1a00b279afbc8eac68d5bd18cedc",
-      "claude/spill-write-and-harness-fixes": "8caa8f4a9b875b6015f53cef6dab3addd0abc856"
+      "claude/spill-write-and-harness-fixes": "7da51284d32752517138d080b5a59c9981a4bdab"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 38,
-        "commit": "b158de19fc2c8a963aa6fb1297d2eb13a74a1e0e",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/38#pullrequestreview-6541284595"
-      },
-      {
-        "pr": 38,
-        "commit": "639dd2fdeff348351712751f8d313f53c8121ee9",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/38#pullrequestreview-6541325375"
-      },
-      {
-        "pr": 38,
-        "commit": "572829830833f94635387231c0b3a300f7dc50aa",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/38#pullrequestreview-6541361769"
-      },
-      {
         "pr": 41,
-        "commit": "d2cff6da7dc383b1861ac9825dd202711a635e7d",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/41#pullrequestreview-6541345449"
-      },
-      {
-        "pr": 41,
-        "commit": "51646513b253e103d592241f5c7f93e105742f18",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/41#pullrequestreview-6541371131"
-      },
-      {
-        "pr": 41,
-        "commit": "8caa8f4a9b875b6015f53cef6dab3addd0abc856",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/41#pullrequestreview-6541400944"
-      },
-      {
-        "pr": 33,
-        "commit": "3a31f581fdbd1a00b279afbc8eac68d5bd18cedc",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/33#issuecomment-8178672160"
+        "commit": "7da51284d32752517138d080b5a59c9981a4bdab",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/41#pullrequestreview-6541983341"
       }
     ],
-    "evidence": "PR41 approved after short-write, retry, and concurrency fixes: 352 Python pass/1 skip, 329 Julia pass/3 broken on unchanged spill code. PR38 sweep and effective-role counterexamples fixed, 465 Python pass/1 skip. Step 6 CPU references 4394 pass; H-matrix hook 163 pass on serial retry after exit 137; border 36 pass. Warm-up monitoring gap, false GMRES convergence and relative remainder errors documented.",
+    "evidence": "Reviewed Windows spill cleanup. Linux split suite exit 0 (332 pass, 3 Broken). Host parity exit 0 (64 pass), both Float32 paths identical; max pointwise relative error 1.78056e-4 vs separate Float64 at 2 kHz. Windows and Ubuntu CI reference tests passed. macOS Float32 parity failure predates change.",
     "pending": [
       "PR38 awaits real h343 Metal results and required macOS evidence.",
       "Step 6 awaits real hardware memory measurements and GMRES correction; strict 1% at all points is unproven.",
-      "Issue 12 awaits owner VACS sample."
+      "Issue 12 awaits owner VACS sample.",
+      "PR41 macOS Float32 parity failure still needs output/index identification and macOS Float64 reference; Metal CI cancelled."
     ],
     "continuation": "Respond to actual updates only."
   },
