@@ -7,6 +7,12 @@
 #               when the entry point is missing.
 #   auto        Accelerate only on chips with SME (M4 and later, `hw.optional.arm.FEAT_SME`), where
 #               Accelerate uses the matrix unit that OpenBLAS cannot reach; Julia's LAPACK elsewhere.
+#   metal       a pivoted dense LU on the Apple GPU for square host `Matrix{ComplexF32}` (the Float32
+#               factor inside the FP64 refinement of `RefinedDenseLU` / `SplitRefinedLU`); every other
+#               element type or shape keeps Julia's LAPACK. The GPU kernel is registered by the Metal
+#               environment with `register_metal_dense_lu!`; without it the setting is an error, never a
+#               silent CPU run. Port of the pivoted path of beat-metal-experimental (BumelantPZA,
+#               commit 018f150, GPL-3.0), see issue #39.
 # On an M1 Max (no SME) Accelerate's cgetrf measured 340-500 GFLOP/s against OpenBLAS's
 # 520-570 GFLOP/s at n = 4096-24576, hence the default. Only the factorization changes library;
 # the factors are an ordinary `LU` and every solve with them uses Julia's LAPACK.
@@ -61,18 +67,73 @@ end
 function _dense_lu_library_setting()
     raw = lowercase(strip(get(ENV, "BLAB_DENSE_LU_LIBRARY", "blas")))
     raw == "openblas" && return "blas"
-    raw in ("blas", "accelerate", "auto") ||
-        error("Unsupported BLAB_DENSE_LU_LIBRARY value: $raw. Expected blas, accelerate, or auto.")
+    raw in ("blas", "accelerate", "auto", "metal") ||
+        error("Unsupported BLAB_DENSE_LU_LIBRARY value: $raw. Expected blas, accelerate, auto, or metal.")
     return raw
 end
 
+# GPU factor for `BLAB_DENSE_LU_LIBRARY=metal`. Contract of the registered function `f(A)`:
+# `A::Matrix{ComplexF32}` is square; on return `A` holds L (unit diagonal, not stored) and U in
+# LAPACK getrf layout and `f` returns the LAPACK row-interchange vector (1-based, `ipiv[k] >= k`).
+# The host derives `info` itself (first exactly zero pivot of U), so a zero last pivot is never
+# reported as success, and keeps Julia's `check=true`/`check=false` semantics.
+const _METAL_DENSE_LU = Ref{Any}(nothing)
+
 """
-`"blas"` or `"accelerate"`: the library `dense_lu!` uses for a host matrix of element type `T`.
-Throws for an invalid setting or for `accelerate` without Accelerate's entry point.
+    register_metal_dense_lu!(f) -> previous
+
+Register (or with `nothing` remove) the GPU factor used by `BLAB_DENSE_LU_LIBRARY=metal`; see the
+contract above. Returns the previously registered function.
+"""
+function register_metal_dense_lu!(f)
+    previous = _METAL_DENSE_LU[]
+    _METAL_DENSE_LU[] = f
+    return previous
+end
+
+# LAPACK `info` of a factored square matrix: index of the first exactly zero diagonal entry of U.
+function _lu_zero_pivot_info(A::AbstractMatrix)
+    for k in 1:minimum(size(A))
+        iszero(A[k, k]) && return k
+    end
+    return 0
+end
+
+function _metal_dense_lu!(A::Matrix{ComplexF32}, check::Bool)
+    f = _METAL_DENSE_LU[]
+    f === nothing && error("BLAB_DENSE_LU_LIBRARY=metal, but no Metal dense LU is registered.")
+    n = size(A, 1)
+    ipiv = f(A)
+    length(ipiv) == n || error("Metal dense LU returned $(length(ipiv)) pivots for order $n.")
+    pivots = Vector{LinearAlgebra.BlasInt}(undef, n)
+    for k in 1:n
+        p = ipiv[k]
+        k <= p <= n || error("Metal dense LU returned an invalid pivot ipiv[$k] = $p (order $n).")
+        pivots[k] = p
+    end
+    # Non-finite factors are returned as they are, like LAPACK: the refinement callers test
+    # `all(isfinite, factors)` and fall back to Float64.
+    info = _lu_zero_pivot_info(A)
+    factorization = LinearAlgebra.LU{ComplexF32,Matrix{ComplexF32},Vector{LinearAlgebra.BlasInt}}(
+        A, pivots, LinearAlgebra.BlasInt(info))
+    check && LinearAlgebra.checknonsingular(info)
+    return factorization
+end
+
+"""
+`"blas"`, `"accelerate"` or `"metal"`: the library `dense_lu!` uses for a square host matrix of element
+type `T`. Throws for an invalid setting, for `accelerate` without Accelerate's entry point, and for
+`metal` with `T == ComplexF32` but no registered Metal dense LU.
 """
 function dense_lu_library(::Type{T}=ComplexF32) where {T}
     setting = _dense_lu_library_setting()
     setting == "blas" && return "blas"
+    if setting == "metal"
+        T === ComplexF32 || return "blas"
+        _METAL_DENSE_LU[] === nothing &&
+            error("BLAB_DENSE_LU_LIBRARY=metal, but no Metal dense LU is registered (Metal environment not loaded).")
+        return "metal"
+    end
     T <: Union{Float32,Float64,ComplexF32,ComplexF64} || return "blas"
     available = _accelerate_getrf(T) != C_NULL
     if setting == "accelerate"
@@ -102,7 +163,12 @@ that are not host `Matrix{<:BlasFloat}` always use `lu!`.
 dense_lu!(A::AbstractMatrix; check::Bool=true) = lu!(A; check=check)
 
 function dense_lu!(A::Matrix{T}; check::Bool=true) where {T<:Union{Float32,Float64,ComplexF32,ComplexF64}}
-    dense_lu_library(T) == "accelerate" || return lu!(A; check=check)
+    if T === ComplexF32 && size(A, 1) != size(A, 2) && _dense_lu_library_setting() == "metal"
+        return lu!(A; check=check)   # the GPU factor is square only: rectangular stays on LAPACK
+    end
+    library = dense_lu_library(T)
+    library == "metal" && return _metal_dense_lu!(A, check)
+    library == "accelerate" || return lu!(A; check=check)
     symbol = _accelerate_getrf(T)
     m, n = size(A)
     ipiv = Vector{Int64}(undef, min(m, n))
