@@ -527,7 +527,7 @@ function Base.:\(P::FmmCoupledPreconditioner, r::AbstractVector)
 end
 
 """
-    fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block=256)
+    fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block=256, consume_pss=false)
 
 Exact inverse of the near-field coupled system in bordered form
 
@@ -537,7 +537,9 @@ Exact inverse of the near-field coupled system in bordered form
 where B are the BEM unknowns and S2 everything else (FEM interface pressures, interface flux,
 transducer motion and current). Works for any layout and any transducer count: the Schur
 complement Z = P_SS - P_SB A_n^-1 P_BS is dense |S2| x |S2|, A_n^-1 P_BS is formed in column blocks.
-Memory: 16 |S2|^2 bytes (|S2| = 8k -> 1 GB, 16k -> 4 GB).
+Memory: 16 |S2|^2 bytes (|S2| = 8k -> 1 GB, 16k -> 4 GB) for the factor. With `consume_pss=true` and a
+dense ComplexF64 `PSS`, Z is formed in PSS's own storage and factored in place (PSS is overwritten):
+one dense |S2| x |S2| block instead of three (PSS, its copy Z, and the copy `lu` makes).
 """
 struct FmmBorderedPreconditioner{FA,FZ,TBS,TSB}
     fa::FA
@@ -548,17 +550,18 @@ struct FmmBorderedPreconditioner{FA,FZ,TBS,TSB}
     S2::Vector{Int}
 end
 
-function fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block::Int=256)
+function fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block::Int=256, consume_pss::Bool=false)
     fa = lu(An)
     m = length(S2)
-    Z = Matrix{ComplexF64}(PSS)
+    Z = consume_pss && PSS isa Matrix{ComplexF64} ? PSS : Matrix{ComplexF64}(PSS)
     for c0 in 1:block:m
         cols = c0:min(c0 + block - 1, m)
         rhs = Matrix(PBS[:, cols])
         iszero(rhs) && continue
         Z[:, cols] .-= PSB * (fa \ rhs)
     end
-    return FmmBorderedPreconditioner(fa, lu(Z), PBS, PSB, collect(B), collect(S2))
+    fz = consume_pss ? lu!(Z) : lu(Z)
+    return FmmBorderedPreconditioner(fa, fz, PBS, PSB, collect(B), collect(S2))
 end
 
 function Base.:\(P::FmmBorderedPreconditioner, r::AbstractVector)
@@ -622,8 +625,10 @@ function FmmCoupledSolve(op::FmmBurtonMillerOperator, rest::AbstractMatrix, B, Q
     PBS = spzeros(ComplexF64, length(B), length(S2))
     isempty(Q) || (PBS[:, [pos[j] for j in Q]] = -(Rn * flux))
     isempty(M) || (PBS[:, [pos[j] for j in M]] = -(Rn * motion_flux))
-    PSB = rest[S2, B]; PSS = Matrix(rest[S2, S2])
-    precond = fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2)
+    PSB = rest[S2, B]; PSS = Matrix{ComplexF64}(rest[S2, S2])
+    # PSS is a fresh copy used only here: the preconditioner forms and factors Z in its storage.
+    precond = fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; consume_pss=true)
+    PSS = nothing
     # row norms of the near system (what the preconditioner sees)
     row_scale = zeros(n)
     rows_rest = vec(sqrt.(sum(abs2, rest; dims=2)))

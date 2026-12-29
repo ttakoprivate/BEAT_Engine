@@ -352,7 +352,12 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             build = (operator_s=t_op, build_A_s=t_A, build_C_s=t_C, preconditioner_s=t_P,
                      storage_A=hstorage(HA) / nB^2, storage_C=hstorage(HC) / (nB * length(cols)),
                      flux_columns=length(cols), tol=tol, eta=eta, leaf=leaf, rtol=rtol, maxiter=maxiter,
-                     device=String(device), entry_type=string(entry_type), batch=batch)
+                     device=String(device), entry_type=string(entry_type), batch=batch,
+                     # memory picture (GB, ComplexF64 = 16 B, sparse entry = 24 B): H blocks, the bordered
+                     # preconditioner's dense |S2| x |S2| factor, and the sparse non-BEM system `rest`
+                     border_order=length(base.precond.S2), H_A_GB=16 * hstorage(HA) / 1e9,
+                     H_C_GB=16 * hstorage(HC) / 1e9, precond_dense_GB=16 * length(base.precond.S2)^2 / 1e9,
+                     rest_nnz=nnz(base.rest), rest_GB=24 * nnz(base.rest) / 1e9)
             oncols = falses(dp0.global_dof_count); oncols[colsdof] .= true
             hc_ref[] = (; HC, colsdof, oncols)
             S = HMatCoupledSolve(base, HA, HC, colsdof, NamedTuple[], build, batch)
