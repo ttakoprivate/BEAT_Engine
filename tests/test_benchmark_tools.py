@@ -391,3 +391,17 @@ def test_finished_sweeps_survive_a_teardown_timeout(tmp_path, monkeypatch):
         record = json.loads((tmp_path / f"run_r{repeat}.json").read_text())
         assert record["repeat_in_worker"] == repeat and len(record["frequencies"]) == 2
     assert not list(tmp_path.glob("*.partial"))
+
+
+@pytest.mark.parametrize("repeats", [1, 2])
+def test_used_output_set_is_refused_before_any_sweep(tmp_path, monkeypatch, repeats):
+    # PR #41 review: a failed rerun under the same --out overwrote r1 but kept the old r2.
+    _FakeWorker.terminate_error, _FakeWorker.seen_paths = None, []
+    out = tmp_path / "run.json"
+    _run_benchmark_main(monkeypatch, out, repeats=repeats)
+    before = {p.name: p.read_text() for p in tmp_path.glob("*.json")}
+    _FakeWorker.seen_paths = []
+    with pytest.raises(SystemExit, match="already exists"):
+        _run_benchmark_main(monkeypatch, out, repeats=repeats)
+    assert _FakeWorker.seen_paths == []
+    assert {p.name: p.read_text() for p in tmp_path.glob("*.json")} == before

@@ -294,6 +294,11 @@ def main():
     # Absolute: the worker process starts in the solver directory, so a relative --out would point
     # it at the wrong request files (PR #30 review).
     args.out = args.out.resolve()
+    # Refuse a used output set before any sweep: a failed rerun under the same name would mix its
+    # sweeps with an earlier run's and still look complete (PR #41 review). Earlier data is kept.
+    taken = [path for repeat in range(1, args.repeats + 1) if (path := run_path(args, repeat)).exists()]
+    if taken:
+        raise SystemExit(f"output already exists, choose another --out: {', '.join(str(p) for p in taken)}")
     scratch = args.out.with_suffix(".requests")
     scratch.mkdir(parents=True, exist_ok=True)
     worker = EngineWorker(
