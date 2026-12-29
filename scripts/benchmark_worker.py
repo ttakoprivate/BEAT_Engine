@@ -25,6 +25,7 @@ import base64
 import ctypes
 import json
 import math
+import os
 import platform
 import subprocess
 import sys
@@ -338,8 +339,14 @@ def main():
     ).stdout.strip()
     scratch = args.out.with_suffix(".requests")
     scratch.mkdir(parents=True, exist_ok=True)
+    # BEAT_WORKER_STARTUP_TIMEOUT_S: worker start-up limit in seconds (default 300). A first start that loads
+    # and compiles optional packages (e.g. CUDA.jl for BLAB_HMATRIX_DEVICE=cuda) can need longer.
     worker = EngineWorker(
-        julia_executable="julia", solver_script=script, julia_threads=args.threads, julia_project=paths.project
+        julia_executable="julia",
+        solver_script=script,
+        julia_threads=args.threads,
+        julia_project=paths.project,
+        startup_timeout_s=float(os.environ.get("BEAT_WORKER_STARTUP_TIMEOUT_S", "300")),
     )
     try:
         started = time.perf_counter()
