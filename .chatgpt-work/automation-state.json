@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-my8w6rbk-55m0wedtdry",
-    "acquired_at": "2026-12-29T16:00:02.000Z",
-    "expires_at": "2026-12-29T17:30:02.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 100
   },
   "last_completed_run": {
-    "id": "work-my8txpvs-swm8hjxtmnh",
-    "started_at": "2026-12-29T14:57:01.000Z",
-    "completed_at": "2026-12-29T14:59:38Z",
-    "status": "requested_float64_kit_corrections",
+    "id": "work-my8w6rbk-55m0wedtdry",
+    "started_at": "2026-12-29T16:00:02.000Z",
+    "completed_at": "2026-12-29T16:03:18Z",
+    "status": "verified_kit_fixes_two_false_passes_pending",
     "source_commit": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -53,7 +53,7 @@
       "40": "15ffb5276e5b6685bd5467a6b8e84d4adae70bdc",
       "41": "7da51284d32752517138d080b5a59c9981a4bdab",
       "42": "73bfede0936879afa97033099b53ac536f7c3cf2",
-      "43": "98d765f14d1ef32e6f4079ed1451288c373c935a",
+      "43": "8c5364689521c4fa12bc173c81ef18c51e95ef8b",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
       "claude/upstream-beat-0.15.0": "572829830833f94635387231c0b3a300f7dc50aa",
@@ -61,25 +61,25 @@
       "BumelantPZA/beat-metal-experimental": "018f15022ddbf6281fa22dad127b379aeb6fda7d",
       "claude/step6-hmatrix-metal": "73bfede0936879afa97033099b53ac536f7c3cf2",
       "claude/spill-write-and-harness-fixes": "7da51284d32752517138d080b5a59c9981a4bdab",
-      "claude/bme-15khz-float64-kit": "98d765f14d1ef32e6f4079ed1451288c373c935a"
+      "claude/bme-15khz-float64-kit": "8c5364689521c4fa12bc173c81ef18c51e95ef8b"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
         "pr": 43,
-        "commit": "98d765f14d1ef32e6f4079ed1451288c373c935a",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/43#pullrequestreview-6546738795"
+        "commit": "8c5364689521c4fa12bc173c81ef18c51e95ef8b",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/43#pullrequestreview-6547602508"
       }
     ],
-    "evidence": "Linux Python suite 353 passed, 1 Windows-only skip; Ruff and bash syntax passed. Six CLI and four request probes verified exact-zero, role, identity, zero-candidate localization and single-frequency warm-up findings. No project hardware run.",
+    "evidence": "Verified five original fixes. Reproduced false passes with zero excitation rows and a NaN complex bound. Linux pytest 359 passed, 1 skipped. Windows log: Python 360 passed; Julia EBUSY in base-identical source.",
     "pending": [
       "PR38 awaits real h343 Metal results and required macOS evidence.",
       "Issue 12 awaits owner VACS sample.",
       "PR41 macOS Float32 parity failure still needs output/index identification and macOS Float64 reference; Metal CI cancelled.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
       "PR42: strict pointwise replay target, CPU CI failures and real hardware qualification remain open.",
-      "PR43: address five verified review findings before h343 reference and Metal control."
+      "PR43: reject zero-row output and invalid complex bound before qualifying the measurement. Real h343 comparison still pending."
     ],
     "continuation": "Respond to new changes or owner evidence; do not repeat already reported findings."
   },
