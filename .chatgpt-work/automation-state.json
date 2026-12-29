@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-my8cyapx-n7ut74vk50p",
-    "acquired_at": "2026-12-29T07:01:34.000Z",
-    "expires_at": "2026-12-29T09:18:43.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 93
   },
   "last_completed_run": {
-    "id": "work-my7rd7la-7sxnjraadou",
-    "started_at": "2026-12-28T20:57:18.000Z",
-    "completed_at": "2026-12-28T21:11:18.000Z",
-    "status": "reviewed_validation_tools_and_dense_lu_plan",
+    "id": "work-my8cyapx-n7ut74vk50p",
+    "started_at": "2026-12-29T07:01:34.000Z",
+    "completed_at": "2026-12-29T07:55:02.000Z",
+    "status": "reviewed_spill_fixes_mac_validation_and_hmatrix_preconditioner",
     "source_commit": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -49,38 +49,61 @@
       "34": "2153591f9f392c804fd0bf9454b80701f652f9f3",
       "35": "c63bd19a58098d2162e387c551281b0a5532d021",
       "37": "1517b5f490a7700d32179cce080819ea540a3ebe",
-      "38": "b3a041e33fbe18e8398bce84c660549cfcf407ae",
+      "38": "572829830833f94635387231c0b3a300f7dc50aa",
       "40": "15ffb5276e5b6685bd5467a6b8e84d4adae70bdc",
+      "41": "8caa8f4a9b875b6015f53cef6dab3addd0abc856",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
-      "claude/upstream-beat-0.15.0": "b3a041e33fbe18e8398bce84c660549cfcf407ae",
+      "claude/upstream-beat-0.15.0": "572829830833f94635387231c0b3a300f7dc50aa",
       "claude/roadmap-owner-decisions": "15ffb5276e5b6685bd5467a6b8e84d4adae70bdc",
       "BumelantPZA/beat-metal-experimental": "018f15022ddbf6281fa22dad127b379aeb6fda7d",
-      "claude/step6-hmatrix-metal": "005285775ef73adb66dde7c7125e1c3372f48cbf"
+      "claude/step6-hmatrix-metal": "3a31f581fdbd1a00b279afbc8eac68d5bd18cedc",
+      "claude/spill-write-and-harness-fixes": "8caa8f4a9b875b6015f53cef6dab3addd0abc856"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
         "pr": 38,
-        "commit": "b3a041e33fbe18e8398bce84c660549cfcf407ae",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/38#pullrequestreview-6536421220"
+        "commit": "b158de19fc2c8a963aa6fb1297d2eb13a74a1e0e",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/38#pullrequestreview-6541284595"
+      },
+      {
+        "pr": 38,
+        "commit": "639dd2fdeff348351712751f8d313f53c8121ee9",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/38#pullrequestreview-6541325375"
+      },
+      {
+        "pr": 38,
+        "commit": "572829830833f94635387231c0b3a300f7dc50aa",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/38#pullrequestreview-6541361769"
+      },
+      {
+        "pr": 41,
+        "commit": "d2cff6da7dc383b1861ac9825dd202711a635e7d",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/41#pullrequestreview-6541345449"
+      },
+      {
+        "pr": 41,
+        "commit": "51646513b253e103d592241f5c7f93e105742f18",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/41#pullrequestreview-6541371131"
+      },
+      {
+        "pr": 41,
+        "commit": "8caa8f4a9b875b6015f53cef6dab3addd0abc856",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/41#pullrequestreview-6541400944"
       },
       {
         "pr": 33,
-        "commit": "005285775ef73adb66dde7c7125e1c3372f48cbf",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/33#issuecomment-8164425792"
-      },
-      {
-        "issue": 39,
-        "commit": "b3a041e33fbe18e8398bce84c660549cfcf407ae",
-        "donor": "018f15022ddbf6281fa22dad127b379aeb6fda7d",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/39#issuecomment-8164181118"
+        "commit": "3a31f581fdbd1a00b279afbc8eac68d5bd18cedc",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/33#issuecomment-8178672160"
       }
     ],
-    "evidence": "PR38: empty runs pass, single-frequency and warm-up requests retain wrong weight rows. Step 6: 4394 CPU reference, 163 hook, 84 driver assertions passed; false GMRES convergence reproduced; new pairwise comparison reports zero for NaN and hides exact-zero errors. Issue39: singular LU status and buffer lifetime reviewed. Python 446/1 and 288/1 passed/skipped, Ruff clean. No GPU tests.",
+    "evidence": "PR41 approved after short-write, retry, and concurrency fixes: 352 Python pass/1 skip, 329 Julia pass/3 broken on unchanged spill code. PR38 sweep and effective-role counterexamples fixed, 465 Python pass/1 skip. Step 6 CPU references 4394 pass; H-matrix hook 163 pass on serial retry after exit 137; border 36 pass. Warm-up monitoring gap, false GMRES convergence and relative remainder errors documented.",
     "pending": [
-      "PR38 awaits kit fixes, h343 Metal and macOS flux evidence. PR33 awaits diagnostic and convergence fixes, owner-selected memory baseline, real hardware. Issue39 awaits port and independent hardware tests. Issue12 awaits VACS sample."
+      "PR38 awaits real h343 Metal results and required macOS evidence.",
+      "Step 6 awaits real hardware memory measurements and GMRES correction; strict 1% at all points is unproven.",
+      "Issue 12 awaits owner VACS sample."
     ],
     "continuation": "Respond to actual updates only."
   },
