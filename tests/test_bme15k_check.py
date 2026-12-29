@@ -142,9 +142,25 @@ def test_exact_zero_row_reproduced_exactly_passes_next_to_a_compared_row(tmp_pat
     assert code == 0 and "c: PASS" in out
 
 
-def test_output_of_only_exact_zeros_is_not_a_pass(tmp_path, capsys):
+def test_output_of_only_exact_zeros_reproduced_exactly_passes(tmp_path, capsys):
+    # Third review of #43: exact-zero points are compared absolutely and count as compared.
     code, out = run(tmp_path, capsys, bench_row([0, 0]), c=one_row([0, 0]))
-    assert code == 3 and "no nonzero reference point in any row" in out
+    assert code == 0 and "c: PASS" in out
+
+
+def test_output_of_only_exact_zeros_with_an_error_is_open(tmp_path, capsys):
+    code, out = run(tmp_path, capsys, bench_row([0, 0]), c=one_row([0, 3 + 4j]))
+    assert code == 2 and "c: OPEN" in out
+    assert "exact-zero reference: max |error| 5.000e+00 Pa at point 1" in out
+
+
+def test_zero_polar_next_to_a_valid_one_keeps_the_row_verdict(tmp_path, capsys):
+    ref, cand = bench(REF), neutral(REF)
+    ref["outputs"]["exterior_pressure:polar_h@0:15000.0"] = wire([0, 0], [1, 2])
+    ref["outputs"]["exterior_pressure:polar_h@0:15000.0"][2] = dict(IDENT, excitation_port_ids=["p1"])
+    cand["outputs"]["exterior_pressure:polar_h"] = {"values": [[0, 0], [0, 0]], "shape": [1, 2]}
+    code, out = run(tmp_path, capsys, ref, c=cand)
+    assert code == 0 and "c: PASS" in out
 
 
 def test_control_solved_on_another_path_is_unsuitable(tmp_path, capsys):

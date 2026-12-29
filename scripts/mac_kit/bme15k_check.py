@@ -19,7 +19,7 @@ the row, its level below the peak, both complex values). With two or more candid
 point where the candidates disagree most in level, with each candidate's error there against
 the reference: that names the side which deviates (ChatGPT, #39, 27.12.2026). Rule (owner,
 28.12.2026): <= 0.1 dB within 20 dB of the maximum, <= 1 dB deeper, complex error <= 1e-2.
-Every output needs at least one excitation row and one nonzero reference point; the complex
+Every output needs at least one excitation row with at least one point; the complex
 bound must be finite and nonnegative. Exact-zero reference points: the largest absolute error (with unit and index) is printed; a
 nonzero one makes the row OPEN (no absolute bound is set), never PASS. --role NAME=BACKEND:PRECISION
 checks that a benchmark_worker.py candidate was really solved so in every row (a fallback is an
@@ -203,7 +203,7 @@ def compare(ref, candidates, bound):
             for index, label, v, r in split_rows(values, reference, labels):
                 j = judge(v, r, bound)
                 rows += 1
-                compared += j["compared"]
+                compared += len(r)  # every aligned point, absolute at exact zeros
                 statuses.add(j["status"])
                 aligned_rows.setdefault((key, index), {})[name] = (label, verified, v, r)
                 line = (
@@ -221,13 +221,14 @@ def compare(ref, candidates, bound):
                 if j["zero"][1] is not None:
                     line += f"; exact-zero reference: max |error| {j['zero'][0]:.3e} {unit} at point {j['zero'][1]}"
                 print(line)
-            # Every output must be compared somewhere: no rows, or only exact-zero references, is
-            # not a pass (#43 review: an empty polar passed alongside a valid one).
+            # Every output must be compared somewhere: no rows or no points is not a pass (#43 review:
+            # an empty polar passed alongside a valid one). Exact-zero points count: the row verdict
+            # (PASS on exact equality, OPEN on a nonzero absolute error) decides them.
             if rows == 0:
                 print(f"{key}: FAIL (no excitation row)")
                 statuses.add("FAIL")
             elif compared == 0:
-                print(f"{key}: FAIL (no nonzero reference point in any row)")
+                print(f"{key}: FAIL (no point in any row)")
                 statuses.add("FAIL")
         verdict = "FAIL" if "FAIL" in statuses else "OPEN" if "OPEN" in statuses else "PASS"
         print(f"{name}: {verdict}")
