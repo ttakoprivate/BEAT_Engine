@@ -405,3 +405,55 @@ def test_used_output_set_is_refused_before_any_sweep(tmp_path, monkeypatch, repe
         _run_benchmark_main(monkeypatch, out, repeats=repeats)
     assert _FakeWorker.seen_paths == []
     assert {p.name: p.read_text() for p in tmp_path.glob("*.json")} == before
+
+
+def test_concurrent_run_with_the_same_out_is_refused(tmp_path, monkeypatch):
+    # PR #41 review: two runs started together with one --out could interleave their sweeps. The
+    # request directory is reserved atomically; the losing run stops before its first submit.
+    import subprocess
+    import textwrap
+
+    out = tmp_path / "run.json"
+    barrier = tmp_path / "go"
+    script = textwrap.dedent(
+        f"""
+        import sys, time, json, os
+        from pathlib import Path
+        from types import SimpleNamespace
+        sys.path.insert(0, {str(Path(__file__).parent)!r})
+        import pytest
+        import test_benchmark_tools as t
+        mp = pytest.MonkeyPatch()
+        def ensure_started(self):
+            # Both runs past their reservation before either submits (or 3 s if one stopped).
+            Path({str(tmp_path)!r}, f"started_{{os.getpid()}}").write_text("")
+            deadline = time.monotonic() + 3.0
+            while len(list(Path({str(tmp_path)!r}).glob("started_*"))) < 2 and time.monotonic() < deadline:
+                time.sleep(0.005)
+        t._FakeWorker.ensure_started = ensure_started
+        while not Path({str(barrier)!r}).exists():
+            time.sleep(0.005)
+        try:
+            t._run_benchmark_main(mp, Path({str(out)!r}), repeats=2)
+        except SystemExit as exit:
+            print("REFUSED", exit)
+            sys.exit(3)
+        """
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    processes = [
+        subprocess.Popen([sys.executable, "-c", script], env=env, stdout=subprocess.PIPE, text=True) for _ in range(2)
+    ]
+    barrier.write_text("")
+    codes = sorted(process.wait(timeout=60) for process in processes)
+    assert codes == [0, 3]
+    records = [json.loads((tmp_path / f"run_r{i}.json").read_text()) for i in (1, 2)]
+    assert [r["repeat_in_worker"] for r in records] == [1, 2]
+
+
+def test_existing_request_directory_refuses_before_any_sweep(tmp_path, monkeypatch):
+    _FakeWorker.terminate_error, _FakeWorker.seen_paths = None, []
+    (tmp_path / "run.requests").mkdir()
+    with pytest.raises(SystemExit, match="another run uses this --out"):
+        _run_benchmark_main(monkeypatch, tmp_path / "run.json", repeats=2)
+    assert _FakeWorker.seen_paths == [] and not list(tmp_path.glob("*.json"))

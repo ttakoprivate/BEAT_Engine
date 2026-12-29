@@ -299,8 +299,16 @@ def main():
     taken = [path for repeat in range(1, args.repeats + 1) if (path := run_path(args, repeat)).exists()]
     if taken:
         raise SystemExit(f"output already exists, choose another --out: {', '.join(str(p) for p in taken)}")
+    # The request directory doubles as the run's reservation: mkdir is atomic, so of two runs
+    # started with the same --out only one proceeds, before its first submit (PR #41 review).
     scratch = args.out.with_suffix(".requests")
-    scratch.mkdir(parents=True, exist_ok=True)
+    scratch.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        scratch.mkdir()
+    except FileExistsError:
+        raise SystemExit(
+            f"{scratch} exists: another run uses this --out or an earlier one stopped; choose another --out"
+        ) from None
     worker = EngineWorker(
         julia_executable="julia", solver_script=script, julia_threads=args.threads, julia_project=paths.project
     )
