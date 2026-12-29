@@ -255,7 +255,7 @@ function RefinedDenseLU(matrix::Matrix{ComplexF64})
     if maximum(abs, matrix; init=0.0) > floatmax(Float32)
         _dense_fall_back!(refined, "an entry is outside the Float32 range")
     else
-        candidate = dense_lu!(ComplexF32.(matrix); check=false)
+        candidate = dense_lu!(ComplexF32.(matrix); check=false, refined=true)
         if issuccess(candidate) && all(isfinite, candidate.factors)
             refined.factor = candidate
         else
@@ -959,7 +959,7 @@ function _dense_solver_diagnostics(system)
             "dense_split_border_rows" => length(factorization.matrix.border_rows),
             "dense_split_stray_entries" => length(factorization.matrix.stray),
             "dense_spill" => !isnothing(factorization.spill_path),
-            "dense_lu_library" => dense_lu_library_diagnostic(ComplexF32),
+            "dense_lu_library" => dense_lu_library_diagnostic(ComplexF32; refined=true),
         )
     end
     if factorization isa RefinedDenseLU
@@ -970,7 +970,7 @@ function _dense_solver_diagnostics(system)
             "dense_refinement_backward_error" => isnan(factorization.backward_error) ? nothing : factorization.backward_error,
             _componentwise_diagnostics(factorization)...,
             _estimate_diagnostics(factorization)...,
-            "dense_lu_library" => dense_lu_library_diagnostic(ComplexF32),
+            "dense_lu_library" => dense_lu_library_diagnostic(ComplexF32; refined=true),
         )
     end
     kind = factorization isa LinearAlgebra.LU ? "lu_" * lowercase(string(real(eltype(factorization)))) : nothing

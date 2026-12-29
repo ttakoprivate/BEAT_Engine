@@ -32,17 +32,19 @@ end
     try
         withenv("BLAB_DENSE_LU_LIBRARY" => "metal") do
             # No registered kernel: an error, never a silent CPU run; the diagnostic does not throw.
-            @test_throws ErrorException MDL_CORE.dense_lu_library(ComplexF32)
-            @test_throws ErrorException MDL_CORE.dense_lu!(randn(rng, ComplexF32, 8, 8) + 4I)
-            @test startswith(MDL_CORE.dense_lu_library_diagnostic(ComplexF32), "unavailable")
+            @test_throws ErrorException MDL_CORE.dense_lu_library(ComplexF32; refined=true)
+            @test_throws ErrorException MDL_CORE.dense_lu!(randn(rng, ComplexF32, 8, 8) + 4I; refined=true)
+            @test startswith(MDL_CORE.dense_lu_library_diagnostic(ComplexF32; refined=true), "unavailable")
+            # Unrefined calls never need the kernel (#44 review).
+            @test MDL_CORE.dense_lu_library(ComplexF32) == "blas"
             # Other element types and rectangular ComplexF32 keep Julia's LAPACK.
             for T in (Float32, Float64, ComplexF64)
-                @test MDL_CORE.dense_lu_library(T) == "blas"
+                @test MDL_CORE.dense_lu_library(T; refined=true) == "blas"
                 A = randn(rng, T, 12, 12) + 4I
-                @test MDL_CORE.dense_lu!(copy(A)).factors == lu(A).factors
+                @test MDL_CORE.dense_lu!(copy(A); refined=true).factors == lu(A).factors
             end
             R = randn(rng, ComplexF32, 9, 6)
-            @test MDL_CORE.dense_lu!(copy(R)).factors == lu(R).factors
+            @test MDL_CORE.dense_lu!(copy(R); refined=true).factors == lu(R).factors
         end
     finally
         MDL_CORE.register_metal_dense_lu!(previous)
@@ -50,15 +52,16 @@ end
 
     calls = Ref(0)
     with_metal_lu(mdl_lapack_standin(calls)) do
-        @test MDL_CORE.dense_lu_library(ComplexF32) == "metal"
-        @test MDL_CORE.dense_lu_library(ComplexF64) == "blas"
+        @test MDL_CORE.dense_lu_library(ComplexF32; refined=true) == "metal"
+        @test MDL_CORE.dense_lu_library(ComplexF64; refined=true) == "blas"
+        @test MDL_CORE.dense_lu_library(ComplexF32) == "blas"
 
         # Forced row interchange: a zero (1,1) entry needs a pivot.
         A = randn(rng, ComplexF32, 32, 32) + 6I
         A[1, 1] = 0
         A[2, 1] = 10
         reference = lu(A)
-        F = MDL_CORE.dense_lu!(copy(A))
+        F = MDL_CORE.dense_lu!(copy(A); refined=true)
         @test calls[] == 1
         @test F isa LinearAlgebra.LU{ComplexF32,Matrix{ComplexF32}}
         @test F.ipiv[1] == 2 && F.ipiv == reference.ipiv
@@ -73,7 +76,7 @@ end
 
         # Two factors of the same order alive at once: A's factor still solves after B's factorization.
         A2 = randn(rng, ComplexF32, 32, 32) + 6I
-        F2 = MDL_CORE.dense_lu!(copy(A2))
+        F2 = MDL_CORE.dense_lu!(copy(A2); refined=true)
         @test opnorm(A * (F \ B) - B, 1) <= tol * opnorm(F \ B, 1)
         @test opnorm(A' * (F' \ B) - B, 1) <= tol * opnorm(F' \ B, 1)
         @test opnorm(A2 * (F2 \ B) - B, 1) <= tol * opnorm(F2 \ B, 1)
@@ -82,20 +85,20 @@ end
         S = randn(rng, ComplexF32, 16, 16)
         S[:, end] .= S[:, 1] .+ S[:, 2]
         S[end, :] .= 0                       # exactly singular, last pivot exactly zero
-        G = MDL_CORE.dense_lu!(copy(S); check=false)
+        G = MDL_CORE.dense_lu!(copy(S); check=false, refined=true)
         @test all(isfinite, G.factors)
         @test G.info == 16 && !issuccess(G)
-        @test_throws SingularException MDL_CORE.dense_lu!(copy(S))
-        @test_throws SingularException MDL_CORE.dense_lu!(zeros(ComplexF32, 4, 4))
-        @test MDL_CORE.dense_lu!(zeros(ComplexF32, 4, 4); check=false).info == 1
+        @test_throws SingularException MDL_CORE.dense_lu!(copy(S); refined=true)
+        @test_throws SingularException MDL_CORE.dense_lu!(zeros(ComplexF32, 4, 4); refined=true)
+        @test MDL_CORE.dense_lu!(zeros(ComplexF32, 4, 4); check=false, refined=true).info == 1
     end
 
     # Contract violations by the kernel are errors, not a wrong factor.
     with_metal_lu(A -> fill(1, size(A, 1) - 1)) do
-        @test_throws ErrorException MDL_CORE.dense_lu!(randn(rng, ComplexF32, 6, 6) + 4I)
+        @test_throws ErrorException MDL_CORE.dense_lu!(randn(rng, ComplexF32, 6, 6) + 4I; refined=true)
     end
     with_metal_lu(A -> (LinearAlgebra.LAPACK.getrf!(A); p = collect(1:size(A, 1)); p[3] = 2; p)) do
-        @test_throws ErrorException MDL_CORE.dense_lu!(randn(rng, ComplexF32, 6, 6) + 4I)
+        @test_throws ErrorException MDL_CORE.dense_lu!(randn(rng, ComplexF32, 6, 6) + 4I; refined=true)
     end
 end
 
@@ -135,5 +138,43 @@ end
     with_metal_lu(A -> (ipiv = LinearAlgebra.LAPACK.getrf!(A)[2]; A[3, 5] = NaN32; ipiv)) do
         refined = @test_logs (:warn, r"singular or not finite") BeatEngineCoupledCondensed.RefinedDenseLU(matrix)
         @test refined.fallback !== nothing
+    end
+end
+
+@testset "metal dense LU is used only inside the refinement (#44 review)" begin
+    rng = MersenneTwister(44)
+    calls = Ref(0)
+    with_metal_lu(mdl_lapack_standin(calls)) do
+        # Direct exterior dense solve (method=:lu, no FP64 refinement): LAPACK, the GPU factor unused.
+        A = ComplexF32[2 0; 0 3]
+        b = ComplexF32[2, 3]
+        x, report = MDL_CORE.beat_solve_dense_system(A, b; method=:lu)
+        @test calls[] == 0
+        @test report.method === :lu && !report.fell_back
+        @test vec(x) == ComplexF32[1, 1]
+        B = randn(rng, ComplexF32, 24, 24) + 6I
+        @test MDL_CORE.dense_lu!(copy(B)).factors == lu(B).factors
+        @test calls[] == 0
+
+        # Both refinement entries use the registered factor.
+        n = 90
+        matrix = randn(rng, ComplexF64, n, n) ./ sqrt(n) + 2I
+        rhs = randn(rng, ComplexF64, n, 2)
+        refined = BeatEngineCoupledCondensed.RefinedDenseLU(matrix)
+        @test calls[] == 1
+        x = refined \ rhs
+        @test norm(matrix * x - rhs, Inf) <= 1e3 * eps(Float64) * opnorm(matrix, Inf) * norm(x, Inf)
+        @test MDL_CORE.dense_lu_library_diagnostic(ComplexF32; refined=true) == "metal"
+        if isdefined(@__MODULE__, :split_fixture)
+            f = split_fixture(rng, 160, 12)
+            frhs = randn(rng, ComplexF64, f.n, 2)
+            before = calls[]
+            split = BeatEngineCoupledCondensed.SplitRefinedLU(split_build(f))
+            @test calls[] == before + 1
+            solution = split \ frhs
+            @test isnothing(split.fallback)
+            @test norm(solution - BeatEngineCoupledCondensed.RefinedDenseLU(dense_build(f)) \ frhs) /
+                  norm(solution) < 1e-10
+        end
     end
 end

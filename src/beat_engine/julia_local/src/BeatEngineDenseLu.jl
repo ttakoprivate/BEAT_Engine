@@ -7,9 +7,11 @@
 #               when the entry point is missing.
 #   auto        Accelerate only on chips with SME (M4 and later, `hw.optional.arm.FEAT_SME`), where
 #               Accelerate uses the matrix unit that OpenBLAS cannot reach; Julia's LAPACK elsewhere.
-#   metal       a pivoted dense LU on the Apple GPU for square host `Matrix{ComplexF32}` (the Float32
-#               factor inside the FP64 refinement of `RefinedDenseLU` / `SplitRefinedLU`); every other
-#               element type or shape keeps Julia's LAPACK. The GPU kernel is registered by the Metal
+#   metal       a pivoted dense LU on the Apple GPU, only for square host `Matrix{ComplexF32}` factored
+#               with `dense_lu!(A; refined=true)`, i.e. the Float32 factor inside the FP64 refinement of
+#               `RefinedDenseLU` / `SplitRefinedLU` (acceptance test and Float64 fallback). Every other
+#               call (direct solves without refinement, other element types or shapes) keeps Julia's
+#               LAPACK (#44 review). The GPU kernel is registered by the Metal
 #               environment with `register_metal_dense_lu!`; without it the setting is an error, never a
 #               silent CPU run. Port of the pivoted path of beat-metal-experimental (BumelantPZA,
 #               commit 018f150, GPL-3.0), see issue #39.
@@ -123,13 +125,14 @@ end
 """
 `"blas"`, `"accelerate"` or `"metal"`: the library `dense_lu!` uses for a square host matrix of element
 type `T`. Throws for an invalid setting, for `accelerate` without Accelerate's entry point, and for
-`metal` with `T == ComplexF32` but no registered Metal dense LU.
+`metal` with `T == ComplexF32`, `refined=true` but no registered Metal dense LU. `refined=true` asks
+for the factor of a refined solve; `metal` applies only there, every other call uses `"blas"`.
 """
-function dense_lu_library(::Type{T}=ComplexF32) where {T}
+function dense_lu_library(::Type{T}=ComplexF32; refined::Bool=false) where {T}
     setting = _dense_lu_library_setting()
     setting == "blas" && return "blas"
     if setting == "metal"
-        T === ComplexF32 || return "blas"
+        (refined && T === ComplexF32) || return "blas"
         _METAL_DENSE_LU[] === nothing &&
             error("BLAB_DENSE_LU_LIBRARY=metal, but no Metal dense LU is registered (Metal environment not loaded).")
         return "metal"
@@ -146,27 +149,29 @@ end
 """
 A diagnostic string for the dense LU library; never throws (`"unavailable: <reason>"`).
 """
-function dense_lu_library_diagnostic(::Type{T}=ComplexF32) where {T}
+function dense_lu_library_diagnostic(::Type{T}=ComplexF32; refined::Bool=false) where {T}
     try
-        return dense_lu_library(T)
+        return dense_lu_library(T; refined=refined)
     catch exception
         return "unavailable: " * sprint(showerror, exception)
     end
 end
 
 """
-    dense_lu!(A; check=true) -> LU
+    dense_lu!(A; check=true, refined=false) -> LU
 
 `lu!(A; check)` with the library chosen by `BLAB_DENSE_LU_LIBRARY` (see the file header). Matrices
-that are not host `Matrix{<:BlasFloat}` always use `lu!`.
+that are not host `Matrix{<:BlasFloat}` always use `lu!`. Pass `refined=true` only where the caller
+corrects the factor by FP64 refinement with an acceptance test and a Float64 fallback; only such
+calls may use the `metal` library.
 """
-dense_lu!(A::AbstractMatrix; check::Bool=true) = lu!(A; check=check)
+dense_lu!(A::AbstractMatrix; check::Bool=true, refined::Bool=false) = lu!(A; check=check)
 
-function dense_lu!(A::Matrix{T}; check::Bool=true) where {T<:Union{Float32,Float64,ComplexF32,ComplexF64}}
-    if T === ComplexF32 && size(A, 1) != size(A, 2) && _dense_lu_library_setting() == "metal"
+function dense_lu!(A::Matrix{T}; check::Bool=true, refined::Bool=false) where {T<:Union{Float32,Float64,ComplexF32,ComplexF64}}
+    if refined && T === ComplexF32 && size(A, 1) != size(A, 2) && _dense_lu_library_setting() == "metal"
         return lu!(A; check=check)   # the GPU factor is square only: rectangular stays on LAPACK
     end
-    library = dense_lu_library(T)
+    library = dense_lu_library(T; refined=refined)
     library == "metal" && return _metal_dense_lu!(A, check)
     library == "accelerate" || return lu!(A; check=check)
     symbol = _accelerate_getrf(T)
