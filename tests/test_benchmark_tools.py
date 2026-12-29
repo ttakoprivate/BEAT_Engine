@@ -330,3 +330,64 @@ def test_pointwise_labels_outputs_without_an_excitation_axis():
     result = coil_result(["L"], [1, 2], axes=("observation", "transducer"))
     labels, _, verified = next(iter(compare.pointwise(outputs(result), outputs(result)).values()))
     assert labels == ["observation#1", "observation#2"] and verified
+
+
+class _FakeWorker:
+    """In-process stand-in for EngineWorker that answers each request from its own file."""
+
+    terminate_error = None
+    seen_paths = []
+
+    def __init__(self, **kwargs):
+        self._process = SimpleNamespace(pid=os.getpid())
+        self._worker_info = {}
+
+    def ensure_started(self):
+        pass
+
+    def submit(self, path):
+        # The real worker reads the file from the solver directory: a relative path would fail.
+        _FakeWorker.seen_paths.append(path)
+        request = json.loads(Path(path).read_text())
+        for frequency in request["frequencies_hz"]:
+            yield {"type": "result", "result": benchmark_result(frequency)}
+
+    def terminate(self):
+        if _FakeWorker.terminate_error is not None:
+            raise _FakeWorker.terminate_error
+
+
+def _run_benchmark_main(monkeypatch, out, repeats):
+    monkeypatch.setattr(benchmark, "EngineWorker", _FakeWorker)
+    monkeypatch.setattr(
+        benchmark, "engine_paths", lambda backend: SimpleNamespace(root=".", source_solver=Path("s.jl"), project="p")
+    )
+    monkeypatch.setattr(benchmark.PeakMemory, "_reader", lambda self: lambda: None)
+    argv = ["benchmark_worker.py", "--mesh", "probe.msh", "--backend", "cpu", "--frequencies", "2000", "3000"]
+    argv += ["--repeats", str(repeats), "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", argv)
+    benchmark.main()
+
+
+def test_relative_out_is_sent_to_the_worker_as_an_absolute_path(tmp_path, monkeypatch):
+    # PR #30 review: the worker starts in the solver directory, so request paths must be absolute.
+    monkeypatch.chdir(tmp_path)
+    _FakeWorker.terminate_error, _FakeWorker.seen_paths = None, []
+    _run_benchmark_main(monkeypatch, Path("rel") / "run.json", repeats=2)
+    assert _FakeWorker.seen_paths and all(Path(p).is_absolute() for p in _FakeWorker.seen_paths)
+    assert sorted(p.name for p in (tmp_path / "rel").glob("*.json")) == ["run_r1.json", "run_r2.json"]
+
+
+def test_finished_sweeps_survive_a_teardown_timeout(tmp_path, monkeypatch):
+    # PR #30 review: a second wait timeout after kill() used to lose every finished sweep.
+    _FakeWorker.terminate_error = benchmark.subprocess.TimeoutExpired("julia", 2.0)
+    _FakeWorker.seen_paths = []
+    try:
+        with pytest.raises(benchmark.subprocess.TimeoutExpired):
+            _run_benchmark_main(monkeypatch, tmp_path / "run.json", repeats=2)
+    finally:
+        _FakeWorker.terminate_error = None
+    for repeat in (1, 2):
+        record = json.loads((tmp_path / f"run_r{repeat}.json").read_text())
+        assert record["repeat_in_worker"] == repeat and len(record["frequencies"]) == 2
+    assert not list(tmp_path.glob("*.partial"))
