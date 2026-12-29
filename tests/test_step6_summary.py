@@ -4,6 +4,7 @@ import importlib.util
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -251,7 +252,11 @@ def test_coil_current_with_several_transducers(tmp_path):
     assert code(tmp_path, *OK) == 1
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
+# The Mac kit scripts are POSIX shell for macOS; on Windows runners `bash` can be the WSL launcher
+# without a distribution, so the runner tail is exercised on Linux and macOS only.
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("bash") is None, reason="POSIX bash for the Mac kit not available"
+)
 @pytest.mark.parametrize("failed, bound, expected", [(0, True, 0), (0, False, 2), (1, True, 1)])
 def test_runner_passes_the_summary_exit_code(tmp_path, failed, bound, expected):
     full(tmp_path)
