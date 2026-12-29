@@ -174,7 +174,8 @@ true relative residual `||b - A x|| / ||b||`, `seconds` the column's share of it
 0 iterations. `solved` comes only from the explicitly recomputed residual after each cycle (finite and
 `<= rtol`): when the Arnoldi estimate or a basis breakdown ends a cycle early but the true residual is
 still too large, the column restarts from that residual while it has iterations left, otherwise it is
-reported unsolved. A non-finite residual stops the column (unsolved).
+reported unsolved. A non-finite residual stops the column (unsolved), and so does a breakdown of the
+projected system (zero diagonal) whose true residual still misses rtol; other columns go on.
 """
 function _hmat_batched_gmres(apply, precond, R::AbstractMatrix; rtol::Float64, maxiter::Int, batch::Int=8,
         memory::Int=300)
@@ -253,9 +254,21 @@ function _hmat_batched_gmres(apply, precond, R::AbstractMatrix; rtol::Float64, m
                     live = still
                 end
                 # x += P \ (V y) with H y = g for every column of this cycle, then the true residual
+                # Per column: a zero (or non-finite) diagonal of the rotated Hessenberg matrix is a
+                # breakdown of the projected system; that column uses only the Krylov directions before
+                # it, and if its true residual still misses rtol it stops unsolved instead of throwing for
+                # the whole batch (ChatGPT review on PR #42).
                 U = zeros(ComplexF64, n, length(cycle))
+                broken = falses(length(cycle))
                 for q in eachindex(cycle)
-                    jj = length(Hc[q]); jj == 0 && continue
+                    jj = length(Hc[q])
+                    for l in 1:jj
+                        d = Hc[q][l][l]
+                        if iszero(d) || !isfinite(d)
+                            jj = l - 1; broken[q] = true; break
+                        end
+                    end
+                    jj == 0 && continue
                     Hm = zeros(ComplexF64, jj, jj)
                     for l in 1:jj; Hm[1:l, l] = Hc[q][l]; end
                     y = UpperTriangular(Hm) \ g[q][1:jj]
@@ -266,6 +279,9 @@ function _hmat_batched_gmres(apply, precond, R::AbstractMatrix; rtol::Float64, m
                 # estimate (or a breakdown) ended the cycle but whose true residual exceeds rtol restarts
                 # from it while it has iterations left (ChatGPT review on PR #33).
                 Rres[:, cycle] = B[:, cycle] .- A_(Xc[:, cycle])
+                for (q, i) in enumerate(cycle)
+                    broken[q] && !(norm(view(Rres, :, i)) <= rtol * bnorm[i]) && (dead[i] = true)
+                end
             end
             for (q, i) in enumerate(cols)
                 X[:, i] = Xc[:, q]

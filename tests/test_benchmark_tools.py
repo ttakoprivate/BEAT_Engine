@@ -428,3 +428,103 @@ def test_hmat_diag_says_not_measured_instead_of_zero(tmp_path, capsys):
     assert diag.main([str(path)]) == 0
     text = capsys.readouterr().out
     assert "not measured" in text and "peak 0 MB" not in text
+
+
+class _FakeWorker:
+    """In-process stand-in for EngineWorker: answers each request, fails on chosen submits."""
+
+    fail_on = {}  # submit number (1 = warm-up) -> "failed" | "exit"
+
+    def __init__(self, **kwargs):
+        self._worker_info = {}
+        self._process = SimpleNamespace(pid=os.getpid())
+        self.calls = 0
+
+    def ensure_started(self):
+        pass
+
+    def submit(self, path):
+        self.calls += 1
+        mode = self.fail_on.get(self.calls)
+        if mode == "exit":
+            raise RuntimeError("worker exited with code 7: distinct stderr text")
+        if mode == "failed":
+            yield {"type": "failed", "error": "solver failed"}
+            return
+        for frequency in json.loads(Path(path).read_text())["frequencies_hz"]:
+            yield {"type": "result", "result": benchmark_result(frequency)}
+        yield {"type": "completed"}
+
+    def terminate(self):
+        pass
+
+
+def _run_main(tmp_path, monkeypatch, fail_on, repeats=2):
+    monkeypatch.setattr(benchmark, "EngineWorker", _FakeWorker)
+    monkeypatch.setattr(_FakeWorker, "fail_on", fail_on)
+    monkeypatch.delenv("BEAT_WORKER_STARTUP_TIMEOUT_S", raising=False)
+    (tmp_path / "fixture.msh").write_text("")
+    out = tmp_path / "run.json"
+    argv = ["benchmark_worker.py", "--mesh", str(tmp_path / "fixture.msh"), "--backend", "cpu"]
+    argv += ["--frequencies", "20000", "--repeats", str(repeats), "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", argv)
+    return out
+
+
+def _status(out):
+    return json.loads(out.with_name(f"{out.stem}.status.json").read_text())
+
+
+def test_warmup_and_finished_sweeps_survive_a_failed_sweep(tmp_path, monkeypatch):
+    # ChatGPT review on PR #42: everything was written only after all sweeps.
+    out = _run_main(tmp_path, monkeypatch, {3: "failed"})  # 1 warm-up, 2 sweep 1, 3 sweep 2
+    with pytest.raises(SystemExit, match="FAILED"):
+        benchmark.main()
+    status = _status(out)
+    assert status["state"] == "failed" and status["failed_phase"] == "sweep 2"
+    assert status["completed_sweeps"] == [1]
+    assert status["warmup_memory"]["frequencies_hz"] == [20000.0, 20000.0]
+    first = json.loads((tmp_path / "run_r1.json").read_text())
+    assert first["repeat_in_worker"] == 1 and first["warmup_memory"] == status["warmup_memory"]
+    assert not (tmp_path / "run_r2.json").exists()
+    assert not list(tmp_path.glob("*.partial"))
+
+
+def test_warmup_is_kept_when_the_first_sweep_fails(tmp_path, monkeypatch):
+    out = _run_main(tmp_path, monkeypatch, {2: "failed"}, repeats=1)
+    with pytest.raises(SystemExit):
+        benchmark.main()
+    status = _status(out)
+    assert status["state"] == "failed" and status["failed_phase"] == "sweep 1"
+    assert status["completed_sweeps"] == [] and "peak_mb" in status["warmup_memory"]
+    assert not out.exists()
+
+
+def test_worker_error_is_not_replaced_by_the_memory_reader(tmp_path, monkeypatch):
+    # The worker's own error stays the raised exception even if its process (and /proc entry) is gone.
+    out = _run_main(tmp_path, monkeypatch, {3: "exit"})
+    monkeypatch.setattr(benchmark.PeakMemory, "_reader", lambda self: _gone)
+    with pytest.raises(RuntimeError, match="code 7: distinct stderr text"):
+        benchmark.main()
+    assert "code 7" in _status(out)["error"]
+
+
+def _gone():
+    raise FileNotFoundError("/proc/<pid>/status")
+
+
+def test_memory_reader_treats_a_vanished_process_as_a_missing_sample(monkeypatch):
+    monkeypatch.setattr(benchmark.PeakMemory, "_reader", lambda self: _gone)
+    with benchmark.PeakMemory(os.getpid()) as memory:
+        assert memory.current_mb() is None
+    assert memory.peak_mb is None
+
+
+def test_completed_run_writes_every_sweep_and_status(tmp_path, monkeypatch):
+    out = _run_main(tmp_path, monkeypatch, {})
+    benchmark.main()
+    status = _status(out)
+    assert status["state"] == "completed" and status["completed_sweeps"] == [1, 2]
+    for repeat in (1, 2):
+        record = json.loads((tmp_path / f"run_r{repeat}.json").read_text())
+        assert record["repeat_in_worker"] == repeat and "sweep_swap_mb" in record

@@ -164,8 +164,16 @@ class PeakMemory:
             return read
         return lambda: None
 
+    def _read_safely(self):
+        # The worker may have exited (a failed sweep): a missing process is a missing sample, never an
+        # exception that would replace the worker's own error (ChatGPT review on PR #42).
+        try:
+            return self._read()
+        except (OSError, ValueError):
+            return None
+
     def current_mb(self) -> float | None:
-        value = self._read()
+        value = self._read_safely()
         return None if value is None else value / 2**20
 
     @property
@@ -179,7 +187,7 @@ class PeakMemory:
         return {"start": mb(self.swap_start), "peak": mb(self.swap_peak)}
 
     def _sample(self):
-        value = self._read()
+        value = self._read_safely()
         if value is not None:
             self.peak = value if self.peak is None else max(self.peak, value)
         try:
@@ -446,6 +454,9 @@ def main():
         julia_project=paths.project,
         **worker_startup_options(EngineWorker, os.environ.get(STARTUP_TIMEOUT_ENV)),
     )
+    status = {"state": "starting", "completed_sweeps": [], "repeats": args.repeats, "commit": commit}
+    write_status(args, status)
+    phase = "startup"
     try:
         started = time.perf_counter()
         worker.ensure_started()
@@ -459,6 +470,7 @@ def main():
         warm = None if positions is None else [positions[k] for k in picks]
         # The warm-up is measured separately from the sweep (process footprint and machine swap), so a
         # warm-up that already exhausts memory is visible and not hidden behind the sweep's numbers.
+        phase = "warmup"
         warm_memory = PeakMemory(worker._process.pid)
         warm_before_mb = warm_memory.current_mb()
         with warm_memory:
@@ -469,32 +481,67 @@ def main():
             "swap_mb": warm_memory.swap_mb,
             "frequencies_hz": [float(freqs[k]) for k in picks],
         }
-        sweeps = []
-        for repeat in range(args.repeats):
+        # Saved right after the phase: a failure in a later sweep keeps the warm-up diagnosis.
+        status.update(state="warmup_done", startup_s=startup_s, warmup_s=warmup_s, warmup_memory=warmup_memory)
+        write_status(args, status)
+        for repeat in range(1, args.repeats + 1):
+            phase = f"sweep {repeat}"
             memory = PeakMemory(worker._process.pid)
             before_mb = memory.current_mb()
             with memory:
-                wall_s, rows = submit(worker, build(freqs, positions), scratch / f"sweep_{repeat + 1}.json")
-            sweeps.append((wall_s, rows, before_mb, memory.peak_mb, memory.swap_mb))
+                wall_s, rows = submit(worker, build(freqs, positions), scratch / f"sweep_{repeat}.json")
+            # Saved before the next sweep and before the worker is stopped, so a later failure or a
+            # teardown timeout keeps every finished sweep (as in PR #41).
+            write_run(
+                run_path(args, repeat),
+                args,
+                commit,
+                startup_s,
+                warmup_s,
+                repeat,
+                wall_s,
+                rows,
+                before_mb,
+                memory.peak_mb,
+                warmup_memory=warmup_memory,
+                sweep_swap_mb=memory.swap_mb,
+            )
+            status["completed_sweeps"].append(repeat)
+            status["state"] = "sweeping"
+            write_status(args, status)
+    except BaseException as exc:
+        # The run stays recognisably incomplete: failed phase and error next to the finished sweeps.
+        status.update(state="failed", failed_phase=phase, error=f"{type(exc).__name__}: {exc}")
+        try:
+            write_status(args, status)
+        except OSError:
+            pass
+        raise
     finally:
         worker.terminate()
+    status["state"] = "completed"
+    write_status(args, status)
 
-    for repeat, (wall_s, rows, before_mb, peak_mb, swap_mb) in enumerate(sweeps, start=1):
-        out = args.out if args.repeats == 1 else args.out.with_name(f"{args.out.stem}_r{repeat}.json")
-        write_run(
-            out,
-            args,
-            commit,
-            startup_s,
-            warmup_s,
-            repeat,
-            wall_s,
-            rows,
-            before_mb,
-            peak_mb,
-            warmup_memory=warmup_memory,
-            sweep_swap_mb=swap_mb,
-        )
+
+def run_path(args, repeat):
+    """Result JSON of sweep `repeat`: --out itself for one sweep, <out>_r<i>.json otherwise."""
+    return args.out if args.repeats == 1 else args.out.with_name(f"{args.out.stem}_r{repeat}.json")
+
+
+def status_path(args):
+    """Run status next to the results: state, failed phase, finished sweeps, warm-up diagnosis."""
+    return args.out.with_name(f"{args.out.stem}.status.json")
+
+
+def write_json_atomic(path: Path, record):
+    """A reader never sees a half-written file, and an interrupted write leaves the old one."""
+    partial = path.with_name(path.name + ".partial")
+    partial.write_text(json.dumps(record))
+    os.replace(partial, path)
+
+
+def write_status(args, status):
+    write_json_atomic(status_path(args), status)
 
 
 def write_run(
@@ -557,7 +604,7 @@ def write_run(
         "outputs": outputs,
         "output_key_version": 2,
     }
-    out.write_text(json.dumps(record))
+    write_json_atomic(out, record)
     totals = {}
     for row in frequencies:
         for key, value in row["timings"].items():

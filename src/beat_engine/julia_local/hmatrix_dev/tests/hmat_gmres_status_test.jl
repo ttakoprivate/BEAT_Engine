@@ -56,6 +56,21 @@ true_residual(A, X, B, c) = norm(B[:, c] - A * X[:, c]) / norm(B[:, c])
         end
     end
 
+    # Singular projected system in one column (ChatGPT review on PR #42): column 2 has no solution
+    # (A b = 0, zero Hessenberg diagonal), column 1 an exact one. The breakdown used to throw
+    # SingularException for the whole batch; now column 1 is solved, column 2 reported unsolved with its
+    # true residual and iterate, which is what the callers' FmmNotConvergedError path needs.
+    As = ComplexF64[1 0; 0 0]
+    for (batch, maxiter) in ((8, 4), (1, 4), (8, 300))
+        X, s = _hmat_batched_gmres(V -> As * V, identity, ComplexF64[1 0; 0 1]; rtol=1e-9, maxiter=maxiter,
+                                   batch=batch)
+        @test s[1].solved && s[1].residual <= 1e-9 && X[:, 1] ≈ ComplexF64[1, 0]
+        @test !s[2].solved && isapprox(s[2].residual, 1.0; atol=1e-12) && iszero(X[:, 2])
+        @test s[2].iterations <= maxiter
+    end
+    X, s = _hmat_batched_gmres(V -> As * V, identity, ComplexF64[1; 0;;]; rtol=1e-9, maxiter=4)
+    @test s[1].solved && s[1].residual == 0 && X[:, 1] == ComplexF64[1, 0]
+
     # Non-finite operator output: the column stops and is unsolved (no NaN reported as converged).
     X, s = _hmat_batched_gmres(V -> fill(ComplexF64(NaN), size(V)), identity, R[:, 1:2]; rtol=1e-8, maxiter=50)
     @test all(!st.solved for st in s)
