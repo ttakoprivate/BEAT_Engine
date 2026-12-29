@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-my90dl3s-jusjd7r95m8",
-    "acquired_at": "2026-12-29T17:57:19.000Z",
-    "expires_at": "2026-12-29T19:27:19.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 102
   },
   "last_completed_run": {
-    "id": "work-my8ydcso-1uvvj3q95nah",
-    "started_at": "2026-12-29T17:01:09.000Z",
-    "completed_at": "2026-12-29T17:03:23Z",
-    "status": "verified_empty_output_and_bound_fixes_zero_reference_regression_pending",
+    "id": "work-my90dl3s-jusjd7r95m8",
+    "started_at": "2026-12-29T17:57:19.000Z",
+    "completed_at": "2026-12-29T17:59:24Z",
+    "status": "approved_measurement_kit",
     "source_commit": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -53,7 +53,7 @@
       "40": "15ffb5276e5b6685bd5467a6b8e84d4adae70bdc",
       "41": "7da51284d32752517138d080b5a59c9981a4bdab",
       "42": "73bfede0936879afa97033099b53ac536f7c3cf2",
-      "43": "1f391ff803874a155b5adddee607dc931186f5bc",
+      "43": "10cbf17fa0c34f81342cfb6a7d7fa6c899016da8",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
       "claude/upstream-beat-0.15.0": "572829830833f94635387231c0b3a300f7dc50aa",
@@ -61,25 +61,25 @@
       "BumelantPZA/beat-metal-experimental": "018f15022ddbf6281fa22dad127b379aeb6fda7d",
       "claude/step6-hmatrix-metal": "73bfede0936879afa97033099b53ac536f7c3cf2",
       "claude/spill-write-and-harness-fixes": "7da51284d32752517138d080b5a59c9981a4bdab",
-      "claude/bme-15khz-float64-kit": "1f391ff803874a155b5adddee607dc931186f5bc"
+      "claude/bme-15khz-float64-kit": "10cbf17fa0c34f81342cfb6a7d7fa6c899016da8"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
         "pr": 43,
-        "commit": "1f391ff803874a155b5adddee607dc931186f5bc",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/43#pullrequestreview-6548396313"
+        "commit": "10cbf17fa0c34f81342cfb6a7d7fa6c899016da8",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/43#pullrequestreview-6549130632"
       }
     ],
-    "evidence": "Verified both previous false passes fixed. Nonempty all-zero outputs now override correct row PASS or OPEN with FAIL. Compared 13 cases on parent and head, 26 exit codes; 366 Python tests passed, one skipped.",
+    "evidence": "Verified fix for all-zero references and preservation of empty-data failures. 22/22 CLI checks across parent and head; 368 Python tests passed, one skipped. Measurement kit review approved.",
     "pending": [
       "PR38 awaits real h343 Metal results and required macOS evidence.",
       "Issue 12 awaits owner VACS sample.",
       "PR41 macOS Float32 parity failure still needs output/index identification and macOS Float64 reference; Metal CI cancelled.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
       "PR42: strict pointwise replay target, CPU CI failures and real hardware qualification remain open.",
-      "PR43: count sampled points including reference zeros to preserve PASS/OPEN for nonempty all-zero outputs; field measurement pending."
+      "PR43: kit approved. Real 15 kHz h343 comparison against CPU Float64 and owner merge pending; Windows Julia CI EBUSY."
     ],
     "continuation": "Respond to new changes or owner evidence; do not repeat already reported findings."
   },
