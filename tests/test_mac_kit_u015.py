@@ -45,7 +45,8 @@ def test_empty_outputs_and_empty_rows_fail(tmp_path, monkeypatch, capsys):
 def test_requested_output_missing_from_both_runs_fails(tmp_path, monkeypatch, capsys):
     runs = {KEY: wire([1, 2], [1, 2], ["L"])}
     request = {
-        "outputs": [{"id": "polar", "quantity": "exterior_pressure"}, {"id": "near", "quantity": "exterior_pressure"}]
+        "excitation_port_ids": ["L"],
+        "outputs": [{"id": "polar", "quantity": "exterior_pressure"}, {"id": "near", "quantity": "exterior_pressure"}],
     }
     code, out = verdict(tmp_path, monkeypatch, capsys, runs, runs, request)
     assert code == 1 and "exterior_pressure:near" in out
@@ -61,3 +62,34 @@ def test_reports_each_excitation_and_zero_reference_errors(tmp_path, monkeypatch
     assert code == 1 and len(lines) == 2
     assert "[L]" in lines[0] and "points 1 + 1 zero refs" in lines[0] and "1.000e-03" in lines[0] and "ok" in lines[0]
     assert "[R]" in lines[1] and "1.414e+00" in lines[1] and "FAIL" in lines[1]
+
+
+def test_output_without_any_row_fails(tmp_path, monkeypatch, capsys):
+    # Review of PR #38 (Mac kit 75, 2nd round): shape [0, 1] passed.
+    empty = {KEY: ["", [0, 1]]}
+    code, out = verdict(tmp_path, monkeypatch, capsys, empty, empty)
+    assert code == 1 and "no row" in out
+
+
+def test_excitation_missing_from_both_runs_fails(tmp_path, monkeypatch, capsys):
+    runs = {KEY: wire([1, 2], [1, 2], ["L"])}
+    request = {"excitation_port_ids": ["L", "R"], "outputs": [{"id": "polar", "quantity": "exterior_pressure"}]}
+    code, out = verdict(tmp_path, monkeypatch, capsys, runs, runs, request)
+    assert code == 1 and "the request asks for ['L', 'R']" in out
+    both = {KEY: wire([1, 2, 3, 4], [2, 2], ["L", "R"])}
+    assert verdict(tmp_path, monkeypatch, capsys, both, both, request)[0] == 0
+
+
+def test_requested_output_missing_at_one_frequency_fails(tmp_path, monkeypatch, capsys):
+    other = "exterior_pressure:near@0:20000.0"
+    runs = {
+        KEY: wire([1, 2], [1, 2], ["L"]),
+        other: wire([1, 2], [1, 2], ["L"]),
+        "exterior_pressure:polar@1:10000.0": wire([1, 2], [1, 2], ["L"]),
+    }
+    request = {
+        "excitation_port_ids": ["L"],
+        "outputs": [{"id": "polar", "quantity": "exterior_pressure"}, {"id": "near", "quantity": "exterior_pressure"}],
+    }
+    code, out = verdict(tmp_path, monkeypatch, capsys, runs, runs, request)
+    assert code == 1 and "exterior_pressure:near missing at 1:10000.0" in out

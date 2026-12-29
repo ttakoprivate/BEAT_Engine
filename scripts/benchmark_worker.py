@@ -165,12 +165,36 @@ def source_request(mesh: Path, backend: str, frequencies, scale: float, tag: int
     }
 
 
-def _sweep_row(original, frequency):
-    """Index of `frequency` in the request's own sweep (exact, or within Float32 rounding)."""
-    for index, value in enumerate(original):
-        if math.isclose(float(value), float(frequency), rel_tol=2e-6, abs_tol=1e-5):
-            return index
-    return None
+def _sweep_rows(original, sweep, frequencies, output_id):
+    """Weight rows of `sweep` (one per frequency of `original`) for `frequencies`.
+
+    The unchanged sweep keeps its positions. Otherwise each frequency is matched exactly first,
+    then within Float32 rounding; it must lead to one weight row, else it is refused (PR #38
+    review: a first match within tolerance picked the row of a neighbouring frequency).
+    """
+    if [float(f) for f in frequencies] == [float(f) for f in original]:
+        return list(sweep)
+    rows = []
+    for frequency in frequencies:
+        exact = [i for i, value in enumerate(original) if float(value) == float(frequency)]
+        near = exact or [
+            i
+            for i, value in enumerate(original)
+            if math.isclose(float(value), float(frequency), rel_tol=2e-6, abs_tol=1e-5)
+        ]
+        if not near:
+            raise ValueError(
+                f"output {output_id!r} has per-frequency excitation weights, but {frequency} Hz "
+                "is not in the request's own sweep"
+            )
+        candidates = {json.dumps(sweep[i], sort_keys=True) for i in near}
+        if len(candidates) != 1:
+            raise ValueError(
+                f"output {output_id!r}: {frequency} Hz matches sweep positions {near} with different "
+                "excitation weights; run the request's full sweep instead"
+            )
+        rows.append(sweep[near[0]])
+    return rows
 
 
 def system_request(path: Path, backend: str, precision: str, frequencies):
@@ -189,14 +213,7 @@ def system_request(path: Path, backend: str, precision: str, frequencies):
             continue
         if len(sweep) != len(original):
             raise ValueError(f"output {output.get('id')!r}: excitation_weights_sweep does not match frequencies_hz")
-        rows = [_sweep_row(original, f) for f in frequencies]
-        missing = [f for f, row in zip(frequencies, rows) if row is None]
-        if missing:
-            raise ValueError(
-                f"output {output.get('id')!r} has per-frequency excitation weights, but {missing} Hz "
-                "is not in the request's own sweep"
-            )
-        options["excitation_weights_sweep"] = [sweep[row] for row in rows]
+        options["excitation_weights_sweep"] = _sweep_rows(original, sweep, frequencies, output.get("id"))
     request["frequencies_hz"] = frequencies
     request.setdefault("solver_options", {}).update({"bem_backend": backend, "precision": precision})
     return request

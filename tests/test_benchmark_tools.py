@@ -520,3 +520,32 @@ def test_system_request_selects_the_sweep_weights_of_each_frequency(tmp_path, fr
 def test_system_request_refuses_a_frequency_without_sweep_weights(tmp_path):
     with pytest.raises(ValueError, match="not in the request's own sweep"):
         benchmark.system_request(weighted_request(tmp_path), "cpu", "float64", [15000.0])
+
+
+def neighbour_request(tmp_path, frequencies):
+    request = {
+        "frequencies_hz": frequencies,
+        "outputs": [
+            {"id": "polar", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": [[1], [-1]]}}
+        ],
+    }
+    path = tmp_path / "near.json"
+    path.write_text(json.dumps(request))
+    return path
+
+
+def test_system_request_matches_exactly_before_tolerance(tmp_path):
+    # Review of PR #38 (2nd round): 20000 Hz took the row of 19999.99 Hz.
+    path = neighbour_request(tmp_path, [19999.99, 20000.0])
+    rows = benchmark.system_request(path, "cpu", "float32", [20000.0])["outputs"][0]["options"]
+    assert rows["excitation_weights_sweep"] == [[-1]]
+    with pytest.raises(ValueError, match="different excitation weights"):
+        benchmark.system_request(path, "cpu", "float32", [19999.995])  # both within Float32 rounding
+
+
+def test_system_request_keeps_positions_of_the_unchanged_sweep(tmp_path):
+    path = neighbour_request(tmp_path, [20000.0, 20000.0])
+    request = benchmark.system_request(path, "cpu", "float32", [20000.0, 20000.0])
+    assert request["outputs"][0]["options"]["excitation_weights_sweep"] == [[1], [-1]]
+    with pytest.raises(ValueError, match="different excitation weights"):
+        benchmark.system_request(path, "cpu", "float32", [20000.0])

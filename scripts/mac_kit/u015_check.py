@@ -56,6 +56,28 @@ def requested_outputs(request):
     return {f"{o['quantity']}:{o['id']}" for o in request.get("outputs", [])}
 
 
+def request_coverage(request, outputs):
+    """Every requested output at every frequency slot of the runs, with the requested excitation
+    ports on an excitation axis (identical omissions in both runs must not pass, PR #38 review)."""
+    ok = True
+    slots = {key.split("@", 1)[1] for key in outputs}
+    ports = sorted(request.get("excitation_port_ids") or [])
+    for name in sorted(requested_outputs(request)):
+        for slot in sorted(slots):
+            entry = outputs.get(f"{name}@{slot}")
+            if entry is None:
+                print(f"FAIL: requested output {name} missing at {slot}")
+                ok = False
+                continue
+            axes = (entry[2] if len(entry) > 2 and isinstance(entry[2], dict) else {}).get("axes") or []
+            if axes[:1] == ["excitation"]:
+                got = sorted(entry[2].get("excitation_port_ids") or [])
+                if got != ports:
+                    print(f"FAIL: {name}@{slot} has excitation ports {got}, the request asks for {ports}")
+                    ok = False
+    return ok
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("reference", type=Path)
@@ -72,13 +94,13 @@ def main():
         return 1
     ok = True
     if a.request is not None:
-        present = {key.split("@", 1)[0] for key in ref["outputs"]}
-        missing = sorted(requested_outputs(json.loads(a.request.read_text())) - present)
-        if missing:
-            print(f"FAIL: requested outputs not in the runs: {', '.join(missing)}")
-            ok = False
+        ok &= request_coverage(json.loads(a.request.read_text()), ref["outputs"])
     for key in sorted(ref["outputs"]):
-        for label, v, r, verified in rows_of(key, cand["outputs"][key], ref["outputs"][key]):
+        rows = list(rows_of(key, cand["outputs"][key], ref["outputs"][key]))
+        if not rows:
+            print(f"{key}: FAIL (no row)")
+            ok = False
+        for label, v, r, verified in rows:
             near, deep, rel, zero, compared = judge(v, r)
             row_ok = compared > 0 and near <= 0.1 and deep <= 1.0 and rel <= a.complex_bound
             ok &= row_ok
