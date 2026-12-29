@@ -256,7 +256,7 @@ def test_coil_current_with_several_transducers(tmp_path):
 def test_runner_passes_the_summary_exit_code(tmp_path, failed, bound, expected):
     full(tmp_path)
     (tmp_path / "h343_request.json").write_text(json.dumps(REQUEST))
-    script = (ROOT / "scripts" / "mac_kit" / "73_step6_hmatrix_h343.sh").read_text()
+    script = (ROOT / "scripts" / "mac_kit" / "73_step6_hmatrix_h343.sh").read_text(encoding="utf-8")
     tail = script[script.index('echo "--- összegzés') :]
     wt = tmp_path / "wt"
     (wt / "scripts").mkdir(parents=True)
