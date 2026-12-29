@@ -788,6 +788,9 @@ mutable struct SplitRefinedLU
     # partition of the unknowns by physical kind for the componentwise bound (issue #25 d), set by
     # the coupled build; `nothing` = one block
     unknown_blocks::Union{Nothing,Vector{UnitRange{Int}}}
+    # library that computed the Float32 factor ("blas", "accelerate", "metal", or "cuda" for a
+    # device-held factor); "none" when no Float32 factorization ran. Reported as `dense_lu_library`.
+    factor_library::String
 end
 
 _split_componentwise_tolerance(n) = _dense_componentwise_enabled() ? _dense_componentwise_tolerance(n) : NaN
@@ -807,7 +810,7 @@ function SplitRefinedLU(matrix::SplitDenseMatrix)
     store, spill_path = isnothing(spill_directory) ? (matrix.hi, nothing) : _split_spill(matrix.hi, spill_directory)
     refined = SplitRefinedLU(matrix, store, matrix_norm, nothing, nothing, 0, 0, nothing, NaN, NaN,
                              _split_componentwise_tolerance(n), Float64[], Bool[], zeros(0, 0), nothing, nothing, spill_path, nothing, nothing, 0,
-                             nothing)
+                             nothing, "none")
     if matrix.overflow
         _split_fall_back!(refined, "an entry is outside the Float32 range")
         return refined
@@ -816,7 +819,7 @@ function SplitRefinedLU(matrix::SplitDenseMatrix)
     # and `hi` stays as the residual store (16 n²).
     working = isnothing(spill_path) ? copy(matrix.hi) : matrix.hi
     isnothing(spill_path) || (matrix.hi = Matrix{ComplexF32}(undef, 0, 0))
-    candidate = dense_lu!(working; check=false, refined=true)
+    candidate, refined.factor_library = dense_lu_with_library!(working; check=false, refined=true)
     if issuccess(candidate) && all(isfinite, candidate.factors)
         refined.factor = candidate
     else
@@ -842,7 +845,7 @@ function SplitRefinedLU(matrix::SplitDenseMatrix, device_solve::Function, releas
     isnothing(spill_path) || (matrix.hi = Matrix{ComplexF32}(undef, 0, 0))
     return SplitRefinedLU(matrix, store, matrix_norm, nothing, nothing, 0, 0, nothing, NaN, NaN,
                           _split_componentwise_tolerance(n), Float64[], Bool[], zeros(0, 0), nothing, nothing,
-                          spill_path, device_solve, release_device, 0, nothing)
+                          spill_path, device_solve, release_device, 0, nothing, "cuda")
 end
 
 """Free a device-held factor (no-op for host factors)."""

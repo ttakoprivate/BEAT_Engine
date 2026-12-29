@@ -178,3 +178,36 @@ end
         end
     end
 end
+
+@testset "dense_lu_library names the factor's actual origin (#44 review)" begin
+    rng = MersenneTwister(441)
+    SDm = BeatEngineCoupledCondensed
+    diag_of(f) = SDm._dense_solver_diagnostics((; factorization=f))
+    n = 60
+    matrix = randn(rng, ComplexF64, n, n) ./ sqrt(n) + 2I
+    calls = Ref(0)
+    with_metal_lu(mdl_lapack_standin(calls)) do
+        d = diag_of(SDm.RefinedDenseLU(copy(matrix)))
+        @test calls[] == 1
+        @test d["dense_lu_library"] == "metal" && d["dense_lu_library_configured"] == "metal"
+        # Float32 range exceeded: no Float32 factor ran, the GPU was not called.
+        huge = copy(matrix); huge[1, 1] = 2.0^130
+        refined = @test_logs (:warn, r"outside the Float32 range") SDm.RefinedDenseLU(huge)
+        d = diag_of(refined)
+        @test calls[] == 1
+        @test d["dense_solver"] == "lu_float64_fallback"
+        @test d["dense_lu_library"] == "none" && d["dense_lu_library_configured"] == "metal"
+        # Device-held factor (CUDA path): its origin, not the configured host library.
+        A32 = ComplexF32.(matrix)
+        host = SDm.SplitDenseMatrix(n, Int[], Int[])
+        copyto!(host.hi, A32)
+        device_factor = lu(copy(A32))
+        split = SDm.SplitRefinedLU(host, x -> ComplexF64.(device_factor \ x), () -> nothing)
+        d = diag_of(split)
+        @test calls[] == 1
+        @test d["dense_lu_library"] == "cuda" && d["dense_lu_library_configured"] == "metal"
+    end
+    withenv("BLAB_DENSE_LU_LIBRARY" => nothing) do
+        @test diag_of(SDm.RefinedDenseLU(copy(matrix)))["dense_lu_library"] == "blas"
+    end
+end

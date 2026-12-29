@@ -167,13 +167,24 @@ calls may use the `metal` library.
 """
 dense_lu!(A::AbstractMatrix; check::Bool=true, refined::Bool=false) = lu!(A; check=check)
 
-function dense_lu!(A::Matrix{T}; check::Bool=true, refined::Bool=false) where {T<:Union{Float32,Float64,ComplexF32,ComplexF64}}
+dense_lu!(A::Matrix{<:Union{Float32,Float64,ComplexF32,ComplexF64}}; check::Bool=true, refined::Bool=false) =
+    first(dense_lu_with_library!(A; check=check, refined=refined))
+
+"""
+    dense_lu_with_library!(A; check=true, refined=false) -> (LU, library)
+
+`dense_lu!` that also returns the library that computed the factor (`"blas"`, `"accelerate"` or
+`"metal"`), for diagnostics that must name the factor's actual origin (#44 review).
+"""
+dense_lu_with_library!(A::AbstractMatrix; check::Bool=true, refined::Bool=false) = (lu!(A; check=check), "blas")
+
+function dense_lu_with_library!(A::Matrix{T}; check::Bool=true, refined::Bool=false) where {T<:Union{Float32,Float64,ComplexF32,ComplexF64}}
     if refined && T === ComplexF32 && size(A, 1) != size(A, 2) && _dense_lu_library_setting() == "metal"
-        return lu!(A; check=check)   # the GPU factor is square only: rectangular stays on LAPACK
+        return lu!(A; check=check), "blas"   # the GPU factor is square only: rectangular stays on LAPACK
     end
     library = dense_lu_library(T; refined=refined)
-    library == "metal" && return _metal_dense_lu!(A, check)
-    library == "accelerate" || return lu!(A; check=check)
+    library == "metal" && return _metal_dense_lu!(A, check), "metal"
+    library == "accelerate" || return lu!(A; check=check), "blas"
     symbol = _accelerate_getrf(T)
     m, n = size(A)
     ipiv = Vector{Int64}(undef, min(m, n))
@@ -183,5 +194,5 @@ function dense_lu!(A::Matrix{T}; check::Bool=true, refined::Bool=false) where {T
     info[] < 0 && throw(ArgumentError("Accelerate getrf: invalid argument $(-info[])"))
     factorization = LinearAlgebra.LU{T,Matrix{T},Vector{Int64}}(A, ipiv, LinearAlgebra.BlasInt(info[]))
     check && LinearAlgebra.checknonsingular(info[])
-    return factorization
+    return factorization, "accelerate"
 end

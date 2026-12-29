@@ -1852,7 +1852,7 @@ end
 
 include(joinpath(@__DIR__, "BeatEngineFieldGradient.jl"))
 include(joinpath(@__DIR__, "BeatEngineDenseLu.jl"))
-export dense_lu!, dense_lu_library, dense_lu_library_diagnostic, register_metal_dense_lu!
+export dense_lu!, dense_lu_with_library!, dense_lu_library, dense_lu_library_diagnostic, register_metal_dense_lu!
 include(joinpath(@__DIR__, "BeatEngineDenseSolve.jl"))
 include(joinpath(@__DIR__, "BeatEngineSweepOverlap.jl"))
 include(joinpath(@__DIR__, "BeatEngineCpu.jl"))

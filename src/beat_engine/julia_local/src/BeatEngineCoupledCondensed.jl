@@ -246,16 +246,19 @@ mutable struct RefinedDenseLU
     field_input_bounds::Union{Nothing,NamedTuple}   # set by the coupled solve, see _store_field_input_bounds!
     fallback_refinement_steps::Int     # most Float64 refinement steps after the fallback (any solve)
     unknown_blocks::Union{Nothing,Vector{UnitRange{Int}}}   # see SplitRefinedLU
+    # library that computed the Float32 factor ("blas", "accelerate", "metal"); "none" when no
+    # Float32 factorization ran (Float32 range exceeded). Reported as `dense_lu_library`.
+    factor_library::String
 end
 
 function RefinedDenseLU(matrix::Matrix{ComplexF64})
     all(isfinite, matrix) || throw(ArgumentError("dense coupled matrix has non-finite entries"))
     tolerance = _dense_componentwise_enabled() ? _dense_componentwise_tolerance(size(matrix, 1)) : NaN
-    refined = RefinedDenseLU(matrix, opnorm(matrix, Inf), nothing, nothing, 0, nothing, NaN, NaN, tolerance, Float64[], Bool[], zeros(0, 0), nothing, nothing, 0, nothing)
+    refined = RefinedDenseLU(matrix, opnorm(matrix, Inf), nothing, nothing, 0, nothing, NaN, NaN, tolerance, Float64[], Bool[], zeros(0, 0), nothing, nothing, 0, nothing, "none")
     if maximum(abs, matrix; init=0.0) > floatmax(Float32)
         _dense_fall_back!(refined, "an entry is outside the Float32 range")
     else
-        candidate = dense_lu!(ComplexF32.(matrix); check=false, refined=true)
+        candidate, refined.factor_library = dense_lu_with_library!(ComplexF32.(matrix); check=false, refined=true)
         if issuccess(candidate) && all(isfinite, candidate.factors)
             refined.factor = candidate
         else
@@ -959,7 +962,8 @@ function _dense_solver_diagnostics(system)
             "dense_split_border_rows" => length(factorization.matrix.border_rows),
             "dense_split_stray_entries" => length(factorization.matrix.stray),
             "dense_spill" => !isnothing(factorization.spill_path),
-            "dense_lu_library" => dense_lu_library_diagnostic(ComplexF32; refined=true),
+            "dense_lu_library" => factorization.factor_library,
+            "dense_lu_library_configured" => dense_lu_library_diagnostic(ComplexF32; refined=true),
         )
     end
     if factorization isa RefinedDenseLU
@@ -970,7 +974,8 @@ function _dense_solver_diagnostics(system)
             "dense_refinement_backward_error" => isnan(factorization.backward_error) ? nothing : factorization.backward_error,
             _componentwise_diagnostics(factorization)...,
             _estimate_diagnostics(factorization)...,
-            "dense_lu_library" => dense_lu_library_diagnostic(ComplexF32; refined=true),
+            "dense_lu_library" => factorization.factor_library,
+            "dense_lu_library_configured" => dense_lu_library_diagnostic(ComplexF32; refined=true),
         )
     end
     kind = factorization isa LinearAlgebra.LU ? "lu_" * lowercase(string(real(eltype(factorization)))) : nothing
