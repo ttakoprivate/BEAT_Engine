@@ -13,7 +13,11 @@
 # (formátum: bme15k_check.py fejléce), add meg őket: CAND_BME=... CAND_STOCK=... ./76_bme15k_float64_h343.sh;
 # ekkor a kimenet a két jelölt eltérésének helyén mindkettő hibáját is mutatja a Float64-hez képest.
 # Más frekvencia: FREQ=2000 (a kérést mindig frissen rögzíti, így 2 kHz-hez sem kell külön kérés).
-# Kilépési kód: 0 minden jelölt megfelel, 3 lefutott, de van nem megfelelő jelölt, 1 futás- vagy bemeneti hiba.
+# A kontrollfutásnak minden sorban ténylegesen metal:float32-ként kell lefutnia (pl. BLAB_FORCE_FLOAT64 melletti
+# CPU-visszaesés bemeneti hiba). Bemelegítés csak a mért frekvencián (--warmup-frequencies), mert a kérés
+# gerjesztési súlysorai frekvenciánként vannak.
+# Kilépési kód: 0 minden jelölt megfelel, 2 nincs hibás, de van NYITOTT (hiba egzakt nulla referenciaponton,
+# abszolút korlát nincs), 3 van nem megfelelő jelölt, 1 futás- vagy bemeneti hiba.
 source "$(dirname "$0")/_common.sh"
 FREQ="${FREQ:-15000}"
 BRANCH=claude/bme-15khz-float64-kit
@@ -41,7 +45,7 @@ for BK in cpu metal; do "$PY" -m beat_engine instantiate --backend $BK --julia "
 for R in "ref64 cpu float64" "mf32 metal float32"; do set -- $R
   echo "--- $1 $FREQ Hz $(date +%H:%M)"
   "$PY" "$WT/scripts/benchmark_worker.py" --request "$RES/h343_request_$FREQ.json" --backend $2 --precision $3 \
-    --frequencies "$FREQ" --threads "$CORES" --label "bme15k $1" --out "$RES/${1}_$FREQ.json" > "$RES/${1}_$FREQ.log" 2>&1 \
+    --frequencies "$FREQ" --warmup-frequencies "$FREQ" --threads "$CORES" --label "bme15k $1" --out "$RES/${1}_$FREQ.json" > "$RES/${1}_$FREQ.log" 2>&1 \
     || { echo "HIBA $1 $FREQ"; tail -3 "$RES/${1}_$FREQ.log"; FAILED=1; }
 done
 
@@ -50,7 +54,7 @@ CANDS=("memory-fork-f32=$RES/mf32_$FREQ.json")
 [ -n "$CAND_BME" ] && CANDS+=("bme=$CAND_BME")
 [ -n "$CAND_STOCK" ] && CANDS+=("stock=$CAND_STOCK")
 VERDICT=0
-python3 "$WT/scripts/mac_kit/bme15k_check.py" "$RES/ref64_$FREQ.json" "${CANDS[@]}" --frequency "$FREQ" \
+python3 "$WT/scripts/mac_kit/bme15k_check.py" "$RES/ref64_$FREQ.json" "${CANDS[@]}" --role memory-fork-f32=metal:float32 --frequency "$FREQ" \
   > "$RES/check_$FREQ.txt" || VERDICT=$?
 cat "$RES/check_$FREQ.txt"
 git -C "$B" worktree remove --force "$WT"
