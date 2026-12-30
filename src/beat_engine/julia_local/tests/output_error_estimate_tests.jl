@@ -481,9 +481,12 @@ end
 @testset "REVIEW-22-04ab6ea P2: field error diagnostics run outside the field_s interval" begin
     # Section timing: dense_output_field_error_s must not be counted again in field_s.
     source = read(joinpath(@__DIR__, "..", "BeatEngineCompiledDriver.jl"), String)
-    branch_start = findfirst("elseif quantity == \"exterior_pressure\"", source)
+    # The coupled branch is the one right before the speaker-ROM branch; search backwards from
+    # it, since the exterior solve also has an `elseif quantity == "exterior_pressure"` (0.12.0).
+    branch_end = findfirst("elseif quantity in SPEAKER_ROM_QUANTITIES", source)
+    @test !isnothing(branch_end)
+    branch_start = findprev("elseif quantity == \"exterior_pressure\"", source, first(branch_end))
     @test !isnothing(branch_start)
-    branch_end = findnext("elseif quantity in SPEAKER_ROM_QUANTITIES", source, last(branch_start))
     branch = source[first(branch_start):first(branch_end)]
     opened = findall("field_started = time_ns()", branch)
     closed = findall("field_s += (time_ns() - field_started) / 1.0e9", branch)

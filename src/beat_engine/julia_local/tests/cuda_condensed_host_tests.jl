@@ -270,6 +270,14 @@ end
                 @test path.maxrel < CUDA_HOST_PATH_TOLERANCE
                 @test device64.maxrel < CUDA_HOST_FLOAT64_TOLERANCE
                 @test host64.maxrel < CUDA_HOST_FLOAT64_TOLERANCE
+                if name == :interface_flux
+                    # From PR #38: both paths reconstruct the flux in Float32 in another operation
+                    # order, so the difference is Float32 rounding of its largest entry, amplified at
+                    # smaller ones (Linux x86-64 2.7e-7 scaled, macOS arm64 CI 1.37e-5 pointwise).
+                    @test maximum(abs.(value .- reference_value)) / maximum(abs, reference_value) < 1e-5
+                else
+                    @test path.maxrel < 1e-5                    # the other outputs stay at the former bound
+                end
             end
             before = FakeCondensedCuda.freed[]               # solves free their own device vectors
             release_condensed_coupled_system!(system)

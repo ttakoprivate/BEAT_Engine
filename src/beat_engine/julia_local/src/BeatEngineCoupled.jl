@@ -34,6 +34,9 @@ export VolumeMesh,
     assemble_fem_matrices,
     blend_fem_mass_matrix,
     assemble_fem_dynamic_stiffness,
+    coupled_fem_dynamic_stiffness,
+    coupled_fem_operator_blocks,
+    coupled_fem_operator_coefficients,
     assemble_boundary_mass_matrix,
     assemble_boundary_tangential_stiffness,
     prepare_thermoviscous_operator,
@@ -41,6 +44,15 @@ export VolumeMesh,
     thermoviscous_coefficients,
     add_thermoviscous_terms,
     thermoviscous_diagnostics,
+    RegionMaterial,
+    parse_region_material,
+    region_material_wire,
+    is_porous,
+    equivalent_fluid_properties,
+    RegionFemOperator,
+    prepare_region_fem_operator,
+    assemble_region_fem_operator,
+    region_material_diagnostics,
     miki_rigid_backed_surface_admittance,
     assemble_prescribed_velocity_load,
     sealed_cavity_modes,
@@ -712,6 +724,7 @@ end
 
 include("BeatEngineThermoviscous.jl")
 include("BeatEngineSplitDense.jl")
+include("BeatEngineMaterials.jl")
 
 function assemble_prescribed_velocity_load(
     mesh::VolumeMesh{T},
@@ -1123,6 +1136,54 @@ function assemble_transducer_operators(
     )
 end
 
+"""
+    coupled_fem_dynamic_stiffness(prepared, omega, sound_speed, density)
+
+The coupled cache's FEM volume operator at `omega`: the air operator `K - k^2 M` (with per-vertex
+bulk loss) for air-only caches, or `sum_r a_r K_r + b_r M_r` on the same pattern when the cache
+holds per-region materials. Both are the rho0-normalized Helmholtz form, so the interface flux,
+moving-boundary and transducer blocks keep `neumann_scale(rho0, omega)` (docs/Porous Materials.md).
+"""
+function coupled_fem_dynamic_stiffness(prepared, omega, sound_speed, density)
+    isnothing(prepared.region_operator) || return assemble_region_fem_operator(
+        prepared.region_operator, omega, density, sound_speed)
+    return assemble_fem_dynamic_stiffness(
+        prepared.stiffness,
+        prepared.mass,
+        omega / sound_speed;
+        bulk_loss_mass=prepared.bulk_loss_mass,
+    )
+end
+
+"""
+    coupled_fem_operator_blocks(operator::RegionFemOperator)
+
+Frequency-invariant sparse blocks `K_r, M_r` per region (all on the shared air pattern), in the
+order of `coupled_fem_operator_coefficients`. The device monolithic path caches one scatter block
+each when the coupled cache holds per-region materials; `sum_i c_i B_i` is
+`assemble_region_fem_operator`. Air-only caches keep the separate `K`, `M`, `D_eta M` blocks.
+"""
+function coupled_fem_operator_blocks(operator::RegionFemOperator)
+    block(values) = SparseMatrixCSC(operator.order, operator.order, copy(operator.colptr), copy(operator.rowval), copy(values))
+    return [block(values) for (stiffness, mass) in zip(operator.stiffness_values, operator.mass_values)
+            for values in (stiffness, mass)]
+end
+
+"""
+    coupled_fem_operator_coefficients(operator::RegionFemOperator, omega, sound_speed, density)
+
+Complex coefficients of `coupled_fem_operator_blocks` at `omega`: the per-region `a_r, b_r` of
+`region_operator_coefficients` (docs/Porous Materials.md).
+"""
+function coupled_fem_operator_coefficients(operator::RegionFemOperator{T}, omega, sound_speed, density) where {T}
+    coefficients = Complex{T}[]
+    for material in operator.materials
+        region = region_operator_coefficients(material, T(omega), density, sound_speed)
+        push!(coefficients, Complex{T}(region.stiffness), Complex{T}(region.mass))
+    end
+    return coefficients
+end
+
 # Diagnostics retain the individual operators needed for replay/residual checks.
 """Sorted DP0 faces with a nonzero entry in any of the flux maps (columns of C that are ever used)."""
 function _coupled_active_flux_faces(dp0_count::Int, maps...)
@@ -1164,12 +1225,19 @@ function prepare_coupled_cache(
     bulk_loss_factor_by_vertex=zeros(T, length(fem_mesh.vertices)),
     wall_impedances=NamedTuple[],
     thermoviscous_walls=NamedTuple[],
+    fem_regions=nothing,
 ) where {T<:AbstractFloat}
     is_quadratic(fem_mesh) && error(
         "Quadratic tetrahedra are currently supported only by the pure interior FEM solve.",
     )
     bem_backend in (:cpu, :cuda, :rocm, :metal) ||
         error("Unsupported coupled BEM backend: $bem_backend. Expected :cpu, :cuda, :rocm, or :metal.")
+    # CPU forms the per-region operator on the host, CUDA scatters its blocks on the device.
+    isnothing(fem_regions) || bem_backend in BeatEngineCore.PER_REGION_MATERIAL_BACKENDS || error(
+        "Per-region FEM material operators (porous regions, region seams) are not supported on " *
+        "the $bem_backend backend in coupled solves; use the " *
+        "$(BeatEngineCore.per_region_material_backends_text()) backend.",
+    )
     resolve_coupled_bem_assembly(coupled_bem_assembly, bem_backend, false)
     normalized_symmetry = BeatEngineCore.normalized_symmetry_mode(symmetry_mode)
     validate_symmetry_fundamental_domain!(bem_mesh, normalized_symmetry)
@@ -1183,6 +1251,10 @@ function prepare_coupled_cache(
         "Per-region FEM bulk-loss factors must be finite and between 0 and 1.",
     )
     bulk_loss_mass = spdiagm(0 => T.(bulk_loss_factor_by_vertex)) * mass
+    # Requests with porous regions form sum_r a_r K_r + b_r M_r on the air pattern (coupled FEM
+    # mass is consistent); air-only requests keep `fem_regions === nothing` and the air operator.
+    region_operator = isnothing(fem_regions) ? nothing : prepare_region_fem_operator(
+        fem_mesh, fem_regions.tetrahedron_ranges, fem_regions.materials, stiffness, mass)
     wall_impedance_operators = [
         begin
             face_indices = findall(==(Int(spec.tag)), fem_mesh.boundary_physical_tags)
@@ -1199,6 +1271,13 @@ function prepare_coupled_cache(
         end
         for spec in wall_impedances
     ]
+    # One concrete element type with or without wall-impedance boundaries (the
+    # empty comprehension is a Vector{Any}), so both share the cache type and
+    # therefore one compiled call graph. Values are unchanged.
+    wall_impedance_operators = convert(
+        Vector{NamedTuple{(:matrix, :thickness_m, :flow_resistivity_pa_s_per_m2),Tuple{SparseMatrixCSC{T,Int},T,T}}},
+        wall_impedance_operators,
+    )
     thermoviscous_operator = prepare_thermoviscous_operator(
         fem_mesh, thermoviscous_walls; symmetry_mode=normalized_symmetry)
     fem_matrix_cache_s = (time_ns() - fem_matrix_started) / 1.0e9
@@ -1349,10 +1428,16 @@ function prepare_coupled_cache(
                              build_cuda_sparse_scatter_cache :
                              build_rocm_sparse_scatter_cache
         gamma = Int.(collect(retained_fem_vertices))
-        device_sparse_blocks = (
+        # The FEM volume operator as frequency-invariant blocks, scattered with per-frequency
+        # coefficients by `build_coupled_system`: the air K, M, D_eta M blocks for air-only caches
+        # (unchanged), the per-region K_r, M_r blocks when the cache holds per-region materials.
+        fem_operator_blocks = isnothing(region_operator) ? (
             stiffness=build_sparse_cache(stiffness),
             mass=build_sparse_cache(mass),
             bulk_loss_mass=build_sparse_cache(bulk_loss_mass),
+        ) : (fem_operator=[build_sparse_cache(block) for block in coupled_fem_operator_blocks(region_operator)],)
+        device_sparse_blocks = (
+            fem_operator_blocks...,
             wall_impedance=[
                 build_sparse_cache(operator.matrix)
                 for operator in wall_impedance_operators
@@ -1403,6 +1488,8 @@ function prepare_coupled_cache(
         mass=mass,
         bulk_loss_mass=bulk_loss_mass,
         bulk_loss_factor_by_vertex=T.(collect(bulk_loss_factor_by_vertex)),
+        fem_regions=fem_regions,
+        region_operator=region_operator,
         wall_impedance_operators=wall_impedance_operators,
         thermoviscous_operator=thermoviscous_operator,
         interface_operators=interface_operators,
@@ -1461,7 +1548,7 @@ function release_coupled_cache!(cache)
         release_rocm_burton_miller_identity_cache!(cache.device_identity_cache)
         BeatEngineCore.amdgpu_module().unsafe_free!(cache.device_bem_flux)
         for (name, sparse_cache) in pairs(cache.device_sparse_blocks)
-            if name in (:wall_impedance, :thermoviscous)
+            if name in (:fem_operator, :wall_impedance, :thermoviscous)
                 for wall_cache in sparse_cache
                     release_rocm_sparse_scatter_cache!(wall_cache)
                 end
@@ -1538,7 +1625,7 @@ function release_coupled_cache!(cache)
     cache.device_bem_flux === nothing || BeatEngineCore.cuda_module().unsafe_free!(cache.device_bem_flux)
     BeatEngineCore.release_cuda_bem_flux_cache!(cache.device_bem_flux_sparse)
     for (name, sparse_cache) in pairs(cache.device_sparse_blocks)
-        if name in (:wall_impedance, :thermoviscous)
+        if name in (:fem_operator, :wall_impedance, :thermoviscous)
             for wall_cache in sparse_cache
                 release_cuda_sparse_scatter_cache!(wall_cache)
             end
@@ -2278,6 +2365,7 @@ function build_coupled_system(
     coupled_bem_assembly::Symbol=:auto,
     coupled_bem_image_fusion::Bool=true,
     coupled_bem_max_registers::Int=0,
+    fem_regions=nothing,
 ) where {T<:AbstractFloat}
     assembly_mode = resolve_coupled_bem_assembly(coupled_bem_assembly, bem_backend, validation_diagnostics)
     (coupled_bem_max_registers == 0 || 32 <= coupled_bem_max_registers <= 255) ||
@@ -2323,6 +2411,7 @@ function build_coupled_system(
         ),
         wall_impedances=wall_impedances,
         thermoviscous_walls=thermoviscous_walls,
+        fem_regions=fem_regions,
     ) : cache
     prepared.bem_backend == bem_backend ||
         error("Coupled cache backend does not match requested BEM backend.")
@@ -2332,12 +2421,7 @@ function build_coupled_system(
         error("Coupled cache retained FEM vertices do not match the current moving surfaces.")
     omega = T(2pi) * frequency_hz
     wavenumber = omega / sound_speed
-    fem_system = assemble_fem_dynamic_stiffness(
-        prepared.stiffness,
-        prepared.mass,
-        wavenumber;
-        bulk_loss_mass=prepared.bulk_loss_mass,
-    )
+    fem_system = coupled_fem_dynamic_stiffness(prepared, omega, sound_speed, density)
     fem_system = add_thermoviscous_terms(
         fem_system, prepared.thermoviscous_operator, frequency_hz, sound_speed, density)
     wall_admittances = Complex{T}[
@@ -2597,22 +2681,32 @@ function build_coupled_system(
                     row_offset=first(flux_range) - 1,
                 )
             else
-                scatter_sparse!(
-                    d_coupled,
-                    prepared.device_sparse_blocks.stiffness,
-                )
-                scatter_sparse!(
-                    d_coupled,
-                    prepared.device_sparse_blocks.mass;
-                    alpha=Complex{T}(-(wavenumber^2), 0),
-                    add=true,
-                )
-                scatter_sparse!(
-                    d_coupled,
-                    prepared.device_sparse_blocks.bulk_loss_mass;
-                    alpha=Complex{T}(0, -propagation_sign() * (wavenumber^2)),
-                    add=true,
-                )
+                if isnothing(prepared.region_operator)
+                    scatter_sparse!(
+                        d_coupled,
+                        prepared.device_sparse_blocks.stiffness,
+                    )
+                    scatter_sparse!(
+                        d_coupled,
+                        prepared.device_sparse_blocks.mass;
+                        alpha=Complex{T}(-(wavenumber^2), 0),
+                        add=true,
+                    )
+                    scatter_sparse!(
+                        d_coupled,
+                        prepared.device_sparse_blocks.bulk_loss_mass;
+                        alpha=Complex{T}(0, -propagation_sign() * (wavenumber^2)),
+                        add=true,
+                    )
+                else
+                    # Same terms as the host `coupled_fem_dynamic_stiffness` per region.
+                    for (index, (block, coefficient)) in enumerate(zip(
+                        prepared.device_sparse_blocks.fem_operator,
+                        coupled_fem_operator_coefficients(prepared.region_operator, omega, sound_speed, density),
+                    ))
+                        scatter_sparse!(d_coupled, block; alpha=coefficient, add=index > 1)
+                    end
+                end
                 if !isnothing(prepared.thermoviscous_operator)
                     tv = thermoviscous_coefficients(frequency_hz, sound_speed, density)
                     for (block, coefficient) in zip(prepared.device_sparse_blocks.thermoviscous,

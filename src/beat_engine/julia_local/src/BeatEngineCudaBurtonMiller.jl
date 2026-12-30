@@ -18,6 +18,38 @@ Base.size(a::CudaRhsColumnTile, d::Int) = d == 1 ? a.row_count : length(a.column
     return nothing
 end
 
+# Scatter B directly into A - BC and into all incident RHS columns. The
+# destination contains device views, whose owners live through synchronization.
+struct CudaRobinScatter{M,R,F,W,Q}
+    matrix_re::M
+    matrix_im::M
+    rhs_re::R
+    faces::F
+    weights::W
+    loads::Q
+end
+
+@inline function _cuda_bm_emit_rhs!(dest::CudaRobinScatter, rhs_im, row, face, br, bi, q)
+    b = complex(br, bi)
+    weight = dest.weights[face]
+    if !iszero(weight)
+        value = -b * weight
+        for i in 1:3
+            col = dest.faces[face, i]
+            index = row + (col - 1) * size(dest.matrix_re, 1)
+            _cuda_atomic_add!(dest.matrix_re, index, real(value))
+            _cuda_atomic_add!(dest.matrix_im, index, imag(value))
+        end
+    end
+    for j in axes(dest.loads, 2)
+        value = b * dest.loads[face,j]
+        index = row + (j - 1) * size(dest.rhs_re,1)
+        _cuda_atomic_add!(dest.rhs_re, index, real(value))
+        _cuda_atomic_add!(rhs_im, index, imag(value))
+    end
+    return nothing
+end
+
 function _cuda_bm_identity_kernel!(
     matrix_re,
     matrix_im,
@@ -61,9 +93,7 @@ function _cuda_bm_identity_kernel!(
     rhs_scale = area * inverse_k / typeof(area)(6)
     q = q_neumann[face_index]
     for row in (row1, row2, row3)
-        row = ndims(rhs_re) == 2 ? row + (face_index - 1) * size(rhs_re, 1) : row
-        _cuda_atomic_add!(rhs_re, row, rhs_scale * imag(q))
-        _cuda_atomic_add!(rhs_im, row, -rhs_scale * real(q))
+        _cuda_bm_emit_rhs!(rhs_re, rhs_im, row, face_index, zero(rhs_scale), -rhs_scale, q)
     end
     return nothing
 end
@@ -413,6 +443,7 @@ function assemble_burton_miller_neumann_system_cuda(
     block_cache=nothing,
     identity_p1_p1_block=nothing,
     assemble_operator::Bool=false,
+    robin=nothing,
 ) where {T<:AbstractFloat}
     # With `assemble_operator`, the right-hand side is stored as a P1 x DP0
     # matrix whose column j receives only trial element j's contributions, as in
@@ -461,40 +492,47 @@ function assemble_burton_miller_neumann_system_cuda(
             rhs_lanes = reinterpret(reshape, T, rhs)
             rhs_re = view(rhs_lanes, 1, :, :)
             rhs_im = view(rhs_lanes, 2, :, :)
+        elseif robin !== nothing
+            rhs_re = CUDA.zeros(T, p1_count, size(robin.loads, 2))
+            rhs_im = similar(rhs_re)
+            fill!(rhs_im, zero(T))
         else
             rhs_re = CUDA.zeros(T, p1_count)
             rhs_im = CUDA.zeros(T, p1_count)
         end
+        scatter = robin === nothing ? rhs_re : CudaRobinScatter(
+            CUDA.cudaconvert(matrix_re), CUDA.cudaconvert(matrix_im), CUDA.cudaconvert(rhs_re),
+            CUDA.cudaconvert(device_cache.faces), CUDA.cudaconvert(robin.weights), CUDA.cudaconvert(robin.loads))
         identity_transform = symmetry_transforms(:off; include_identity=true)[1]
         _cuda_timed_stage!(timing, "direct_system_regular") do
             _launch_cuda_bm_regular_transform!(
-                matrix_re, matrix_im, rhs_re, rhs_im, q_neumann, device_cache, k, identity_transform;
+                matrix_re, matrix_im, scatter, rhs_im, q_neumann, device_cache, k, identity_transform;
                 skip_adjacent=true,
             )
         end
         for transform in symmetry_image_transforms(symmetry_mode)
             _cuda_timed_stage!(timing, "direct_system_regular_image") do
                 _launch_cuda_bm_regular_transform!(
-                    matrix_re, matrix_im, rhs_re, rhs_im, q_neumann, device_cache, k, transform;
+                    matrix_re, matrix_im, scatter, rhs_im, q_neumann, device_cache, k, transform;
                     skip_adjacent=false,
                 )
             end
         end
 
         singular_pairs = add_cuda_bm_singular_corrections!(
-            matrix_re, matrix_im, rhs_re, rhs_im, q_neumann,
+            matrix_re, matrix_im, scatter, rhs_im, q_neumann,
             mesh, k, singular_cache, device_singular_cache, device_cache;
             timing=timing, block_cache=block_cache,
         )
         image_singular_pairs = add_cuda_bm_image_corrections!(
-            matrix_re, matrix_im, rhs_re, rhs_im, q_neumann,
+            matrix_re, matrix_im, scatter, rhs_im, q_neumann,
             mesh, k, rule, device_image_singular_cache, device_cache;
             timing=timing, block_cache=block_cache,
         )
         near_pair_count = 0
         if near_correction_cache !== nothing && near_correction_cache.pair_count > 0
             near_pair_count += add_cuda_bm_image_corrections!(
-                matrix_re, matrix_im, rhs_re, rhs_im, q_neumann,
+                matrix_re, matrix_im, scatter, rhs_im, q_neumann,
                 mesh, k, rule, device_near_correction_cache, device_cache;
                 timing=timing, block_cache=block_cache,
                 timing_prefix="direct_system_near",
@@ -502,7 +540,7 @@ function assemble_burton_miller_neumann_system_cuda(
         end
         if image_near_correction_cache !== nothing && image_near_correction_cache.pair_count > 0
             near_pair_count += add_cuda_bm_image_corrections!(
-                matrix_re, matrix_im, rhs_re, rhs_im, q_neumann,
+                matrix_re, matrix_im, scatter, rhs_im, q_neumann,
                 mesh, k, rule, device_image_near_correction_cache, device_cache;
                 timing=timing, block_cache=block_cache,
                 timing_prefix="direct_system_ground_near",
@@ -515,7 +553,7 @@ function assemble_burton_miller_neumann_system_cuda(
             CUDA.@cuda threads=threads blocks=blocks _cuda_bm_identity_kernel!(
                 matrix_re,
                 matrix_im,
-                rhs_re,
+                scatter,
                 rhs_im,
                 device_cache.areas,
                 device_cache.faces,
@@ -537,7 +575,7 @@ function assemble_burton_miller_neumann_system_cuda(
                 CUDA.@cuda threads=threads blocks=blocks _cuda_bm_scale_rows_kernel!(
                     matrix_re, matrix_im, rhs_re, rhs_im, row_weights, p1_count,
                 )
-                if assemble_operator
+                if assemble_operator || robin !== nothing
                     blocks = cld(length(rhs_re), threads)
                     CUDA.@cuda threads=threads blocks=blocks _cuda_bm_scale_rhs_kernel!(
                         rhs_re, rhs_im, row_weights, p1_count,
@@ -790,6 +828,7 @@ function assemble_burton_miller_neumann_system_columns_cuda(
     k::T,
     rule::TriangleRule{T};
     rhs_mode::Symbol,
+    robin_weights=nothing,
     identity_p1_p1_block=nothing,
     timing=nothing,
     kwargs...,
@@ -801,6 +840,20 @@ function assemble_burton_miller_neumann_system_columns_cuda(
     excitation_count = size(q_columns, 2)
     excitation_count >= 1 || error("Direct Burton-Miller assembly requires at least one excitation.")
 
+    if robin_weights !== nothing
+        first_column = q_columns[:, 1]
+        weights = nothing
+        try
+            weights = CuArray(robin_weights)
+            system = assemble_burton_miller_neumann_system_cuda(
+                mesh, p1_space, dp0_space, first_column, k, rule;
+                robin=(weights=weights, loads=q_columns), identity_p1_p1_block, timing, kwargs...)
+            return merge(system, (rhs_mode=:robin_direct, rhs_operator_bytes=0))
+        finally
+            CUDA.unsafe_free!(first_column)
+            weights === nothing || CUDA.unsafe_free!(weights)
+        end
+    end
     if rhs_mode == :cached_operator
         units = system = rhs = nothing
         try

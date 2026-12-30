@@ -94,6 +94,10 @@ records the tested ROCm stack, dedicated assembly/field/symmetry gates, coupled
 hardware execution, and remaining qualification gaps. The standalone
 `scripts/validate_rocm_coupled.jl` uses the packaged fixtures in this directory.
 
+`BEAT_RUN_POROUS_CUDA=1` with the `julia_cuda` project runs the porous-region CUDA
+comparison in `porous_coupled_tests.jl` (wrapped by `scripts/compare_porous_backends.py`;
+see `docs/Porous Materials.md`).
+
 The Metal gate runs with the `julia_metal` project on Apple Silicon. Its
 `metal production pipeline` testset solves `off`, `x` and `xy` on the meshes
 that are fundamental domains for each, checks the operators land on the GPU

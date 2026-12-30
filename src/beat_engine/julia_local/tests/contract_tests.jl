@@ -76,6 +76,57 @@ end
         Base.include(second_module, joinpath(fixture_root, "src", "BeatEngineProvenance.jl"))
         second = Base.invokelatest(() -> second_module.BeatEngineProvenance.engine_identity())
         @test second["source_sha256"] != first["source_sha256"]
+        # Outside any checkout the identity never asks Git.
+        @test !Base.invokelatest(() -> second_module.BeatEngineProvenance.inside_git_checkout())
+        if !Sys.iswindows()
+            fake_bin = joinpath(directory, "fake-bin")
+            marker = joinpath(directory, "git-was-called")
+            mkpath(fake_bin)
+            write(joinpath(fake_bin, "git"), "#!/bin/sh\n: > '$marker'\nexit 1\n")
+            chmod(joinpath(fake_bin, "git"), 0o755)
+            third_module = Module(:ThirdProvenanceFixture)
+            Base.include(third_module, joinpath(fixture_root, "src", "BeatEngineProvenance.jl"))
+            third = withenv("PATH" => fake_bin) do
+                Base.invokelatest(() -> third_module.BeatEngineProvenance.engine_identity())
+            end
+            @test third["repository_revision"] === nothing
+            @test !isfile(marker)
+        end
+        checkout = joinpath(directory, "checkout")
+        mkpath(checkout)
+        write(joinpath(checkout, ".git"), "gitdir: elsewhere\n")  # worktree/submodule form
+        @test Base.invokelatest(() -> second_module.BeatEngineProvenance.inside_git_checkout(checkout))
+        if !Sys.iswindows()
+            link = joinpath(mktempdir(), "engine-link")
+            symlink(checkout, link)
+            @test Base.invokelatest(() -> second_module.BeatEngineProvenance.inside_git_checkout(link))
+        end
+        mkpath(joinpath(directory, ".git"))
+        @test Base.invokelatest(() -> second_module.BeatEngineProvenance.inside_git_checkout())
+    end
+end
+
+@testset "BEAT system image hash reuses the package-image build's hash" begin
+    mktempdir() do directory
+        fixture = Module(:ImageHashFixture)
+        Base.include(fixture, joinpath(@__DIR__, "..", "src", "BeatEngineProvenance.jl"))
+        provenance = Base.invokelatest(() -> fixture.BeatEngineProvenance)
+        image_hash(args...) = Base.invokelatest(provenance.image_hash, args...)
+        # Not generating a package image here, so nothing was recorded.
+        @test provenance.BUILD_IMAGE === nothing
+        image = joinpath(directory, "sys.dylib")
+        write(image, "image bytes")
+        actual = Base.invokelatest(provenance.file_hash, image)
+        build = (path=image, stamp=Base.invokelatest(provenance.file_stamp, image), sha256="recorded")
+        @test image_hash(image) == actual
+        @test image_hash(image, build) == "recorded"
+        @test image_hash(nothing, build) === nothing
+        other = joinpath(directory, "other.dylib")
+        write(other, "image bytes")
+        @test image_hash(other, build) == actual
+        # A rewritten image (size or modification time changed) is hashed again.
+        write(image, "rewritten image bytes")
+        @test image_hash(image, build) == Base.invokelatest(provenance.file_hash, image)
     end
 end
 
@@ -84,7 +135,12 @@ end
     @test info["protocol"]["version"] == 1
     @test info["contracts"]["system_request"] == [1]
     @test info["contracts"]["compiled_system"] == [1, 2, 3]
-    @test info["exterior_component_kinds"] == ["ideal_velocity_source", "electrodynamic_transducer"]
+    @test info["exterior_component_kinds"] == ["incident_plane_wave", "ideal_velocity_source", "electrodynamic_transducer"]
+    @test info["exterior_scattering_v1"] == ["cpu", "cuda"]
+    wave = JSON.parsefile(joinpath(@__DIR__, "..", "..", "beat_contract", "example-scattering-request.json"))
+    @test validate_system_request(wave) === nothing
+    wave["compiled_system"]["components"][1]["parameters"]["direction"] = [0,0,-2]
+    @test_throws ErrorException validate_system_request(wave)
     @test info["contracts"]["system_result"] == [2]
     @test "radiation_impedance_matrix" in info["optional_output_quantities"]
     @test info["runtime"]["julia_version"] == string(VERSION)

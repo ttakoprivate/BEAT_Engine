@@ -3,7 +3,9 @@
 Any change claimed to affect speed, memory or accuracy is measured this way
 before the claim goes in a commit message or PR. The tools are
 `scripts/benchmark_worker.py` (one run of one configuration through the real
-worker) and `scripts/compare_benchmarks.py` (repeated runs, compared).
+worker), `scripts/compare_benchmarks.py` (repeated runs, compared) and
+`scripts/benchmark_matrix.py` (several configurations, interleaved in rounds of
+fresh workers, then compared; another engine commit as `LABEL=REQUEST@<checkout>/src`).
 
 ## Workloads
 
@@ -14,13 +16,18 @@ Use real projects on each solve path the change touches, and say which path:
 | Exterior radiator (source request) | `solver.jl` | `test_meshes/sample.msh` (1,390 dofs), `sample_detailed.msh` (3,502 dofs) |
 | Exterior-only system solve (compiled request) | `coupled_solver.jl` | the same meshes, seeded as an exterior-only system |
 | Coupled system solve (compiled request) | `coupled_solver.jl` | a Boundary Lab project, e.g. `examples/Multi_region_SAWMOD` (coupled FEM-BEM-LEM) |
+| Interior FEM solve (compiled request) | `coupled_solver.jl` | a Boundary Lab project without exterior, e.g. `examples/compression_driver` |
+| Porous region materials | `coupled_solver.jl` | the Air, JCA, JCAL and JCA+limp variants of one project from `scripts/porous_benchmark_requests.py` (docs/Porous Materials.md, Performance) |
 
 Boundary Lab's GUI sends exterior projects as exterior-only system solves, not
 source requests. Capture a Boundary Lab request with
 `scripts/capture_boundary_lab_request.py` from a Boundary Lab checkout: pass a
 project, or `--exterior-mesh` with a mesh and its radiator tag to seed an
 exterior-only system the way the GUI does. The request references that
-checkout's meshes, so it is not committed here.
+checkout's meshes, so it is not committed here. It leaves out
+`solver_options.phasor_convention` (the engine default, `exp(-i omega t)`), while
+Boundary Lab solves send `exp(+i omega t)`; set it in the request to time what the
+application runs (`porous_benchmark_requests.py` does).
 
 ## Runs
 
@@ -35,6 +42,20 @@ checkout's meshes, so it is not committed here.
   Pro one frequency of the first sweep carried an extra ~0.3 s that later sweeps
   did not. Later sweeps are steady state. Compare sweep 1 with sweep 1, or
   repeats with repeats, never one with the other.
+- `--warmup none` drops the two-frequency warm-up request, so sweep 1 is a
+  fresh worker's first request including its run-time compilation (the cold
+  first frequency). Use it, with `startup_s` and each row's `arrival_s`, for
+  changes to precompile workloads or worker start-up. `compare_benchmarks.py`
+  refuses to compare runs with different `--warmup` settings unless given
+  `--allow-mixed-warmup`. `--warmup-frequencies F...` warms up with those
+  frequencies instead (a cheap low frequency on large GPU models) and is
+  recorded as `warmup: custom`; `--warmup-frequencies` with no value is the
+  same as `--warmup none`. Each run stores the ordered `warmup_frequencies`, and
+  `compare_benchmarks.py` treats runs as comparable only with the same kind and
+  list, and sweep 1 only with sweep 1 (`repeat_in_worker`). Records without
+  `warmup` predate it: `warmup_s: 0.0` is a cold run of the earlier fork, any
+  other is a warmed run whose list was not recorded, which always needs
+  `--allow-mixed-warmup`.
 - Skip a configuration when the diff does not touch the logic on its code path
   and a measurement has confirmed it unchanged. Plumbing for another backend
   passing through the same files does not count as a change.
