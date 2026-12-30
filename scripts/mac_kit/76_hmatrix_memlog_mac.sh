@@ -6,7 +6,9 @@
 # a táblázat: hmat_memlog_report.py. A bemelegítés (2 × ugyanaz a frekvencia) feljegyzései a worker
 # naplójában vannak ([hmat-mem] sorok).
 # Kimenet: _beat_kit/results/<dátum>-hmat-memlog/. Kapcsolók: MODELS="h245" (h170: órákig fut, swap),
-# F=20000, METAL_TOL (alap 1e-5), VARIANTS="plain gc" (gc: teljes GC minden feljegyzés előtt, csak diagnózis).
+# F=20000, METAL_TOL (alap 1e-5), VARIANTS="plain gc" (gc: teljes GC minden feljegyzés előtt, csak diagnózis;
+# f32: a peremblokk Z Float32-ben, BLAB_HMAT_BORDER_PRECISION=float32). A bemelegítés feljegyzései is
+# bekerülnek: <futás>.memlog.txt (BLAB_HMAT_MEMLOG_FILE).
 # A modellek adatai (kérés, háló, eredmények) csak ezen a gépen maradnak.
 source "$(dirname "$0")/_common.sh"
 MODELS="${MODELS:-h245}"; F="${F:-20000}"; VARIANTS="${VARIANTS:-plain gc}"
@@ -33,15 +35,17 @@ for M in $MODELS; do
     || { echo "HIBA: kérés $M"; FAILED=1; continue; }
   for V in $VARIANTS; do
     GCV=0; [ "$V" = gc ] && GCV=1
+    BP=float64; [ "$V" = f32 ] && BP=float32
     OUT="$RES/memlog_${V}_${M}_${F}"
     echo "--- $V $M $F Hz $(date +%H:%M)"
     env BLAB_COUPLED_BEM_SOLVER=hmatrix BLAB_HMATRIX_DEVICE=metal ${METAL_TOL:+BLAB_HMATRIX_TOL=$METAL_TOL} \
-      BLAB_HMAT_MEMLOG=1 BLAB_HMAT_MEMLOG_GC=$GCV JULIA_LOAD_PATH="@:$KIT/fmm/env:@stdlib" \
+      BLAB_HMAT_MEMLOG=1 BLAB_HMAT_MEMLOG_GC=$GCV BLAB_HMAT_BORDER_PRECISION=$BP \
+      BLAB_HMAT_MEMLOG_FILE="$OUT.memlog.txt" JULIA_LOAD_PATH="@:$KIT/fmm/env:@stdlib" \
       "${PY[@]}" "$WT/scripts/benchmark_worker.py" --request "$RES/${M}_request.json" --backend cpu \
       --precision float64 --frequencies "$F" --threads "$CORES" --label "hmat-memlog $V $M" \
       --out "$OUT.json" >"$OUT.log" 2>&1 || { echo "HIBA $V $M (lásd log)"; FAILED=1; }
     tail -1 "$OUT.log"
-    [ -f "$OUT.json" ] && "${PY[@]}" "$WT/scripts/mac_kit/hmat_memlog_report.py" "$OUT.json" --log "$OUT.log" \
+    [ -f "$OUT.json" ] && "${PY[@]}" "$WT/scripts/mac_kit/hmat_memlog_report.py" "$OUT.json" --log "$OUT.memlog.txt" \
       | tee "$OUT.txt"
   done
 done

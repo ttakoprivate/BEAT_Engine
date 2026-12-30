@@ -552,12 +552,13 @@ end
 
 function fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block::Int=256, consume_pss::Bool=false,
         memlog=nothing)
+    ZT = eltype(PSS) <: Complex{Float32} ? ComplexF32 : ComplexF64
     mlog = (phase; extra...) -> (isnothing(memlog) || memlog(phase; extra...); nothing)
     mlog("precond_near_lu_start"; near_order=size(An, 1), near_nnz=nnz(An))
     fa = lu(An)
     m = length(S2)
     mlog("precond_near_lu_done"; S2=m)
-    Z = consume_pss && PSS isa Matrix{ComplexF64} ? PSS : Matrix{ComplexF64}(PSS)
+    Z = consume_pss && PSS isa Matrix{ZT} ? PSS : Matrix{ZT}(PSS)
     mlog("precond_Z_allocated"; Z_eltype=string(eltype(Z)), Z_GB=sizeof(Z) / 1e9)
     for c0 in 1:block:m
         cols = c0:min(c0 + block - 1, m)
@@ -571,10 +572,14 @@ function fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block::Int=256, c
     return FmmBorderedPreconditioner(fa, fz, PBS, PSB, collect(B), collect(S2))
 end
 
+# fz \ X in fz's own precision (a ComplexF32 factor of Z applied to ComplexF64 data would otherwise be
+# promoted, i.e. copied to ComplexF64, on every call); the result is ComplexF64 again.
+_border_ldiv(fz, X) = eltype(fz) === ComplexF64 ? fz \ X : ComplexF64.(fz \ convert(Array{eltype(fz)}, X))
+
 function Base.:\(P::FmmBorderedPreconditioner, r::AbstractVector)
     rB = r[P.B]; rS = r[P.S2]
     y = P.fa \ rB
-    xS = P.fz \ (rS - P.PSB * y)
+    xS = _border_ldiv(P.fz, rS - P.PSB * y)
     xB = y - P.fa \ (P.PBS * xS)
     out = similar(r, ComplexF64)
     out[P.B] = xB; out[P.S2] = xS
@@ -621,13 +626,13 @@ Base.size(S::FmmCoupledSolve, d::Integer) = size(S.rest, d)
 Base.size(S::FmmCoupledSolve) = size(S.rest)
 
 # rest[S, S] as a dense matrix, read straight from the CSC columns (no sparse intermediate of the block).
-function _dense_submatrix(A::SparseMatrixCSC{T}, S::AbstractVector{<:Integer}) where {T}
+function _dense_submatrix(A::SparseMatrixCSC{T}, S::AbstractVector{<:Integer}, ::Type{E}=T) where {T,E}
     m = length(S)
     where_ = zeros(Int, size(A, 1))
     for (i, r) in enumerate(S)
         where_[r] = i
     end
-    Z = zeros(T, m, m)
+    Z = zeros(E, m, m)
     rv = rowvals(A); nz = nonzeros(A)
     for (j, c) in enumerate(S)
         for p in nzrange(A, c)
@@ -639,7 +644,7 @@ function _dense_submatrix(A::SparseMatrixCSC{T}, S::AbstractVector{<:Integer}) w
 end
 
 function FmmCoupledSolve(op::FmmBurtonMillerOperator, rest::AbstractMatrix, B, Q, M, flux, motion_flux;
-        rtol::Float64=1e-8, maxiter::Int=500, memlog=nothing)
+        rtol::Float64=1e-8, maxiter::Int=500, memlog=nothing, border_type::Type=ComplexF64)
     n = size(rest, 1)
     B = collect(B); Q = collect(Q); M = collect(M)
     # No copy when the caller already hands a ComplexF64 CSC (the H-matrix hook does): `rest` is the
@@ -653,7 +658,7 @@ function FmmCoupledSolve(op::FmmBurtonMillerOperator, rest::AbstractMatrix, B, Q
     PBS = spzeros(ComplexF64, length(B), length(S2))
     isempty(Q) || (PBS[:, [pos[j] for j in Q]] = -(Rn * flux))
     isempty(M) || (PBS[:, [pos[j] for j in M]] = -(Rn * motion_flux))
-    PSB = rest[S2, B]; PSS = _dense_submatrix(rest, S2)
+    PSB = rest[S2, B]; PSS = _dense_submatrix(rest, S2, border_type)
     isnothing(memlog) || memlog("coupled_border_blocks_done"; B=length(B), S2=length(S2), Q=length(Q), M=length(M),
         PBS_nnz=nnz(PBS), PSB_nnz=nnz(PSB))
     # PSS is a fresh copy used only here: the preconditioner forms and factors Z in its storage.

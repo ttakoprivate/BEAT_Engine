@@ -13,7 +13,7 @@ include(joinpath(JL_ROOT, "tests", "coupled_condensed_test_setup.jl"))
 include(joinpath(JL_ROOT, "src", "BeatEngineInterfaceRadiation.jl")); using .BeatEngineInterfaceRadiation
 include(joinpath(JL_ROOT, "src", "BeatEngineFmm.jl")); using .BeatEngineFmm
 include(joinpath(JL_ROOT, "hmatrix_dev", "hmat_engine_solver.jl"))
-using Test, SparseArrays
+using Test, SparseArrays, LinearAlgebra
 
 # Pointwise complex relative error over nonzero reference entries; exact reference zeros separately
 # as absolute error (same metric as tests/external_bem_solver_tests.jl, REVIEW-23-51d94c1).
@@ -325,6 +325,29 @@ with_baseline_cpu_coupled() do
             A = sprand(ComplexF64, 60, 60, 0.2)
             for S in ([3, 7, 1, 59, 20], collect(10:40), Int[])
                 @test BeatEngineFmm._dense_submatrix(A, S) == Matrix(A[S, S])
+            end
+        end
+        @testset "Float32 border block of the preconditioner (issue #47)" begin
+            nb, ns = 40, 30
+            An = sparse(10.0I, nb, nb) + sprand(ComplexF64, nb, nb, 0.1)
+            PBS = sprand(ComplexF64, nb, ns, 0.2); PSB = sprand(ComplexF64, ns, nb, 0.2)
+            PSS = Matrix(sparse(5.0I, ns, ns) + sprand(ComplexF64, ns, ns, 0.3))
+            B = collect(1:nb); S2 = collect(nb+1:nb+ns)
+            P64 = BeatEngineFmm.fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2)
+            P32 = BeatEngineFmm.fmm_bordered_preconditioner(An, PBS, PSB, ComplexF32.(PSS), B, S2)
+            @test eltype(P32.fz) == ComplexF32
+            r = randn(ComplexF64, nb + ns); R = randn(ComplexF64, nb + ns, 3)
+            @test norm(P32 \ r - P64 \ r) <= 1e-5 * norm(P64 \ r)
+            @test norm(_hmat_precond_ldiv(P32, R) - _hmat_precond_ldiv(P64, R)) <= 1e-5 * norm(_hmat_precond_ldiv(P64, R))
+            @test eltype(P32 \ r) == ComplexF64
+            withenv("BLAB_HMAT_BORDER_PRECISION" => "float32") do
+                @test hmat_border_type() == ComplexF32
+            end
+            withenv("BLAB_HMAT_BORDER_PRECISION" => nothing) do
+                @test hmat_border_type() == ComplexF64
+            end
+            withenv("BLAB_HMAT_BORDER_PRECISION" => "half") do
+                @test_throws ErrorException hmat_border_type()
             end
         end
         @testset "Float32 systems are rejected" begin
