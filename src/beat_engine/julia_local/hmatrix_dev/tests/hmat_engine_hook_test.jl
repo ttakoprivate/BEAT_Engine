@@ -306,6 +306,21 @@ with_baseline_cpu_coupled() do
                 release_condensed_coupled_system!(hsys)
             end
         end
+        @testset "per-phase memory log (issue #47)" begin
+            empty!(HMAT_MEMLOG)
+            withenv("BLAB_HMAT_MEMLOG" => nothing) do
+                hmat_memlog("off"; n=1)
+            end
+            @test isempty(HMAT_MEMLOG)
+            withenv("BLAB_HMAT_MEMLOG" => "1", "BLAB_HMAT_MEMLOG_GC" => "1") do
+                hmat_memlog("on"; n=7, S2=3)
+            end
+            r = only(HMAT_MEMLOG)
+            @test r.phase == "on" && r.n == 7 && r.S2 == 3
+            @test r.julia_live_mb > 0 && r.maxrss_mb > 0
+            (Sys.isapple() || Sys.islinux()) && @test r.footprint_mb > 0 && r.rss_mb > 0
+            empty!(HMAT_MEMLOG)
+        end
         @testset "Float32 systems are rejected" begin
             hook = hmatrix_bem_solver()
             @test_throws ErrorException hook((bem_mesh=bem, prepared=nothing, wavenumber=1.0, singular_order=1,

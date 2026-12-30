@@ -550,17 +550,24 @@ struct FmmBorderedPreconditioner{FA,FZ,TBS,TSB}
     S2::Vector{Int}
 end
 
-function fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block::Int=256, consume_pss::Bool=false)
+function fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block::Int=256, consume_pss::Bool=false,
+        memlog=nothing)
+    mlog = (phase; extra...) -> (isnothing(memlog) || memlog(phase; extra...); nothing)
+    mlog("precond_near_lu_start"; near_order=size(An, 1), near_nnz=nnz(An))
     fa = lu(An)
     m = length(S2)
+    mlog("precond_near_lu_done"; S2=m)
     Z = consume_pss && PSS isa Matrix{ComplexF64} ? PSS : Matrix{ComplexF64}(PSS)
+    mlog("precond_Z_allocated"; Z_eltype=string(eltype(Z)), Z_GB=sizeof(Z) / 1e9)
     for c0 in 1:block:m
         cols = c0:min(c0 + block - 1, m)
         rhs = Matrix(PBS[:, cols])
         iszero(rhs) && continue
         Z[:, cols] .-= PSB * (fa \ rhs)
     end
+    mlog("precond_Z_formed")
     fz = consume_pss ? lu!(Z) : lu(Z)
+    mlog("precond_Z_factored"; in_place=consume_pss)
     return FmmBorderedPreconditioner(fa, fz, PBS, PSB, collect(B), collect(S2))
 end
 
@@ -614,7 +621,7 @@ Base.size(S::FmmCoupledSolve, d::Integer) = size(S.rest, d)
 Base.size(S::FmmCoupledSolve) = size(S.rest)
 
 function FmmCoupledSolve(op::FmmBurtonMillerOperator, rest::AbstractMatrix, B, Q, M, flux, motion_flux;
-        rtol::Float64=1e-8, maxiter::Int=500)
+        rtol::Float64=1e-8, maxiter::Int=500, memlog=nothing)
     n = size(rest, 1)
     B = collect(B); Q = collect(Q); M = collect(M)
     rest = sparse(ComplexF64.(rest))
@@ -626,8 +633,10 @@ function FmmCoupledSolve(op::FmmBurtonMillerOperator, rest::AbstractMatrix, B, Q
     isempty(Q) || (PBS[:, [pos[j] for j in Q]] = -(Rn * flux))
     isempty(M) || (PBS[:, [pos[j] for j in M]] = -(Rn * motion_flux))
     PSB = rest[S2, B]; PSS = Matrix{ComplexF64}(rest[S2, S2])
+    isnothing(memlog) || memlog("coupled_border_blocks_done"; B=length(B), S2=length(S2), Q=length(Q), M=length(M),
+        PBS_nnz=nnz(PBS), PSB_nnz=nnz(PSB))
     # PSS is a fresh copy used only here: the preconditioner forms and factors Z in its storage.
-    precond = fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; consume_pss=true)
+    precond = fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; consume_pss=true, memlog=memlog)
     PSS = nothing
     # row norms of the near system (what the preconditioner sees)
     row_scale = zeros(n)
