@@ -21,15 +21,15 @@
     22
   ],
   "lease": {
-    "holder": "work-50-ZoJJAo34-myak62ns",
-    "acquired_at": "2026-12-30T19:59:07.000Z",
-    "expires_at": "2026-12-30T21:29:07.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 116
   },
   "last_completed_run": {
-    "id": "work-51-N6sJTG2z-myag3960",
-    "started_at": "2026-12-30T18:04:57.000Z",
-    "completed_at": "2026-12-30T18:15:57.000Z",
+    "id": "work-50-ZoJJAo34-myak62ns",
+    "started_at": "2026-12-30T19:59:07.000Z",
+    "completed_at": "2026-12-30T20:10:57.000Z",
     "status": "reviewed",
     "source_commit": "258ce0a0f565a4d4771bd253901ee6736b0a2d8e",
     "checked_heads": {
@@ -59,7 +59,7 @@
       "46": "c644a3c49337e7eb968ef2c4bed8c655b9b15196",
       "48": "0478d4db62ad40854281ee1123f0f44dfa95325d",
       "49": "927ccd3b6cbca4eef19dc3233613061a761a9398",
-      "50": "b556a69532a40764b73431f0e85d0e157f6d0656",
+      "50": "1c97ee728be7322b203ad7f2bb462e5323aff496",
       "51": "2f7a4c02a9b2e8464ba95ccdaa075651388f9e92",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "258ce0a0f565a4d4771bd253901ee6736b0a2d8e",
@@ -74,24 +74,19 @@
       "claude/benchmark-exclusive-outputs": "c644a3c49337e7eb968ef2c4bed8c655b9b15196",
       "claude/roadmap-28-12-decisions": "0478d4db62ad40854281ee1123f0f44dfa95325d",
       "claude/hmat-memlog": "927ccd3b6cbca4eef19dc3233613061a761a9398",
-      "claude/hmat-mem-fix1": "b556a69532a40764b73431f0e85d0e157f6d0656",
+      "claude/hmat-mem-fix1": "1c97ee728be7322b203ad7f2bb462e5323aff496",
       "claude/hmat-mem-fix2": "2f7a4c02a9b2e8464ba95ccdaa075651388f9e92"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
-        "issue": 47,
-        "commit": "b556a69532a40764b73431f0e85d0e157f6d0656",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/47#issuecomment-8230054865"
-      },
-      {
-        "pr": 51,
-        "commit": "2f7a4c02a9b2e8464ba95ccdaa075651388f9e92",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/51#pullrequestreview-6564458926"
+        "pr": 50,
+        "commit": "1c97ee728be7322b203ad7f2bb462e5323aff496",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/50#pullrequestreview-6565769075"
       }
     ],
-    "evidence": "Reproduced two false-zero pair comparisons and two bordered factorization failures. Verified CPU hooks in both precisions and standalone reference gate. Isolated GMRES status test fails on PR50 and PR51, passes on PR49. No GPU measurements performed.",
+    "evidence": "Verified four previous review points for matching device selection. Reproduced CPU instance logging CUDA in all 16 records and invoking its reclaim three times when the worker loaded the CUDA test adapter. Reference 4394/4394, hook 198/198, FMM 8/8, GMRES 64/64, Python 322 passed / 1 skipped. No real GPU measurements.",
     "pending": [
       "Issue 12 awaits owner VACS sample.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
@@ -101,7 +96,7 @@
       "PR44: merged host dispatch verified. Real Metal kernel and h343 qualification pending.",
       "PR45 and PR46 approved at new merge commits; owner decides merge.",
       "PR49 approved at 927ccd3; owner merge pending.",
-      "PR50: fix missing counter reporting, distinguish allocator metrics and reclaim status, integrate current PR49 and obtain real hardware evidence.",
+      "PR50: bind counter reads and reclaim to the solver instance device. Real h245 hardware evidence remains outstanding.",
       "PR51: preserve public default; avoid premature Schur rounding; validate kit precision; integrate GMRES regression fix. Real h245 data comparison and replicated measurements pending."
     ],
     "continuation": "Respond to new changes or owner evidence; do not repeat already reported findings."
