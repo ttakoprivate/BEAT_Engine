@@ -6,8 +6,28 @@ on:
         type: choice
         options: [cuda, rocm, metal]
         required: true
+      suite:
+        type: choice
+        options: [accelerator, wall-scattering]
+        default: accelerator
 jobs:
+  wall-scattering:
+    if: inputs.suite == 'wall-scattering' && (inputs.backend == 'metal' || inputs.backend == 'cuda')
+    runs-on: [self-hosted, "${{ inputs.backend }}"]
+    env:
+      SCATTERING_BACKEND: ${{ inputs.backend == 'metal' && 'cpu' || 'cuda' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.12'
+      - run: uv run --python 3.11 --no-project --with-editable . python -m beat_engine instantiate --backend ${{ env.SCATTERING_BACKEND }}
+      - run: uv run --python 3.11 --no-project --with-editable . python scripts/qualify_wall_scattering.py --backend ${{ env.SCATTERING_BACKEND }}
   qualify:
+    if: inputs.suite != 'wall-scattering'
     runs-on: [self-hosted, "${{ inputs.backend }}"]
     env:
       BEAT_BACKEND: ${{ inputs.backend }}

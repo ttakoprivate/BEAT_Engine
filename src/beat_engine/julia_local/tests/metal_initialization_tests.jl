@@ -55,6 +55,7 @@ using ..AvailabilityProbe: Device
 const CUDA_MODULE = nothing
 const AMDGPU_MODULE = nothing
 const METAL_MODULE = Device
+const PER_REGION_MATERIAL_BACKENDS = (:cpu, :cuda)
 end
 include(joinpath(@__DIR__, "../worker_backend_availability.jl"))
 end
@@ -67,4 +68,12 @@ end
         @test result["metal"]["available"] == ready
         @test ready || !isempty(result["metal"]["reason"])
     end
+end
+
+@testset "ROCm and Metal withhold porous region materials; CPU and CUDA use the worker list" begin
+    result = AvailabilityProbe.worker_backend_availability()
+    @test result["rocm"]["fem_region_material_models"] == ["air"]
+    @test result["metal"]["fem_region_material_models"] == ["air"]
+    @test !haskey(result["cpu"], "fem_region_material_models")
+    @test !haskey(result["cuda"], "fem_region_material_models")
 end

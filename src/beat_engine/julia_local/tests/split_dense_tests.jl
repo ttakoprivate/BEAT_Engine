@@ -609,7 +609,10 @@ end
         factorization = @test_logs (:warn,) match_mode=:any build()
         @test !isnothing(factorization.fallback)
         single = factorization \ B[:, 1]                       # converges alone: no warning
-        batch = @test_logs (:warn,) match_mode=:any factorization \ B
+        # Whether the second (Wilkinson 129) column also misses the tolerance depends on the LAPACK
+        # pivoting: it warns with OpenBLAS (Linux, Windows) but converged on macOS arm64 CI (PR #38).
+        # The point of this test is the first column, so the warning is captured, not required.
+        batch = @test_logs match_mode=:any factorization \ B
         @test relative(single) < 1e-14
         @test relative(batch[:, 1]) < 1e-14                     # was 2.24 before the fix
         @test batch[:, 1] ≈ single rtol = 1e-14                 # same iterate alone and together

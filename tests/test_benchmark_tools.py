@@ -192,6 +192,7 @@ def test_cli_compares_all_repeats_with_unavailable_memory(tmp_path, monkeypatch,
             "backend": "cpu",
             "memory_mb": {"before_sweep": None, "peak_sweep": None},
             "frequencies": [],
+            "warmup": "none",  # comparable warm-up (see test_cli_compares_only_equal_warmup_conditions)
         }
         (tmp_path / f"run{index}.json").write_text(json.dumps(record))
     monkeypatch.setattr(
@@ -211,6 +212,7 @@ def test_cli_rejects_invalid_later_repeat(tmp_path, monkeypatch):
         "backend": "cpu",
         "memory_mb": {"before_sweep": None, "peak_sweep": None},
         "frequencies": [],
+        "warmup": "none",  # so the exit below comes from the invalid repeat, not the warm-up check
     }
     (tmp_path / "run0.json").write_text(json.dumps(reference))
     (tmp_path / "run1.json").write_text(json.dumps({**reference, "outputs": {}}))
@@ -231,6 +233,7 @@ def test_cli_labels_memory_and_does_not_mix_measurements(tmp_path, monkeypatch, 
             "backend": "rocm",
             "frequencies": [],
             "memory_mb": {"before_sweep": 100.0, "peak_sweep": 120.0},
+            "warmup": "none",
         }
         if kind != "legacy":
             record["memory_measurement"] = {
@@ -330,6 +333,266 @@ def test_pointwise_labels_outputs_without_an_excitation_axis():
     result = coil_result(["L"], [1, 2], axes=("observation", "transducer"))
     labels, _, verified = next(iter(compare.pointwise(outputs(result), outputs(result)).values()))
     assert labels == ["observation#1", "observation#2"] and verified
+
+
+matrix = load_script("benchmark_matrix")
+porous_requests = load_script("porous_benchmark_requests")
+
+
+def test_matrix_interleaves_rounds_and_compares_in_config_order(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(matrix.subprocess, "run", lambda command, **kwargs: calls.append((command, kwargs)))
+    other = tmp_path / "main" / "src"
+    argv = ["matrix", "--backend", "cuda", "--runs", "2", "--out-dir", str(tmp_path / "runs")]
+    argv += ["--config", f"main=req.json@{other}", "--config", "JCA limp=req.json"]
+    monkeypatch.setattr(sys, "argv", argv)
+    matrix.main()
+    runs, (compare_command, _) = calls[:-1], calls[-1]
+    outs = [Path(command[command.index("--out") + 1]).name for command, _ in runs]
+    assert outs == ["main_r1.json", "JCA_limp_r1.json", "main_r2.json", "JCA_limp_r2.json"]
+    assert all(command[command.index("--backend") + 1] == "cuda" for command, _ in runs)
+    assert all(Path(command[command.index("--out") + 1]).is_absolute() for command, _ in runs)
+    assert runs[0][1]["env"]["PYTHONPATH"].split(os.pathsep)[0] == str(other.resolve())
+    assert runs[1][1]["env"].get("PYTHONPATH") == os.environ.get("PYTHONPATH")
+    stages = [compare_command[i + 1] for i, arg in enumerate(compare_command) if arg == "--stage"]
+    assert [stage.split("=")[0] for stage in stages] == ["main", "JCA limp"]
+    assert stages[1].endswith("JCA_limp_r*.json")
+
+
+def test_matrix_config_keeps_windows_drive_letters():
+    label, request, source = matrix.parse_config(r"main=C:\runs\sawmod.json@C:\src\BEAT_main\src")
+    assert label == "main"
+    assert str(request).endswith(r"C:\runs\sawmod.json") or request.name == "sawmod.json"
+    assert str(source).endswith("src")
+
+
+def test_porous_variants_change_only_the_body_material(tmp_path, monkeypatch):
+    regions = [
+        {"id": "region:chamber", "kind": "bounded_air", "loss_model": {"bulk_loss_factor": 0.02}},
+        {"id": "region:port", "kind": "bounded_air", "loss_model": {"bulk_loss_factor": 0.01}},
+    ]
+    request = {"compiled_system": {"regions": regions}, "solver_options": {"precision": "float32"}}
+    (tmp_path / "box.json").write_text(json.dumps(request))
+    argv = ["porous", str(tmp_path / "box.json"), "--body", "region:chamber", "--out-dir", str(tmp_path / "out")]
+    monkeypatch.setattr(sys, "argv", argv)
+    porous_requests.main()
+    loss = {}
+    for name in ("air", "jca", "jcal", "limp"):
+        variant = json.loads((tmp_path / "out" / f"box_{name}.json").read_text())
+        assert variant["solver_options"] == {"precision": "float32", "phasor_convention": "exp(+i omega t)"}
+        chamber, port = variant["compiled_system"]["regions"]
+        assert port == regions[1]
+        loss[name] = chamber["loss_model"]
+    assert loss["air"] == {"bulk_loss_factor": 0.02}
+    assert (loss["jca"]["model"], loss["jca"]["frame"], loss["jca"]["porosity"]) == ("jca", "rigid", 0.98)
+    assert loss["jcal"]["static_thermal_permeability_m2"] == 2e-9 and loss["jcal"]["model"] == "jcal"
+    assert loss["limp"]["frame"] == "limp" and loss["limp"]["frame_density_kg_per_m3"] == 30.0
+
+
+def test_benchmark_records_result_arrival_and_cold_sweep(tmp_path):
+    args = argparse.Namespace(
+        label="cold",
+        backend="cpu",
+        precision="float32",
+        request=None,
+        mesh="test.msh",
+        threads="2",
+        frequencies=[100.0, 200.0],
+        warmup="none",
+    )
+    rows = [{**benchmark_result(100.0), "_arrival_s": 1.5}, {**benchmark_result(200.0), "_arrival_s": 2.0}]
+    out = tmp_path / "run.json"
+    benchmark.write_run(out, args, "test", 0.5, None, 1, 2.0, rows, None, None)
+    record = json.loads(out.read_text())
+    assert record["warmup"] == "none" and record["warmup_s"] is None
+    assert [row["arrival_s"] for row in record["frequencies"]] == [1.5, 2.0]
+    assert len(record["outputs"]) == 4
+
+
+def test_cli_refuses_mixed_warmup_unless_allowed(tmp_path, monkeypatch, capsys):
+    base = {
+        **run([1]),
+        "wall_s": 1.0,
+        "commit": "test",
+        "backend": "cpu",
+        "memory_mb": {"before_sweep": None, "peak_sweep": None},
+        "frequencies": [],
+    }
+    (tmp_path / "warm.json").write_text(json.dumps(base))  # legacy record: warmed
+    (tmp_path / "cold.json").write_text(json.dumps({**base, "warmup": "none"}))
+    argv = ["compare", "--stage", f"warm={tmp_path / 'warm.json'}", "--stage", f"cold={tmp_path / 'cold.json'}"]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as exc:
+        compare.main()
+    assert exc.value.code == 2
+    assert "--allow-mixed-warmup" in capsys.readouterr().err
+    monkeypatch.setattr(sys, "argv", [*argv, "--allow-mixed-warmup"])
+    compare.main()
+    assert "warm -> cold" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "first, second, refused",
+    [
+        # Review of PR #38: a pre-0.15 fork cold run stored only warmup_s 0.0.
+        ({"warmup_s": 0.0}, {"warmup": "two", "warmup_s": 2.0, "warmup_frequencies": [250.0, 750.0]}, True),
+        ({"warmup_s": 0.0}, {"warmup": "none", "warmup_s": None, "warmup_frequencies": []}, False),
+        (
+            {"warmup": "custom", "warmup_s": 1.0, "warmup_frequencies": [100.0]},
+            {"warmup": "custom", "warmup_s": 9.0, "warmup_frequencies": [20000.0]},
+            True,
+        ),
+        # Review of PR #38 (2nd): two legacy warmed runs may have used any warm-up list.
+        ({"warmup_s": 2.0}, {"warmup_s": 2.5}, True),
+        # sweep 1 against a later sweep of the same cold worker; later sweeps compare with each other
+        ({"warmup": "none", "repeat_in_worker": 1}, {"warmup": "none", "repeat_in_worker": 2}, True),
+        ({"warmup": "none", "repeat_in_worker": 2}, {"warmup": "none", "repeat_in_worker": 3}, False),
+        ({"warmup_s": 2.0}, {"warmup": "two", "warmup_s": 2.0, "warmup_frequencies": [250.0, 750.0]}, True),
+    ],
+)
+def test_cli_compares_only_equal_warmup_conditions(tmp_path, monkeypatch, capsys, first, second, refused):
+    base = {
+        **run([1]),
+        "wall_s": 1.0,
+        "commit": "test",
+        "backend": "cpu",
+        "memory_mb": {"before_sweep": None, "peak_sweep": None},
+        "frequencies": [],
+    }
+    (tmp_path / "a.json").write_text(json.dumps({**base, **first}))
+    (tmp_path / "b.json").write_text(json.dumps({**base, **second}))
+    argv = ["compare", "--stage", f"A={tmp_path / 'a.json'}", "--stage", f"B={tmp_path / 'b.json'}"]
+    monkeypatch.setattr(sys, "argv", argv)
+    if refused:
+        with pytest.raises(SystemExit) as exc:
+            compare.main()
+        assert exc.value.code == 2 and "--allow-mixed-warmup" in capsys.readouterr().err
+        monkeypatch.setattr(sys, "argv", [*argv, "--allow-mixed-warmup"])
+    compare.main()
+    assert "A -> B" in capsys.readouterr().out
+
+
+def test_benchmark_records_the_ordered_warmup_list(tmp_path):
+    args = argparse.Namespace(
+        label="custom",
+        backend="cpu",
+        precision="float32",
+        request=None,
+        mesh="test.msh",
+        threads="2",
+        frequencies=[100.0],
+        warmup="custom",
+        warmup_used=[20000.0, 100.0],
+    )
+    out = tmp_path / "run.json"
+    benchmark.write_run(out, args, "test", 0.5, 3.0, 1, 2.0, [benchmark_result(100.0)], None, None)
+    record = json.loads(out.read_text())
+    assert record["warmup"] == "custom" and record["warmup_frequencies"] == [20000.0, 100.0]
+    assert compare.warmup_condition(record) == ("custom", (20000.0, 100.0), True)
+
+
+def weighted_request(tmp_path):
+    request = {
+        "frequencies_hz": [10000.0, 20000.0],
+        "outputs": [
+            {"id": "polar", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": [[1], [-1]]}},
+            {"id": "plain", "quantity": "exterior_pressure", "options": {"excitation_weights": [1]}},
+        ],
+    }
+    path = tmp_path / "req.json"
+    path.write_text(json.dumps(request))
+    return path
+
+
+@pytest.mark.parametrize(
+    "frequencies, rows",
+    [([20000.0], [[-1]]), ([20000.0, 20000.0], [[-1], [-1]]), ([20000.0, 10000.0], [[-1], [1]])],
+)
+def test_system_request_selects_the_sweep_weights_of_each_frequency(tmp_path, frequencies, rows):
+    # Review of PR #38 (Mac kit 75): replacing only frequencies_hz kept both weight rows.
+    request = benchmark.system_request(weighted_request(tmp_path), "cpu", "float64", frequencies)
+    assert request["frequencies_hz"] == frequencies
+    assert request["outputs"][0]["options"]["excitation_weights_sweep"] == rows
+    assert request["outputs"][1]["options"] == {"excitation_weights": [1]}
+    assert request["solver_options"] == {"bem_backend": "cpu", "precision": "float64"}
+
+
+def test_system_request_refuses_a_frequency_without_sweep_weights(tmp_path):
+    with pytest.raises(ValueError, match="not in the request's own sweep"):
+        benchmark.system_request(weighted_request(tmp_path), "cpu", "float64", [15000.0])
+
+
+def neighbour_request(tmp_path, frequencies):
+    request = {
+        "frequencies_hz": frequencies,
+        "outputs": [
+            {"id": "polar", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": [[1], [-1]]}}
+        ],
+    }
+    path = tmp_path / "near.json"
+    path.write_text(json.dumps(request))
+    return path
+
+
+def test_system_request_matches_exactly_before_tolerance(tmp_path):
+    # Review of PR #38 (2nd round): 20000 Hz took the row of 19999.99 Hz.
+    path = neighbour_request(tmp_path, [19999.99, 20000.0])
+    rows = benchmark.system_request(path, "cpu", "float32", [20000.0])["outputs"][0]["options"]
+    assert rows["excitation_weights_sweep"] == [[-1]]
+    with pytest.raises(ValueError, match="different excitation weights"):
+        benchmark.system_request(path, "cpu", "float32", [19999.995])  # both within Float32 rounding
+
+
+def test_system_request_keeps_positions_of_the_unchanged_sweep(tmp_path):
+    path = neighbour_request(tmp_path, [20000.0, 20000.0])
+    request = benchmark.system_request(path, "cpu", "float32", [20000.0, 20000.0])
+    assert request["outputs"][0]["options"]["excitation_weights_sweep"] == [[1], [-1]]
+    with pytest.raises(ValueError, match="different excitation weights"):
+        benchmark.system_request(path, "cpu", "float32", [20000.0])
+
+
+def test_default_warmup_takes_the_weight_rows_of_its_sweep_slots(tmp_path, monkeypatch):
+    # Review of PR #38 (3rd round): a full sweep that repeats a frequency failed in the warm-up.
+    sweep = [10000.0, 20000.0, 20000.0, 30000.0]
+    request = {
+        "frequencies_hz": sweep,
+        "outputs": [
+            {
+                "id": "polar",
+                "quantity": "exterior_pressure",
+                "options": {"excitation_weights_sweep": [[1], [2], [3], [4]]},
+            }
+        ],
+    }
+    (tmp_path / "req.json").write_text(json.dumps(request))
+    submitted = []
+
+    class StubWorker:
+        def __init__(self, **kwargs):
+            self._process = SimpleNamespace(pid=0)
+            self._worker_info = {}
+
+        def ensure_started(self):
+            pass
+
+        def submit(self, path):
+            submitted.append(json.loads(Path(path).read_text()))
+            raise SystemExit("stop after the first request")
+
+        def terminate(self):
+            pass
+
+    monkeypatch.setattr(benchmark, "EngineWorker", StubWorker)
+    monkeypatch.setattr(
+        benchmark, "engine_paths", lambda backend: SimpleNamespace(root=str(tmp_path), system_solver="s", project="p")
+    )
+    argv = ["bench", "--request", str(tmp_path / "req.json"), "--backend", "cpu", "--out", str(tmp_path / "run.json")]
+    monkeypatch.setattr(sys, "argv", [*argv, "--frequencies", *map(str, sweep)])
+    with pytest.raises(SystemExit, match="stop after the first request"):
+        benchmark.main()
+    (warmup,) = submitted
+    assert warmup["frequencies_hz"] == [20000.0, 30000.0]  # slots 1 and 3
+    assert warmup["outputs"][0]["options"]["excitation_weights_sweep"] == [[2], [4]]
 
 
 class _FakeWorker:

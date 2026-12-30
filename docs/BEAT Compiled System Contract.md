@@ -71,7 +71,7 @@ and are not identifiers. Collection order is preserved by the application adapte
 | Collection | Numerical content |
 |---|---|
 | `meshes` | ID, filename, purpose (`bem_surface` or `fem_volume`), positive scale to meters, three-component translation in meters |
-| `regions` | Bounded/unbounded air, nonempty mesh references, resolved volume groups, positive sound speed and density, loss model |
+| `regions` | Bounded/unbounded air, nonempty mesh references, resolved volume groups, positive sound speed and density, loss model (region material) |
 | `boundaries` | Owning region, resolved surface group, boundary kind and numerical parameters |
 | `interfaces` | Bounded/unbounded boundary references and resolved FEM-to-BEM topology |
 | `components` | Kind, nonempty boundary references, numerical component parameters |
@@ -89,6 +89,28 @@ They do not select formulations or define the authoring-project schema. Existing
 metadata used for result interpretation, such as area normalization, is preserved.
 Producers may put descriptive additions in metadata; numerical features must use
 their defined engine fields/options and satisfy backend capability checks.
+
+### Region materials
+
+A region's `loss_model` is its material: air (`{}`, `{"bulk_loss_factor": η}` or
+`{"model": "air", …}`) or, for bounded regions, a rigid-frame JCA equivalent fluid
+(`{"model": "jca", "frame": "rigid", …}` with five SI parameters). Both validators
+reject unknown models, frames and keys, out-of-range parameters, and wall losses,
+wall impedance or terminations on porous-region boundaries. See
+[Porous Materials](Porous%20Materials.md).
+
+### Region seams
+
+Bounded regions may share one FEM mesh. A tetrahedron face both regions have on their
+exterior is a **region seam** when neither region assigns a boundary to it: the engine
+shares its nodes and treats it as interior. A face assigned in both regions is a thin rigid
+partition (duplicated nodes); a face assigned in only one region is an engine error naming
+both regions. `fem_nodal_pressure` keeps region-contiguous rows of region-local vertices, so
+seam nodes appear in each adjoining region. Nodes are shared only between regions joined
+through seam faces; a region meeting a seam node across a partition keeps its own copy. On
+ROCm and Metal coupled solves a seam must join equal bulk loss factors. Seams are detected
+from the mesh by the engine, not by the static validators. See
+[Porous Materials](Porous%20Materials.md#region-seams).
 
 ### Exterior ideal-velocity-source motion
 

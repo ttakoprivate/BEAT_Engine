@@ -85,7 +85,7 @@ def test_selects_current_formats_and_accepts_future_advertised_versions(ready, p
     assert negotiate_submission(ready, field, "bem_field") == {"protocol_version": 1, "field_array_schema_version": 1}
 
 
-@pytest.mark.parametrize("backend", ["cpu", "cuda", "rocm"])
+@pytest.mark.parametrize("backend", ["cpu", "cuda", "rocm", "metal"])
 def test_gradient_field_requires_explicit_backend_capability(ready, backend):
     ready["backends"][backend] = {"available": True}
     field = {
@@ -641,3 +641,121 @@ def test_negative_phasor_rom_request_never_reaches_worker(tmp_path, ready, paylo
         assert command["phasor_convention"] == "exp(+i omega t)"
     finally:
         worker.terminate()
+
+
+JCA_RIGID = {
+    "model": "jca",
+    "frame": "rigid",
+    "porosity": 0.98,
+    "flow_resistivity_pa_s_per_m2": 25000.0,
+    "tortuosity": 1.02,
+    "viscous_characteristic_length_m": 9.0e-5,
+    "thermal_characteristic_length_m": 1.8e-4,
+}
+MATERIAL_CAPABILITIES = {"fem_region_material_models": "jca", "fem_region_material_frames": "rigid"}
+
+
+def enable_porous_region(payload):
+    region = payload["compiled_system"]["regions"][0]
+    region["kind"] = "bounded_air"
+    region["loss_model"] = copy.deepcopy(JCA_RIGID)
+    return region
+
+
+@pytest.mark.parametrize("capability", sorted(MATERIAL_CAPABILITIES))
+@pytest.mark.parametrize("advertised", [None, [], ["air"], ["future_value"]])
+def test_porous_material_requires_explicit_capability(ready, payload, capability, advertised):
+    region = enable_porous_region(payload)
+    if advertised is None:
+        ready.pop(capability)
+    else:
+        ready[capability] = advertised
+    with pytest.raises(WorkerCompatibilityError, match="region material"):
+        negotiate_submission(ready, payload, "solve")
+    region["loss_model"] = {"model": "air", "bulk_loss_factor": 0.1}
+    negotiate_submission(ready, payload, "solve")
+
+
+def test_air_materials_need_no_material_capability(ready, payload):
+    for capability in MATERIAL_CAPABILITIES:
+        ready.pop(capability)
+    region = enable_porous_region(payload)
+    for loss_model in ({}, {"bulk_loss_factor": 0.1}, {"model": "air"}):
+        region["loss_model"] = loss_model
+        negotiate_submission(ready, payload, "solve")
+
+
+@pytest.mark.parametrize("capability", sorted(MATERIAL_CAPABILITIES))
+def test_porous_capability_accepts_advertised_values_and_rejects_invalid_handshake(ready, payload, capability):
+    enable_porous_region(payload)
+    negotiate_submission(ready, payload, "solve")
+    ready[capability] = MATERIAL_CAPABILITIES[capability]
+    with pytest.raises(WorkerCompatibilityError, match=f"invalid {capability}"):
+        negotiate_submission(ready, payload, "solve")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"model": "jcal", "static_thermal_permeability_m2": 2.0e-9},
+        {"frame": "limp", "frame_density_kg_per_m3": 30.0},
+    ],
+)
+def test_jcal_and_limp_need_their_own_capability_values(ready, payload, changes):
+    region = enable_porous_region(payload)
+    region["loss_model"].update(changes)
+    negotiate_submission(ready, payload, "solve")
+    ready["fem_region_material_models"] = ["air", "jca"]
+    ready["fem_region_material_frames"] = ["rigid"]
+    with pytest.raises(WorkerCompatibilityError, match="region material"):
+        negotiate_submission(ready, payload, "solve")
+
+
+def enable_coupled_porous_region(payload, backend):
+    system = payload["compiled_system"]
+    interior = copy.deepcopy(system["regions"][0])
+    interior.update(id="region:fill", kind="bounded_air", loss_model=copy.deepcopy(JCA_RIGID))
+    system["regions"].append(interior)
+    payload["solver_options"]["bem_backend"] = backend
+    return interior
+
+
+@pytest.mark.parametrize("backend", ["rocm", "metal"])
+def test_backend_can_withhold_porous_region_materials(ready, payload, backend):
+    ready["backends"][backend] = {"available": True, "fem_region_material_models": ["air"]}
+    interior = enable_coupled_porous_region(payload, backend)
+    with pytest.raises(WorkerCompatibilityError, match=f"not qualified for backend {backend!r}"):
+        negotiate_submission(ready, payload, "solve")
+    interior["loss_model"] = {"model": "air", "bulk_loss_factor": 0.1}
+    negotiate_submission(ready, payload, "solve")
+
+
+def test_withheld_material_names_the_backends_the_worker_announces_for_it(ready, payload):
+    # The suggestion comes from the worker's per-backend announcement, not from a client-side list.
+    ready["backends"]["rocm"] = {"available": True, "fem_region_material_models": ["air"]}
+    ready["backends"]["cuda"] = {"available": True, "fem_region_material_models": ["air"]}
+    enable_coupled_porous_region(payload, "rocm")
+    with pytest.raises(WorkerCompatibilityError, match=r"qualified on: cpu\.$"):
+        negotiate_submission(ready, payload, "solve")
+    ready["backends"]["cuda"] = {"available": True}
+    with pytest.raises(WorkerCompatibilityError, match=r"qualified on: cpu, cuda\.$"):
+        negotiate_submission(ready, payload, "solve")
+
+
+def test_backend_without_material_list_falls_back_to_worker_list(ready, payload):
+    ready["backends"]["cuda"] = {"available": True}
+    enable_coupled_porous_region(payload, "cuda")
+    negotiate_submission(ready, payload, "solve")
+
+
+def test_interior_porous_solve_checks_the_cpu_backend_only(ready, payload):
+    ready["backends"]["metal"] = {"available": True, "fem_region_material_models": ["air"]}
+    enable_porous_region(payload)
+    payload["solver_options"]["bem_backend"] = "metal"
+    negotiate_submission(ready, payload, "solve")
+
+
+def test_invalid_per_backend_material_list_is_rejected(ready, payload):
+    ready["backends"]["cpu"]["fem_region_material_models"] = "jca"
+    with pytest.raises(WorkerCompatibilityError, match="invalid cpu fem_region_material_models"):
+        negotiate_submission(ready, payload, "solve")

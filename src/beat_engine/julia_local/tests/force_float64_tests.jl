@@ -258,9 +258,29 @@ end
                 encoded = write_field_binary_result(request(precision, backend, quantity), request_path, values)
                 @test encoded["dtype"] == "complex128"
             end
-            # Without the switch Metal gradients stay rejected, as before.
-            quantity == "pressure_gradient_v1" &&
-                @test_throws "require CPU, CUDA, or ROCm" evaluate(request("float32", "metal", quantity), nothing)
+            # Without the switch nothing is promoted or substituted by BLAB_FORCE_FLOAT64: no report,
+            # requested Float32. Upstream 0.11.0 (a0f9099) serves Metal pressure gradients by first
+            # requiring a functional Metal device and then using the host (CPU) evaluator at the
+            # requested precision (BeatEngineCompiledDriver.jl, `cache_backend`), so on a Metal host
+            # the values equal the unforced CPU Float32 ones; elsewhere the device check refuses.
+            # Metal pressure itself runs on the device and is covered by the Metal CI job.
+            if quantity == "pressure_gradient_v1"
+                # Device availability decided independently of the call under test (ChatGPT review
+                # on PR #38): a request that wrongly succeeds without Metal must fail here.
+                metal_available = try
+                    BeatEngineCore.metal_module().functional()
+                catch
+                    false
+                end
+                metal_request = () -> evaluate(request("float32", "metal", quantity), nothing)
+                if metal_available
+                    values, report = metal_request()
+                    @test report === nothing && eltype(values) == ComplexF32
+                    @test values == unforced
+                else
+                    @test_throws r"requires a functional Metal device|Metal\.jl could not be loaded" metal_request()
+                end
+            end
         end
     end
 end
