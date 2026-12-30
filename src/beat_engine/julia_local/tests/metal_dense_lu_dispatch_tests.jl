@@ -212,9 +212,13 @@ end
     end
 end
 
-@testset "dense_lu_with_library! labels Julia's generic LU (#44 review)" begin
+@testset "dense_lu_with_library! labels calls delegated to Julia's lu! (#44 review)" begin
     F, library = MDL_CORE.dense_lu_with_library!(BigFloat[2 0; 0 3])
-    @test library == "generic" && F \ BigFloat[2, 3] == BigFloat[1, 1]
+    @test library == "julia" && F \ BigFloat[2, 3] == BigFloat[1, 1]
+    for W in (Hermitian(ComplexF64[2 0; 0 3]), Symmetric([2.0 0; 0 3]))
+        G, origin = MDL_CORE.dense_lu_with_library!(copy(W))
+        @test origin == "julia" && G \ [2, 3] ≈ [1, 1]
+    end
     @test last(MDL_CORE.dense_lu_with_library!(view(ComplexF64[2 0; 0 3], :, :))) == "blas"
     withenv("BLAB_DENSE_LU_LIBRARY" => nothing) do
         @test last(MDL_CORE.dense_lu_with_library!(ComplexF32[2 0; 0 3]; refined=true)) == "blas"

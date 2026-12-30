@@ -174,14 +174,16 @@ dense_lu!(A::Matrix{<:Union{Float32,Float64,ComplexF32,ComplexF64}}; check::Bool
     dense_lu_with_library!(A; check=true, refined=false) -> (LU, library)
 
 `dense_lu!` that also returns the library that computed the factor (`"blas"`, `"accelerate"`,
-`"metal"`, or `"generic"` for Julia's generic LU of a non-BLAS matrix), for diagnostics that must name the factor's actual origin (#44 review).
+`"metal"`, or `"julia"` when the call was delegated to Julia's `lu!` for a matrix that is not a
+strided BLAS matrix), for diagnostics that must name the factor's actual origin (#44 review).
 """
-# Without a library choice: LAPACK for strided BLAS element types, otherwise Julia's generic LU
-# (e.g. BigFloat), labelled "generic" (#44 review).
+# Without a library choice: "blas" for strided BLAS element types (LAPACK getrf); for any other
+# matrix (BigFloat, Hermitian/Symmetric wrappers, ...) Julia's `lu!` picks the implementation, which
+# may be LAPACK or the generic LU, so the label is "julia" (delegated, origin not asserted; #44 review).
 dense_lu_with_library!(A::AbstractMatrix; check::Bool=true, refined::Bool=false) =
     (lu!(A; check=check), _lu_origin(A))
 _lu_origin(A::StridedMatrix{<:LinearAlgebra.BlasFloat}) = "blas"
-_lu_origin(::AbstractMatrix) = "generic"
+_lu_origin(::AbstractMatrix) = "julia"
 
 function dense_lu_with_library!(A::Matrix{T}; check::Bool=true, refined::Bool=false) where {T<:Union{Float32,Float64,ComplexF32,ComplexF64}}
     if refined && T === ComplexF32 && size(A, 1) != size(A, 2) && _dense_lu_library_setting() == "metal"
