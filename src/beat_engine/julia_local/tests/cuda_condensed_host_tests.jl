@@ -163,12 +163,28 @@ end
 # path-vs-path check below the Float32 rounding level, so a path error larger than rounding fails.
 const CUDA_HOST_PATH_TOLERANCE = 1e-4
 const CUDA_HOST_FLOAT64_TOLERANCE = 1e-3
+# The bound before Review #41. A path difference above it is still reported (warning in the CI log),
+# so the owner sees output, index and both values when deciding on the bound above.
+const CUDA_HOST_PATH_REPORT_THRESHOLD = 1e-5
+
+# zip over per-excitation solution lists that refuses to stop early at a missing solution.
+function zip_per_excitation(count, lists...)
+    for list in lists
+        length(list) == count ||
+            throw(DimensionMismatch("expected $count solutions, one per excitation, got $(length(list))"))
+    end
+    return zip(lists...)
+end
 
 @testset "Pointwise report names the worst entry" begin
     r = condensed_pointwise_report(ComplexF32[1, 2 + 1im, 4], ComplexF64[1, 2, 4])
     @test r.index == 2 && r.maxrel ≈ 0.5 && r.value == 2 + 1im && r.reference == 2
     # A path error above Float32 rounding fails the path-vs-path bound.
     @test condensed_pointwise_report(ComplexF32[1, 1.001], ComplexF32[1, 1]).maxrel > CUDA_HOST_PATH_TOLERANCE
+    # A missing reference solution is an error, not a shorter comparison (Review #45).
+    @test collect(zip_per_excitation(2, [1, 2], [3, 4])) == [(1, 3), (2, 4)]
+    @test_throws DimensionMismatch zip_per_excitation(2, [1, 2], [3])
+    @test_throws DimensionMismatch zip_per_excitation(2, [1, 2], [3, 4], [5])
 end
 
 function cuda_condensed_float64_reference(excitations)
@@ -234,7 +250,7 @@ end
             float64_solutions = withenv(common...) do
                 cuda_condensed_float64_reference(excitations)
             end
-            for (excitation, x, y, z) in zip(eachindex(excitations), solutions, ref_solutions, float64_solutions),
+            for (excitation, x, y, z) in zip_per_excitation(length(excitations), eachindex(excitations), solutions, ref_solutions, float64_solutions),
                 (name, value) in pairs(outputs(x))
                 reference_value = getproperty(y, name)
                 float64_value = getproperty(z, name)
@@ -247,7 +263,7 @@ end
                          "($(path.value) vs $(path.reference)); device vs Float64 $(device64.maxrel) at $(device64.index) " *
                          "($(device64.value) vs $(device64.reference)); host vs Float64 $(host64.maxrel) at $(host64.index) " *
                          "($(host64.value) vs $(host64.reference))"
-                ok = path.maxrel < CUDA_HOST_PATH_TOLERANCE && device64.maxrel < CUDA_HOST_FLOAT64_TOLERANCE &&
+                ok = path.maxrel < CUDA_HOST_PATH_REPORT_THRESHOLD && device64.maxrel < CUDA_HOST_FLOAT64_TOLERANCE &&
                      host64.maxrel < CUDA_HOST_FLOAT64_TOLERANCE
                 ok ? (@debug report) : (@warn report)
                 get(ENV, "BLAB_TEST_REPORT_CUDA_HOST", "0") == "1" && println("  ", report)
@@ -268,7 +284,7 @@ end
             fallback = build(:cuda, cuda_cache)
             @test fallback.dense_lu_device == "host"
             @test any(contains("cuda dense LU"), fallback.optimization_fallback_reasons)
-            for (x, y) in zip(solve_condensed_coupled_excitations(fallback, excitations), ref_solutions)
+            for (x, y) in zip_per_excitation(length(excitations), solve_condensed_coupled_excitations(fallback, excitations), ref_solutions)
                 @test maxrel(x.voice_coil_current, y.voice_coil_current) < 1e-5
             end
             release_condensed_coupled_system!(fallback)
