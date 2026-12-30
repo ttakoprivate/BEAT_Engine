@@ -88,6 +88,9 @@ end
 Precision of the bordered preconditioner's dense |S2| x |S2| block Z (`BLAB_HMAT_BORDER_PRECISION`:
 `float64`, the default, or `float32`). Z is only the preconditioner: GMRES still works on the exact
 operator to `rtol`, so float32 can cost iterations, not accuracy; it halves the largest dense block.
+Measured on a real 20 kHz model (h245, |S2| = 16 506, issue #47): with float32 GMRES does not converge
+(scaled residuals > 1 after 300 iterations, the solve stops with FmmNotConvergedError); Z is too
+ill-conditioned for a ComplexF32 LU there. Experimental, keep float64.
 """
 function hmat_border_type()
     v = lowercase(get(ENV, "BLAB_HMAT_BORDER_PRECISION", "float64"))
