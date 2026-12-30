@@ -21,10 +21,10 @@
     22
   ],
   "lease": {
-    "holder": null,
-    "acquired_at": null,
-    "expires_at": null,
-    "fencing_token": 114
+    "holder": "work-51-N6sJTG2z-myag3960",
+    "acquired_at": "2026-12-30T18:04:57.000Z",
+    "expires_at": "2026-12-30T19:34:57.000Z",
+    "fencing_token": 115
   },
   "last_completed_run": {
     "id": "work-myabt3s8-vc7kpm7t0o",
