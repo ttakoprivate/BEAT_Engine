@@ -21,15 +21,15 @@
     22
   ],
   "lease": {
-    "holder": "work-51-N6sJTG2z-myag3960",
-    "acquired_at": "2026-12-30T18:04:57.000Z",
-    "expires_at": "2026-12-30T19:34:57.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 115
   },
   "last_completed_run": {
-    "id": "work-myabt3s8-vc7kpm7t0o",
-    "started_at": "2026-12-30T16:05:05.000Z",
-    "completed_at": "2026-12-30T16:23:58.000Z",
+    "id": "work-51-N6sJTG2z-myag3960",
+    "started_at": "2026-12-30T18:04:57.000Z",
+    "completed_at": "2026-12-30T18:15:57.000Z",
     "status": "reviewed",
     "source_commit": "258ce0a0f565a4d4771bd253901ee6736b0a2d8e",
     "checked_heads": {
@@ -60,6 +60,7 @@
       "48": "0478d4db62ad40854281ee1123f0f44dfa95325d",
       "49": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "50": "b556a69532a40764b73431f0e85d0e157f6d0656",
+      "51": "2f7a4c02a9b2e8464ba95ccdaa075651388f9e92",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "258ce0a0f565a4d4771bd253901ee6736b0a2d8e",
       "claude/upstream-beat-0.15.0": "2622dbae15a28c45a55cd6c0e7e257982e327b02",
@@ -73,23 +74,24 @@
       "claude/benchmark-exclusive-outputs": "c644a3c49337e7eb968ef2c4bed8c655b9b15196",
       "claude/roadmap-28-12-decisions": "0478d4db62ad40854281ee1123f0f44dfa95325d",
       "claude/hmat-memlog": "927ccd3b6cbca4eef19dc3233613061a761a9398",
-      "claude/hmat-mem-fix1": "b556a69532a40764b73431f0e85d0e157f6d0656"
+      "claude/hmat-mem-fix1": "b556a69532a40764b73431f0e85d0e157f6d0656",
+      "claude/hmat-mem-fix2": "2f7a4c02a9b2e8464ba95ccdaa075651388f9e92"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 49,
-        "commit": "927ccd3b6cbca4eef19dc3233613061a761a9398",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/49#pullrequestreview-6563100601"
+        "issue": 47,
+        "commit": "b556a69532a40764b73431f0e85d0e157f6d0656",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/47#issuecomment-8230054865"
       },
       {
-        "pr": 50,
-        "commit": "b556a69532a40764b73431f0e85d0e157f6d0656",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/50#pullrequestreview-6563185766"
+        "pr": 51,
+        "commit": "2f7a4c02a9b2e8464ba95ccdaa075651388f9e92",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/51#pullrequestreview-6564458926"
       }
     ],
-    "evidence": "PR49 approved after warm-up transport, dense matrix and solver isolation checks. PR50 changes requested after controlled device-counter, report and pool-release probes and seven merge conflicts. Both heads passed independent CPU Julia reference gates. No GPU measurements performed.",
+    "evidence": "Reproduced two false-zero pair comparisons and two bordered factorization failures. Verified CPU hooks in both precisions and standalone reference gate. Isolated GMRES status test fails on PR50 and PR51, passes on PR49. No GPU measurements performed.",
     "pending": [
       "Issue 12 awaits owner VACS sample.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
@@ -99,7 +101,8 @@
       "PR44: merged host dispatch verified. Real Metal kernel and h343 qualification pending.",
       "PR45 and PR46 approved at new merge commits; owner decides merge.",
       "PR49 approved at 927ccd3; owner merge pending.",
-      "PR50: fix missing counter reporting, distinguish allocator metrics and reclaim status, integrate current PR49 and obtain real hardware evidence."
+      "PR50: fix missing counter reporting, distinguish allocator metrics and reclaim status, integrate current PR49 and obtain real hardware evidence.",
+      "PR51: preserve public default; avoid premature Schur rounding; validate kit precision; integrate GMRES regression fix. Real h245 data comparison and replicated measurements pending."
     ],
     "continuation": "Respond to new changes or owner evidence; do not repeat already reported findings."
   },
