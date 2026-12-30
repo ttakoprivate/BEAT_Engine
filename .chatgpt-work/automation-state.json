@@ -21,15 +21,15 @@
     22
   ],
   "lease": {
-    "holder": "work-mya9osvc-76d6uw06al",
-    "acquired_at": "2026-12-30T15:05:45.000Z",
-    "expires_at": "2026-12-30T16:35:45.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 113
   },
   "last_completed_run": {
-    "id": "work-mya7h4tc-89on0thc8hc",
-    "started_at": "2026-12-30T14:03:48.000Z",
-    "completed_at": "2026-12-30T14:15:18.000Z",
+    "id": "work-mya9osvc-76d6uw06al",
+    "started_at": "2026-12-30T15:05:45.000Z",
+    "completed_at": "2026-12-30T15:07:13.000Z",
     "status": "reviewed",
     "source_commit": "258ce0a0f565a4d4771bd253901ee6736b0a2d8e",
     "checked_heads": {
@@ -77,12 +77,12 @@
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 49,
+        "issue": 47,
         "commit": "f2c04c63bed25de662b2488f00d973067d1178c1",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/49#pullrequestreview-6561458585"
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/47#issuecomment-8225120724"
       }
     ],
-    "evidence": "Requested changes on PR49: lost warm-up stderr, eager nnz on dense input with logging disabled, and stale records across requests. 4394 reference and 167 CPU hook assertions passed, 318 Python passed/1 skipped. PR45 macOS CPU CI completed successfully.",
+    "evidence": "Reviewed first h245 phase measurements and reproduced loss of peak timing using two controlled sample traces. Verified dense block byte count. Two local checks passed. Mac run reported by Claude.",
     "pending": [
       "Issue 12 awaits owner VACS sample.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
