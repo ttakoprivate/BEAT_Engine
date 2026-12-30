@@ -145,6 +145,53 @@ function fake_cuda_combined(bem_mesh, prepared, wavenumber; active_columns=nothi
     return (a=Matrix(a), c=active === nothing ? c : c[:, active], active_columns=active, dp0_count=size(c, 2))
 end
 
+# Pointwise complex relative error with the location of its maximum, so a failure names the entry.
+function condensed_pointwise_report(value, reference)
+    relative = abs.(value .- reference) ./ abs.(reference)
+    index = argmax(relative)
+    return (maxrel=Float64(relative[index]), index=index, value=value[index], reference=reference[index])
+end
+
+# Tolerances of the simulated-device comparison (Review #41).
+# Both Float32 paths, measured on Linux against the separately assembled Float64 direct solve of
+# this 2 kHz fixture, deviate by up to 2.2e-4 pointwise (BEM pressure and interface flux,
+# depending on thread count). That is Float32 rounding of the condensed system, so the Float64
+# bound is 1e-3. The two Float32 paths run the same
+# arithmetic except for the BLAS calls of the device LU and the adopt-A download; their mutual
+# difference is a fraction of the rounding error above and depends on the BLAS blocking:
+# 1.37e-5 on macOS arm64 (CI, Julia 1.12.7), 2.3e-6 on Linux with two threads. 1e-4 keeps the
+# path-vs-path check below the Float32 rounding level, so a path error larger than rounding fails.
+const CUDA_HOST_PATH_TOLERANCE = 1e-4
+const CUDA_HOST_FLOAT64_TOLERANCE = 1e-3
+
+@testset "Pointwise report names the worst entry" begin
+    r = condensed_pointwise_report(ComplexF32[1, 2 + 1im, 4], ComplexF64[1, 2, 4])
+    @test r.index == 2 && r.maxrel ≈ 0.5 && r.value == 2 + 1im && r.reference == 2
+    # A path error above Float32 rounding fails the path-vs-path bound.
+    @test condensed_pointwise_report(ComplexF32[1, 1.001], ComplexF32[1, 1]).maxrel > CUDA_HOST_PATH_TOLERANCE
+end
+
+function cuda_condensed_float64_reference(excitations)
+    T = Float64
+    fem, bem, map, transducer = cuda_condensed_case(T)
+    operators = assemble_transducer_operators(fem, bem, [transducer])
+    retained = sort(unique(vcat(map.fem_vertex_indices, unique(findnz(operators.fem_surface)[1]))))
+    cache = prepare_condensed_coupled_cache(fem, bem, map; quadrature_order=CONDENSED_QUADRATURE_ORDER,
+        singular_order=CONDENSED_SINGULAR_ORDER, retained_fem_vertices=retained, bem_backend=:cpu)
+    env = ("BLAB_COUPLED_DENSE_FLOAT64" => "1", "BLAB_COUPLED_FEM_FLOAT64" => "1",
+           "BLAB_COUPLED_DENSE_SPLIT" => "off", "BLAB_COUPLED_DENSE_REFINEMENT" => "0",
+           "BLAB_CUDA_CONDENSED" => "off")
+    return withenv(env...) do
+        system = build_condensed_coupled_system(fem, bem, map, T(2000), T(343), T(1.21);
+            transducers=[transducer], transducer_operators=operators, cache=cache, bem_backend=:cpu,
+            quadrature_order=CONDENSED_QUADRATURE_ORDER, singular_order=CONDENSED_SINGULAR_ORDER)
+        x64 = [merge(e, (amplitude=Complex{T}(e.amplitude),)) for e in excitations]
+        solutions = solve_condensed_coupled_excitations(system, x64)
+        release_condensed_coupled_system!(system)
+        solutions
+    end
+end
+
 @testset "CUDA condensed path matches the CPU condensed path (simulated device)" begin
     CC = BeatEngineCoupledCondensed
     T = Float32
@@ -153,7 +200,7 @@ end
               "BLAB_COUPLED_INTERFACE_PRESSURE_ELIMINATION" => "0", "BLAB_COUPLED_FEM_SOLVER" => "umfpack",
               "BLAB_COUPLED_DENSE_REFINEMENT" => "1", "BLAB_COUPLED_DENSE_FLOAT64" => "0", "BLAB_COUPLED_FEM_FLOAT64" => "0",
               "BLAB_COUPLED_DENSE_SPLIT" => "auto", "BLAB_COUPLED_DENSE_SOLVER" => "lu", "BLAB_COUPLED_STAGE_OVERLAP" => "off",
-              "BLAB_CUDA_CONDENSED" => "on", "BLAB_COUPLED_INTERFACE_BLOCKS" => "0", "BLAB_COUPLED_DEMAND_RECONSTRUCTION" => "0",
+              "BLAB_COUPLED_DENSE_SPILL" => "off", "BLAB_CUDA_CONDENSED" => "on", "BLAB_COUPLED_INTERFACE_BLOCKS" => "0", "BLAB_COUPLED_DEMAND_RECONSTRUCTION" => "0",
               "BLAB_METAL_COUPLED_ADOPT_A" => "on", "BLAB_CUDA_COUPLED_ADOPT_A" => "on")
     excitations = [(kind=:voltage, radiator_tag=0, transducer_index=1, amplitude=Complex{T}(1, 0)),
                    (kind=:voltage, radiator_tag=0, transducer_index=1, amplitude=Complex{T}(0, 2))]
@@ -184,10 +231,29 @@ end
             @test FakeCondensedCuda.freed[] == 2             # device A and C after the download
             @test reference.dense_lhs_adopted == false       # the CPU path has no device A to adopt
             solutions = solve_condensed_coupled_excitations(system, excitations)
-            for (x, y) in zip(solutions, ref_solutions), (name, value) in pairs(outputs(x))
+            float64_solutions = withenv(common...) do
+                cuda_condensed_float64_reference(excitations)
+            end
+            for (excitation, x, y, z) in zip(eachindex(excitations), solutions, ref_solutions, float64_solutions),
+                (name, value) in pairs(outputs(x))
                 reference_value = getproperty(y, name)
+                float64_value = getproperty(z, name)
                 @test all(!iszero, reference_value)
-                @test maxrel(value, reference_value) < 1e-5
+                @test all(!iszero, float64_value)
+                path = condensed_pointwise_report(value, reference_value)
+                device64 = condensed_pointwise_report(value, float64_value)
+                host64 = condensed_pointwise_report(reference_value, float64_value)
+                report = "excitation $excitation $name: device vs host $(path.maxrel) at $(path.index) " *
+                         "($(path.value) vs $(path.reference)); device vs Float64 $(device64.maxrel) at $(device64.index) " *
+                         "($(device64.value) vs $(device64.reference)); host vs Float64 $(host64.maxrel) at $(host64.index) " *
+                         "($(host64.value) vs $(host64.reference))"
+                ok = path.maxrel < CUDA_HOST_PATH_TOLERANCE && device64.maxrel < CUDA_HOST_FLOAT64_TOLERANCE &&
+                     host64.maxrel < CUDA_HOST_FLOAT64_TOLERANCE
+                ok ? (@debug report) : (@warn report)
+                get(ENV, "BLAB_TEST_REPORT_CUDA_HOST", "0") == "1" && println("  ", report)
+                @test path.maxrel < CUDA_HOST_PATH_TOLERANCE
+                @test device64.maxrel < CUDA_HOST_FLOAT64_TOLERANCE
+                @test host64.maxrel < CUDA_HOST_FLOAT64_TOLERANCE
             end
             before = FakeCondensedCuda.freed[]               # solves free their own device vectors
             release_condensed_coupled_system!(system)
