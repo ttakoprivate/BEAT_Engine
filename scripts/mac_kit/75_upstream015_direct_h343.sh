@@ -32,8 +32,13 @@ for F in $FREQS; do
       --threads "$CORES" --label "u015 $1" --out "$RES/${1}_$F.json" > "$RES/${1}_$F.log" 2>&1 \
       || { echo "HIBA $1 $F"; tail -3 "$RES/${1}_$F.log"; FAILED=1; }
   done
-  echo "=== $F Hz"; python3 "$WT/scripts/mac_kit/u015_check.py" "$RES/ref64_$F.json" "$RES/f32_$F.json" --request "$REQ" --roles cpu:float64,metal:float32 --frequency "$F" --complex-bound 0.01 \
-    | tee "$RES/check_$F.txt" || VERDICT=1
+  # The checker's own exit status decides (no pipe: with `| tee` the status would be tee's unless
+  # pipefail is set, so a FAIL could end the kit with verdict 0; PR #38 review).
+  echo "=== $F Hz"
+  python3 "$WT/scripts/mac_kit/u015_check.py" "$RES/ref64_$F.json" "$RES/f32_$F.json" --request "$REQ" \
+    --roles cpu:float64,metal:float32 --frequency "$F" --complex-bound 0.01 > "$RES/check_$F.txt" 2>&1 && CHECK=0 || CHECK=$?
+  cat "$RES/check_$F.txt"
+  [ $CHECK -eq 0 ] || { echo "ÍTÉLET $F Hz: FAIL (u015_check exit $CHECK)"; VERDICT=1; }
 done
 git -C "$B" worktree remove --force "$WT"
 echo "DONE $(date +%H:%M) futáshiba=$FAILED ítélet=$VERDICT" | tee DONE.txt
