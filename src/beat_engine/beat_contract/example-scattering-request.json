@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "compiled_system": {
+    "id": "system:example",
+    "name": "Plane wave scattering from a rigid-backed porous patch",
+    "contract_version": 3,
+    "meshes": [
+      {
+        "id": "mesh:exterior",
+        "name": "Exterior",
+        "file": "exterior.msh",
+        "purpose": "bem_surface",
+        "scale_to_m": 0.001,
+        "translation_m": [
+          0,
+          0,
+          0
+        ]
+      }
+    ],
+    "regions": [
+      {
+        "id": "region:exterior",
+        "name": "Exterior",
+        "kind": "unbounded_air",
+        "mesh_ids": [
+          "mesh:exterior"
+        ],
+        "volume_groups": [],
+        "sound_speed_m_per_s": 343.0,
+        "density_kg_per_m3": 1.21,
+        "loss_model": {}
+      }
+    ],
+    "boundaries": [
+      {
+        "id": "boundary:patch",
+        "name": "Porous patch",
+        "kind": "rigid",
+        "region_id": "region:exterior",
+        "group": {
+          "mesh_id": "mesh:exterior",
+          "dimension": 2,
+          "tag": 2,
+          "name": null
+        },
+        "parameters": {
+          "wall_impedance": {
+            "model": "miki",
+            "thickness_m": 0.1,
+            "flow_resistivity_pa_s_per_m2": 19000
+          }
+        }
+      }
+    ],
+    "interfaces": [],
+    "components": [
+      {
+        "id": "component:source",
+        "name": "Source",
+        "kind": "incident_plane_wave",
+        "boundary_ids": [],
+        "parameters": {
+          "direction": [
+            0,
+            0,
+            -1
+          ],
+          "phase_origin_m": [
+            0,
+            0,
+            0
+          ],
+          "amplitude_pa": 1
+        }
+      }
+    ],
+    "excitation_ports": [
+      {
+        "id": "excitation:source",
+        "name": "Source",
+        "component_id": "component:source",
+        "kind": "incident_pressure"
+      }
+    ]
+  },
+  "frequencies_hz": [
+    350,
+    1000,
+    2500
+  ],
+  "excitation_port_ids": [
+    "excitation:source"
+  ],
+  "outputs": [
+    {
+      "id": "scattered",
+      "quantity": "exterior_scattered_pressure",
+      "target_ids": [],
+      "options": {
+        "points_m": [
+          [
+            0,
+            0,
+            1
+          ],
+          [
+            0.5,
+            0,
+            1
+          ],
+          [
+            -0.5,
+            0,
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "id": "total",
+      "quantity": "exterior_total_pressure",
+      "target_ids": [],
+      "options": {
+        "points_m": [
+          [
+            0,
+            0,
+            1
+          ],
+          [
+            0.5,
+            0,
+            1
+          ],
+          [
+            -0.5,
+            0,
+            1
+          ]
+        ]
+      }
+    }
+  ],
+  "solver_options": {
+    "precision": "float32",
+    "bem_backend": "cpu"
+  }
+}

@@ -268,7 +268,9 @@ function _beat_cpu_bm_regular_test_simd!(
                 jac[j] == zero(T) && continue
                 for col in 1:3
                     idx = row + 3 * (col - 1)
-                    lhs[trial_p1[off + j, col], grow] += Complex{T}(lre[j, idx], lim[j, idx])
+                    lhs[trial_p1[off + j, col], grow] += robin_entry(
+                        Complex{T}(lre[j, idx], lim[j, idx]), q_neumann, trial_dp0[off+j],
+                        Complex{T}(rre[j,row], rim[j,row]))
                 end
             end
         end

@@ -291,6 +291,76 @@
       ],
       "additionalProperties": false
     },
+    "scattering_wave": {
+      "type": "object",
+      "required": [
+        "direction",
+        "phase_origin_m",
+        "amplitude_pa"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "direction": {
+          "$ref": "#/$defs/xyz"
+        },
+        "phase_origin_m": {
+          "$ref": "#/$defs/xyz"
+        },
+        "amplitude_pa": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "xyz": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "scattering_wall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "thickness_m",
+        "flow_resistivity_pa_s_per_m2"
+      ],
+      "properties": {
+        "model": {
+          "type": "string",
+          "enum": [
+            "miki"
+          ]
+        },
+        "thickness_m": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "flow_resistivity_pa_s_per_m2": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "scattering_receivers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "points_m"
+      ],
+      "properties": {
+        "points_m": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/xyz"
+          }
+        }
+      }
+    },
     "component": {
       "type": "object",
       "properties": {
@@ -306,6 +376,7 @@
           "enum": [
             "ideal_velocity_source",
             "electrodynamic_transducer",
+            "incident_plane_wave",
             "passive_radiator"
           ]
         },
@@ -315,7 +386,7 @@
             "type": "string",
             "minLength": 1
           },
-          "minItems": 1
+          "minItems": 0
         },
         "parameters": {
           "type": "object"
@@ -347,6 +418,7 @@
         "kind": {
           "type": "string",
           "enum": [
+            "incident_pressure",
             "normal_velocity",
             "voltage"
           ]

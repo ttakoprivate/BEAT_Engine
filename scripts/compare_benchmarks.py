@@ -155,6 +155,38 @@ def sections(runs):
     return {k: v for k, v in totals.items() if v >= 0.01}
 
 
+def warmup_condition(run):
+    """(kind, ordered warm-up frequencies or None when unknown, first sweep in its worker) of one run.
+
+    Records without `warmup` predate it: the fork's cold runs (empty --warmup-frequencies) wrote
+    only `warmup_s: 0.0`; every other legacy run was warmed with a list it did not store. Sweep 1
+    pays one-off costs later sweeps in the same worker do not (docs/Benchmarking.md), so it is
+    only comparable with another sweep 1.
+    """
+    first = run.get("repeat_in_worker", 1) == 1
+    if "warmup" not in run:
+        return ("none", (), first) if run.get("warmup_s") == 0.0 else ("two", None, first)
+    if run["warmup"] == "none":
+        return ("none", (), first)
+    listed = run.get("warmup_frequencies")
+    return (run["warmup"], None if listed is None else tuple(float(f) for f in listed), first)
+
+
+def warmups_comparable(conditions):
+    """Equal conditions, and none whose warm-up frequencies are unknown."""
+    return len(conditions) == 1 and all(frequencies is not None for _, frequencies, _ in conditions)
+
+
+def describe_warmup(condition):
+    kind, frequencies, first = condition
+    sweep = "sweep 1" if first else "later sweep"
+    if frequencies is None:
+        return f"{kind} (frequencies not recorded), {sweep}"
+    if kind == "none":
+        return f"none, {sweep}"
+    return f"{kind} at {', '.join(f'{f:g}' for f in frequencies)} Hz, {sweep}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--stage", action="append", required=True, help="LABEL=GLOB")
@@ -164,6 +196,11 @@ def main():
         "--pointwise",
         action="store_true",
         help="with --reference: per output, frequency and excitation, the largest pointwise complex relative error",
+    )
+    parser.add_argument(
+        "--allow-mixed-warmup",
+        action="store_true",
+        help="compare runs taken with different --warmup settings (cold and warmed sweeps)",
     )
     args = parser.parse_args()
     reference = json.loads(args.reference.read_text()) if args.reference else None
@@ -175,6 +212,14 @@ def main():
         if not runs:
             raise SystemExit(f"no runs match {pattern!r}")
         stages.append((label, runs))
+    # A cold sweep (--warmup none) includes run-time compilation a warmed one does not, and a
+    # warm-up at other frequencies absorbs other compilation: compare only equal conditions.
+    warmups = {warmup_condition(run) for _, runs in stages for run in runs}
+    if not warmups_comparable(warmups) and not args.allow_mixed_warmup:
+        parser.error(
+            f"runs differ in their warm-up or its frequencies are not recorded "
+            f"({'; '.join(sorted(map(describe_warmup, warmups)))}); pass --allow-mixed-warmup to compare them"
+        )
 
     first_median = statistics.median(r["wall_s"] for r in stages[0][1])
     for label, runs in stages:
