@@ -427,6 +427,8 @@ const DENSE_SPLIT_PANEL_BYTES = 256 * 1024^2     # ComplexF64 panel used by the 
 
 A read-only `ComplexF32` matrix kept in an unlinked scratch file (column-major, streamed by
 column panels). The open handle keeps the data alive; closing it (finalizer) frees the space.
+Windows cannot unlink an open file (EBUSY), so there the file stays until the finalizer closes
+and removes it (`mktemp(; cleanup=true)` also removes it at exit).
 No Mmap: the engine bundles do not declare that standard library.
 """
 mutable struct SpilledMatrix <: AbstractMatrix{ComplexF32}
@@ -436,13 +438,49 @@ mutable struct SpilledMatrix <: AbstractMatrix{ComplexF32}
     path::String
     function SpilledMatrix(matrix::Matrix{ComplexF32}, directory::AbstractString)
         path, io = mktemp(directory; cleanup=true)
-        write(io, matrix)
-        flush(io)
-        rm(path; force=true)                 # unlinked: the space returns when `io` is closed
+        _write_spill!(io, path, matrix, directory)
+        Sys.iswindows() || rm(path; force=true)   # unlinked: the space returns when `io` is closed
         spilled = new(io, size(matrix, 1), size(matrix, 2), path)
-        finalizer(spilled -> close(spilled.io), spilled)
+        finalizer(_close_spilled, spilled)
         return spilled
     end
+end
+
+"""
+Write `matrix` to the spill file and verify the stored length before the store is handed out.
+
+A full disk or a file-size limit can end the write short without an exception; the shortfall
+would otherwise surface only as an `EOFError` when a panel is read back (PR #30 review). On any
+failure the file is closed and removed and the error names the directory and the byte counts.
+"""
+function _write_spill!(io::IOStream, path::AbstractString, matrix::Matrix{ComplexF32}, directory)
+    needed = sizeof(matrix)
+    written = -1
+    stored = -1
+    try
+        written = write(io, matrix)
+        flush(io)
+        stored = filesize(io)
+    catch error
+        close(io)
+        rm(path; force=true)
+        throw(ErrorException("dense spill to $(directory) failed after $(max(written, 0)) of $(needed) " *
+                             "bytes: $(sprint(showerror, error))"))
+    end
+    if written != needed || stored != needed
+        close(io)
+        rm(path; force=true)
+        throw(ErrorException("dense spill to $(directory) is short: $(needed) bytes needed, " *
+                             "$(max(written, 0)) written, $(max(stored, 0)) stored (disk full or file-size limit?)"))
+    end
+    return nothing
+end
+
+function _close_spilled(spilled::SpilledMatrix)
+    close(spilled.io)
+    # Finalizers must not throw or block on I/O errors; a leftover file is removed at exit.
+    Sys.iswindows() && try rm(spilled.path; force=true) catch end
+    return nothing
 end
 
 Base.size(matrix::SpilledMatrix) = (matrix.rows, matrix.columns)
