@@ -457,3 +457,49 @@ def test_existing_request_directory_refuses_before_any_sweep(tmp_path, monkeypat
     with pytest.raises(SystemExit, match="another run uses this --out"):
         _run_benchmark_main(monkeypatch, tmp_path / "run.json", repeats=2)
     assert _FakeWorker.seen_paths == [] and not list(tmp_path.glob("*.json"))
+
+
+def test_overlapping_result_names_of_different_outs_are_refused(tmp_path, monkeypatch):
+    # PR #38 review: B (--out run_r1.json) is between its reservation and its first submit when A
+    # (--out run.json --repeats 2) starts; A would write run_r1.json, which B then overwrote.
+    _FakeWorker.terminate_error, _FakeWorker.seen_paths = None, []
+    refused = []
+
+    def start_a_inside_b(self):
+        if refused:  # A itself
+            return
+        refused.append("pending")
+        with pytest.raises(SystemExit, match="already exists"):
+            _run_benchmark_main(monkeypatch, tmp_path / "run.json", repeats=2)
+        refused[0] = "refused"
+        assert not (tmp_path / "run_r2.json").exists() and not (tmp_path / "run.requests").exists()
+
+    monkeypatch.setattr(_FakeWorker, "ensure_started", start_a_inside_b)
+    _run_benchmark_main(monkeypatch, tmp_path / "run_r1.json", repeats=1)  # B
+    assert refused == ["refused"]
+    record = json.loads((tmp_path / "run_r1.json").read_text())
+    assert record["repeat_in_worker"] == 1 and sorted(p.name for p in tmp_path.glob("*.json")) == ["run_r1.json"]
+
+
+def test_failed_run_releases_its_unwritten_reservations(tmp_path, monkeypatch):
+    _FakeWorker.terminate_error, _FakeWorker.seen_paths = None, []
+
+    def fail(self, path):
+        raise RuntimeError("worker died")
+        yield
+
+    monkeypatch.setattr(_FakeWorker, "submit", fail)
+    with pytest.raises(RuntimeError, match="worker died"):
+        _run_benchmark_main(monkeypatch, tmp_path / "run.json", repeats=2)
+    assert not list(tmp_path.glob("run_r*.json"))
+
+
+def test_reserve_outputs_is_exclusive_and_cleans_up(tmp_path):
+    # The race the exists() pre-check cannot close: the second reservation of a name fails.
+    scratch = tmp_path / "run.requests"
+    scratch.mkdir()
+    (tmp_path / "run_r2.json").write_text("")  # reserved meanwhile by another run
+    with pytest.raises(SystemExit, match="reserved by another run"):
+        benchmark.reserve_outputs([tmp_path / "run_r1.json", tmp_path / "run_r2.json"], scratch)
+    assert not (tmp_path / "run_r1.json").exists() and not scratch.exists()
+    assert (tmp_path / "run_r2.json").exists()  # the other run's reservation is left alone

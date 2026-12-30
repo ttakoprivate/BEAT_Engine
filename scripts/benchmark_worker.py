@@ -312,6 +312,9 @@ def main():
     worker = EngineWorker(
         julia_executable="julia", solver_script=script, julia_threads=args.threads, julia_project=paths.project
     )
+    # Each result path is reserved as well (O_EXCL placeholder): a run with another --out can still
+    # produce the same name, e.g. --out run.json --repeats 2 and --out run_r1.json (PR #38 review).
+    reserved = reserve_outputs([run_path(args, repeat) for repeat in range(1, args.repeats + 1)], scratch)
     try:
         started = time.perf_counter()
         worker.ensure_started()
@@ -343,7 +346,40 @@ def main():
                 memory.peak_mb,
             )
     finally:
-        worker.terminate()
+        try:
+            worker.terminate()
+        finally:
+            release_unwritten(reserved)
+
+
+def reserve_outputs(paths, scratch):
+    """Create each result path exclusively as an empty placeholder, or stop before any solve.
+
+    write_run replaces a placeholder atomically with the finished run; on a refusal the
+    placeholders made so far and the request directory are removed again.
+    """
+    made = []
+    for path in paths:
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        except FileExistsError:
+            release_unwritten(made)
+            scratch.rmdir()
+            raise SystemExit(
+                f"output already exists or is reserved by another run, choose another --out: {path}"
+            ) from None
+        made.append(path)
+    return made
+
+
+def release_unwritten(paths):
+    """Remove this run's placeholders that no finished sweep replaced (they stay empty)."""
+    for path in paths:
+        try:
+            if path.stat().st_size == 0:
+                path.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def run_path(args, repeat):
