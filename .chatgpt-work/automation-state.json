@@ -21,16 +21,16 @@
     22
   ],
   "lease": {
-    "holder": "work-my9ugig0-qh3ohobaop",
-    "acquired_at": "2026-12-30T07:59:24.000Z",
-    "expires_at": "2026-12-30T09:29:24.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 106
   },
   "last_completed_run": {
-    "id": "work-my9sjo1s-84xs5msu3h4",
-    "started_at": "2026-12-30T07:05:52.000Z",
-    "completed_at": "2026-12-30T07:22:55.000Z",
-    "status": "requested_changes",
+    "id": "work-my9ugig0-qh3ohobaop",
+    "started_at": "2026-12-30T07:59:24.000Z",
+    "completed_at": "2026-12-30T08:12:58.000Z",
+    "status": "reviewed",
     "source_commit": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
@@ -54,8 +54,8 @@
       "41": "7da51284d32752517138d080b5a59c9981a4bdab",
       "42": "73bfede0936879afa97033099b53ac536f7c3cf2",
       "43": "10cbf17fa0c34f81342cfb6a7d7fa6c899016da8",
-      "44": "f3fd3dabaecfc2a1fc67b4477b2e230537374466",
-      "45": "50cfad0fa39fef122c353b0e61116b91256a732b",
+      "44": "c4b25fc73f18b205d66fc323a8cb651708732993",
+      "45": "0bf05ca0b9067414b409bae15ad20a58a7713a87",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "e63513d760a8ec3b021dbed6ec7a138af72178d4",
       "claude/upstream-beat-0.15.0": "572829830833f94635387231c0b3a300f7dc50aa",
@@ -64,33 +64,33 @@
       "claude/step6-hmatrix-metal": "73bfede0936879afa97033099b53ac536f7c3cf2",
       "claude/spill-write-and-harness-fixes": "7da51284d32752517138d080b5a59c9981a4bdab",
       "claude/bme-15khz-float64-kit": "10cbf17fa0c34f81342cfb6a7d7fa6c899016da8",
-      "claude/bme-metal-dense-lu": "f3fd3dabaecfc2a1fc67b4477b2e230537374466",
-      "claude/cuda-host-test-float64-reference": "50cfad0fa39fef122c353b0e61116b91256a732b"
+      "claude/bme-metal-dense-lu": "c4b25fc73f18b205d66fc323a8cb651708732993",
+      "claude/cuda-host-test-float64-reference": "0bf05ca0b9067414b409bae15ad20a58a7713a87"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
         "pr": 44,
-        "commit": "f3fd3dabaecfc2a1fc67b4477b2e230537374466",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/44#pullrequestreview-6556671896"
+        "commit": "c4b25fc73f18b205d66fc323a8cb651708732993",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/44#pullrequestreview-6557205526"
       },
       {
         "pr": 45,
-        "commit": "50cfad0fa39fef122c353b0e61116b91256a732b",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/45#pullrequestreview-6556787009"
+        "commit": "0bf05ca0b9067414b409bae15ad20a58a7713a87",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/45#pullrequestreview-6557289753"
       }
     ],
-    "evidence": "PR44: previous false Metal labels reproduced on parent and fixed on head; 399 passed, 3 known broken; 2 configuration tests passed. PR45: 90/90 simulated host assertions; omitting one independent reference silently passes 70/70. Standalone Julia gate 2649/2649. All runs exit 0. Per-excitation pointwise errors reported in review.",
+    "evidence": "PR44: confirmed BigFloat, strided view and auto diagnostics, reproduced incorrect generic label for dense Hermitian/Symmetric wrappers; 397 passed, 3 known broken. PR45 approved: missing reference rejected (exit 1), legacy threshold warning reproduced (93 passed, exit 0); independent CPU reference gate 2652/2652, exit 0. Per-excitation output errors in review.",
     "pending": [
       "PR38 awaits real h343 Metal results and required macOS evidence.",
       "Issue 12 awaits owner VACS sample.",
-      "PR41: macOS discrepancy followed up in PR45. macOS pointwise measurements still pending.",
+      "PR41 macOS baseline addressed by PR45. Prior macOS job passed the host test then failed two expected-log assertions in separate split-dense test at line 600; Claude plans separate fix.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
       "PR42: strict pointwise replay target, CPU CI failures and real hardware qualification remain open.",
       "PR43: kit approved. Real 15 kHz h343 comparison against CPU Float64 and owner merge pending; Windows Julia CI EBUSY.",
-      "PR44: actual Float32 factor origin fixed; generic LU attribution and configured auto documentation need clarification. Real Metal kernel and h343 hardware qualification remain open.",
-      "PR45: assert reference coverage for every excitation and expose macOS measurements in CI. Owner threshold decision pending."
+      "PR44: previous BigFloat/auto points fixed. General helper labels dense Hermitian/Symmetric wrappers generic despite LAPACK dispatch. Actual Metal kernel and h343 qualification pending.",
+      "PR45 approved: missing-reference guard and reporting fixed. Owner threshold decision and actual macOS pointwise values pending. macOS CPU at head cancelled."
     ],
     "continuation": "Respond to new changes or owner evidence; do not repeat already reported findings."
   },
