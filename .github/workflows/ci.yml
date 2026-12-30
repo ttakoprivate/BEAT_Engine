@@ -18,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event.pull_request.number == 130 && matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64","metal"]') || matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -50,6 +50,7 @@ jobs:
       - run: julia --startup-file=no src/beat_engine/julia_local/tests/metal_initialization_tests.jl
       - run: julia --threads=2 --startup-file=no --project=src/beat_engine/julia_local src/beat_engine/julia_local/tests/runtests.jl
       - run: julia --threads=2 --startup-file=no --project=src/beat_engine/julia_local src/beat_engine/julia_local/tests/reference_tests.jl
+      - run: python scripts/qualify_wall_scattering.py --backend cpu
       - run: python -m build
       - uses: actions/upload-artifact@v4
         with:
@@ -70,7 +71,7 @@ jobs:
   # Kernel correctness needs a self-hosted Apple Silicon runner; that belongs
   # in hardware.yml alongside cuda and rocm, not here.
   metal:
-    runs-on: macos-latest
+    runs-on: ${{ github.event.pull_request.number == 130 && fromJSON('["self-hosted","macOS","ARM64","metal"]') || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -114,7 +115,7 @@ jobs:
   # The tight time threshold is applied on the self-hosted accelerator runner
   # (hardware.yml) and on developers' own machines, where the host is stable.
   sweep-benchmark:
-    runs-on: macos-latest
+    runs-on: ${{ github.event.pull_request.number == 130 && fromJSON('["self-hosted","macOS","ARM64","metal"]') || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

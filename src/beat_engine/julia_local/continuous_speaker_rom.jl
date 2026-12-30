@@ -15,6 +15,9 @@ function continuous_prepare_interior(request)
     all(comp -> comp["kind"] == "electrodynamic_transducer", components) || error("Voltage drivers required")
     fem = aggregate_fem_domains(meshes, bounded, boundaries, Float64;
         moving_boundary_ids=Set(String(id) for comp in components for id in comp["boundary_ids"]))
+    # This export assembles the air operator with per-node bulk loss, not the per-region operator.
+    fem.has_porous_regions && error("Continuous speaker ROM export does not support porous region materials")
+    require_uniform_seam_bulk_loss(fem)
     bem = aggregate_bem_region(meshes, air, boundaries, Float64)
     !is_quadratic(fem.mesh) && isempty(fem.thermoviscous_walls) || error("Requires P1 FEM without thermoviscous walls")
     map = combined_interface_map_from_wire(system["interfaces"], fem, boundaries, bem).map
@@ -41,7 +44,7 @@ function continuous_prepare_interior(request)
         trace=interface.bem_trace, gram=interface.fem_load[g,:], flux=interface.bem_flux,
         bem_force=motion.bem_force, bem_velocity=motion.bem_normal_velocity,
         drivers, drive, ports, c, rho, band=Tuple(Float64.(options["continuous_speaker_rom"]["band_hz"])))
-    chambers = [findall(i -> d.vertex_offset < i <= d.vertex_offset+d.vertex_count, order) for d in fem.domains]
+    chambers = [findall(in(Set(d.vertex_indices)), order) for d in fem.domains]
     return model, bem.mesh, chambers
 end
 

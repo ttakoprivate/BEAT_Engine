@@ -23,6 +23,16 @@
 # Every stage is test-element owned exactly as the four-operator assembly is,
 # so the same colouring keeps the threaded writes race-free.
 
+# Each Robin trial face adds -B * beta/3 to each adjacent pressure column.
+struct RobinFaceLoads{T} <: AbstractMatrix{Complex{T}}
+    loads::Matrix{Complex{T}}
+    weights::Vector{Complex{T}}
+end
+Base.size(q::RobinFaceLoads) = size(q.loads)
+@inline Base.getindex(q::RobinFaceLoads, i::Int, j::Int) = q.loads[i, j]
+@inline robin_entry(value, q, face, coefficient) = value
+@inline robin_entry(value, q::RobinFaceLoads, face, coefficient) = value - coefficient * q.weights[face]
+
 @inline function _beat_cpu_bm_scatter!(
     lhs,
     rhs,
@@ -44,7 +54,7 @@
         for local_col in 1:3
             column = trial_p1_dofs[local_col]
             value = lhs_block[local_row, local_col]
-            lhs[row, column] += subtract ? -value : value
+            lhs[row, column] += robin_entry(subtract ? -value : value, q_neumann, dp0_dof, coefficient)
         end
     end
     return nothing
@@ -282,6 +292,7 @@ function assemble_burton_miller_neumann_system_cpu(
     rule::TriangleRule{T};
     identity_p1_p1,
     identity_p1_dp0,
+    robin_weights=nothing,
     skip_singular::Bool=false,
     singular_order::Int=2,
     element_indices=eachindex(mesh.faces),
@@ -305,7 +316,9 @@ function assemble_burton_miller_neumann_system_cpu(
     q_host = q_neumann isa AbstractMatrix ? q_neumann : reshape(q_neumann, :, 1)
     size(q_host, 1) == dp0_space.global_dof_count ||
         error("Fused CPU Burton-Miller assembly needs one Neumann row per DP0 dof.")
-    q_complex = Complex{T}.(q_host)
+    loads = Complex{T}.(q_host)
+    weights_per_node = isnothing(robin_weights) ? nothing : convert(Vector{Complex{T}}, robin_weights)
+    q_complex = isnothing(weights_per_node) ? loads : RobinFaceLoads(loads, weights_per_node)
     drive_count = size(q_complex, 2)
 
     indices = cpu_cache === nothing ? collect(element_indices) : cpu_cache.indices
@@ -448,8 +461,24 @@ function assemble_burton_miller_neumann_system_cpu(
         rhs .*= reshape(Complex{T}.(weights), :, 1)
     end
     identity_elapsed = @elapsed begin
-        lhs .+= Complex{T}(0.5) .* Complex{T}.(identity_p1_p1)
-        rhs .+= (Complex{T}.(identity_p1_dp0) * q_complex) .* (-Complex{T}(0.5) * coupling)
+        if robin_weights === nothing
+            lhs .+= Complex{T}(0.5) .* Complex{T}.(identity_p1_p1)
+            rhs .+= (Complex{T}.(identity_p1_dp0) * loads) .* (-Complex{T}(0.5) * coupling)
+        else
+            mass = l2_identity_element_matrix(one(T), :p1, :p1, rule)
+            for (f, nodes) in enumerate(mesh.faces)
+                area = mesh.areas[f]
+                b = -coupling * area / T(6)
+                for (i, row) in enumerate(nodes)
+                    for drive in axes(loads, 2)
+                        rhs[row, drive] += weights[row] * b * loads[f, drive]
+                    end
+                    for (j, col) in enumerate(nodes)
+                        lhs[row, col] += weights[row] * (area * mass[i,j] / 2 - b * weights_per_node[f])
+                    end
+                end
+            end
+        end
     end
     timing !== nothing && (timing["fused_identity_cpu"] = identity_elapsed)
 

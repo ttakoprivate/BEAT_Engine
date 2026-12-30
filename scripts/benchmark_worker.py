@@ -5,7 +5,9 @@ request absorbs most JIT compilation, then --repeats timed sweeps run in that sa
 warm worker. Both entry points rebuild their per-request caches for every request.
 Sweep 1 matches a fresh worker's sweep, including one-off costs the short warm-up
 does not trigger; later sweeps are steady state and can be faster. Compare sweep 1
-with sweep 1, or repeats with repeats. The result JSON records wall
+with sweep 1, or repeats with repeats. --warmup none skips the warm-up, so sweep 1
+is exactly what a fresh worker's first request pays (the cold first frequency);
+each frequency row keeps its result's arrival time after submission. The result JSON records wall
 time, every per-frequency section timing the worker reports, worker memory, the
 effective diagnostics, and the complex outputs (for accuracy against a reference).
 See docs/Benchmarking.md for the procedure; compare runs with compare_benchmarks.py.
@@ -25,6 +27,7 @@ import base64
 import ctypes
 import json
 import math
+import os
 import platform
 import subprocess
 import sys
@@ -163,9 +166,59 @@ def source_request(mesh: Path, backend: str, frequencies, scale: float, tag: int
     }
 
 
-def system_request(path: Path, backend: str, precision: str, frequencies):
+def _sweep_rows(original, sweep, frequencies, output_id):
+    """Weight rows of `sweep` (one per frequency of `original`) for `frequencies`.
+
+    The unchanged sweep keeps its positions. Otherwise each frequency is matched exactly first,
+    then within Float32 rounding; it must lead to one weight row, else it is refused (PR #38
+    review: a first match within tolerance picked the row of a neighbouring frequency).
+    """
+    if [float(f) for f in frequencies] == [float(f) for f in original]:
+        return list(sweep)
+    rows = []
+    for frequency in frequencies:
+        exact = [i for i, value in enumerate(original) if float(value) == float(frequency)]
+        near = exact or [
+            i
+            for i, value in enumerate(original)
+            if math.isclose(float(value), float(frequency), rel_tol=2e-6, abs_tol=1e-5)
+        ]
+        if not near:
+            raise ValueError(
+                f"output {output_id!r} has per-frequency excitation weights, but {frequency} Hz "
+                "is not in the request's own sweep"
+            )
+        candidates = {json.dumps(sweep[i], sort_keys=True) for i in near}
+        if len(candidates) != 1:
+            raise ValueError(
+                f"output {output_id!r}: {frequency} Hz matches sweep positions {near} with different "
+                "excitation weights; run the request's full sweep instead"
+            )
+        rows.append(sweep[near[0]])
+    return rows
+
+
+def system_request(path: Path, backend: str, precision: str, frequencies, positions=None):
+    """The stored request with `frequencies` (any subset or repetition of its own sweep when it
+    has per-frequency weights) and the benchmark backend and precision.
+
+    `excitation_weights_sweep` holds one row per sweep frequency, so its rows are re-selected for
+    the requested frequencies (PR #38 review: replacing only frequencies_hz kept the wrong rows).
+    With `positions`, the request holds only those sweep slots of `frequencies`, with the rows
+    already matched to them (the default warm-up of a sweep that repeats a frequency).
+    """
     request = json.loads(path.read_text())
-    request["frequencies_hz"] = frequencies
+    original = list(request.get("frequencies_hz") or [])
+    for output in request.get("outputs", []):
+        options = output.get("options") or {}
+        sweep = options.get("excitation_weights_sweep")
+        if not sweep:
+            continue
+        if len(sweep) != len(original):
+            raise ValueError(f"output {output.get('id')!r}: excitation_weights_sweep does not match frequencies_hz")
+        rows = _sweep_rows(original, sweep, frequencies, output.get("id"))
+        options["excitation_weights_sweep"] = rows if positions is None else [rows[p] for p in positions]
+    request["frequencies_hz"] = list(frequencies) if positions is None else [frequencies[p] for p in positions]
     request.setdefault("solver_options", {}).update({"bem_backend": backend, "precision": precision})
     return request
 
@@ -224,6 +277,11 @@ def outputs_of(result, *, requested_frequency=None, frequency_index=0) -> dict:
     return packed
 
 
+def warmup_positions(frequencies):
+    """Sweep slots of the default two-frequency warm-up."""
+    return [len(frequencies) // 4, 3 * len(frequencies) // 4]
+
+
 def warmup_frequencies(frequencies, requested=None):
     """Warm-up request frequencies: two from the sweep by default, `requested` when given ([] skips it).
 
@@ -232,7 +290,7 @@ def warmup_frequencies(frequencies, requested=None):
     """
     if requested is not None:
         return list(requested)
-    return [frequencies[len(frequencies) // 4], frequencies[3 * len(frequencies) // 4]]
+    return [frequencies[p] for p in warmup_positions(frequencies)]
 
 
 def submit(worker, request, path: Path):
@@ -240,7 +298,8 @@ def submit(worker, request, path: Path):
     rows, started = [], time.perf_counter()
     for event in worker.submit(path):
         if event["type"] == "result":
-            rows.append(event["result"])
+            # Seconds from submission to this result's arrival, kept beside the row.
+            rows.append({**event["result"], "_arrival_s": time.perf_counter() - started})
         elif event["type"] == "failed":
             raise SystemExit(f"FAILED {path.name}: {event.get('error')}")
     return time.perf_counter() - started, rows
@@ -263,11 +322,18 @@ def main():
     )
     parser.add_argument("--repeats", type=int, default=1, help="timed sweeps in the one warm worker")
     parser.add_argument(
+        "--warmup",
+        choices=("two", "none"),
+        default="two",
+        help="'none' times sweep 1 in a fresh worker with no warm-up request (cold first frequency)",
+    )
+    parser.add_argument(
         "--warmup-frequencies",
         type=float,
         nargs="*",
         default=None,
-        help="warm-up request frequencies (default: two from --frequencies); give none to skip the warm-up",
+        help="warm-up request frequencies instead of two from --frequencies (recorded as warmup 'custom'); "
+        "give none to skip the warm-up (same as --warmup none)",
     )
     parser.add_argument(
         "--out", type=Path, required=True, help="run JSON; with --repeats N > 1, one file per sweep as <out>_r<i>.json"
@@ -281,17 +347,41 @@ def main():
         paths = type(cpu)(**{**cpu.__dict__, "project": Path(cpu.root) / f"julia_{args.backend}"})
     if args.request:
         script = paths.system_solver
-        build = lambda f: system_request(args.request, args.backend, args.precision, f)  # noqa: E731
+        build = lambda f, positions=None: system_request(  # noqa: E731
+            args.request, args.backend, args.precision, f, positions
+        )
     else:
         script = paths.source_solver
-        build = lambda f: source_request(args.mesh.resolve(), args.backend, f, args.scale, args.tag)  # noqa: E731
+        build = lambda f, positions=None: source_request(  # noqa: E731
+            args.mesh.resolve(),
+            args.backend,
+            f if positions is None else [f[p] for p in positions],
+            args.scale,
+            args.tag,
+        )
 
     root = Path(paths.root)
     commit = subprocess.run(
         ["git", "-C", str(root), "rev-parse", "--short", "HEAD"], capture_output=True, text=True
     ).stdout.strip()
+    # Absolute: the worker process starts in the solver directory, so a relative --out would point
+    # it at the wrong request files (PR #30 review).
+    args.out = args.out.resolve()
+    # Refuse a used output set before any sweep: a failed rerun under the same name would mix its
+    # sweeps with an earlier run's and still look complete (PR #41 review). Earlier data is kept.
+    taken = [path for repeat in range(1, args.repeats + 1) if (path := run_path(args, repeat)).exists()]
+    if taken:
+        raise SystemExit(f"output already exists, choose another --out: {', '.join(str(p) for p in taken)}")
+    # The request directory doubles as the run's reservation: mkdir is atomic, so of two runs
+    # started with the same --out only one proceeds, before its first submit (PR #41 review).
     scratch = args.out.with_suffix(".requests")
-    scratch.mkdir(parents=True, exist_ok=True)
+    scratch.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        scratch.mkdir()
+    except FileExistsError:
+        raise SystemExit(
+            f"{scratch} exists: another run uses this --out or an earlier one stopped; choose another --out"
+        ) from None
     worker = EngineWorker(
         julia_executable="julia", solver_script=script, julia_threads=args.threads, julia_project=paths.project
     )
@@ -304,21 +394,45 @@ def main():
                 "metal", {"available": True, "reason": "", "phasor_conventions": ["exp(-i omega t)"]}
             )
         freqs = list(args.frequencies)
-        warmup = warmup_frequencies(freqs, args.warmup_frequencies)
-        warmup_s = submit(worker, build(warmup), scratch / "warmup.json")[0] if warmup else 0.0
-        sweeps = []
-        for repeat in range(args.repeats):
+        warmup = [] if args.warmup == "none" else warmup_frequencies(freqs, args.warmup_frequencies)
+        if not warmup:
+            args.warmup = "none"
+        elif args.warmup_frequencies is not None:
+            args.warmup = "custom"  # compare_benchmarks refuses to mix it with 'two' unless allowed
+        args.warmup_used = warmup  # stored with each run, compared by compare_benchmarks.py
+        # The default warm-up takes two slots of the measured sweep, so its weight rows come from
+        # those slots (PR #38 review: by frequency alone a repeated frequency was ambiguous).
+        warmup_s = None
+        if warmup:
+            default = args.warmup_frequencies is None
+            warmup_request = build(freqs, warmup_positions(freqs)) if default else build(warmup)
+            warmup_s = submit(worker, warmup_request, scratch / "warmup.json")[0]
+        for repeat in range(1, args.repeats + 1):
             memory = PeakMemory(worker._process.pid)
             before_mb = memory.current_mb()
             with memory:
-                wall_s, rows = submit(worker, build(freqs), scratch / f"sweep_{repeat + 1}.json")
-            sweeps.append((wall_s, rows, before_mb, memory.peak_mb))
+                wall_s, rows = submit(worker, build(freqs), scratch / f"sweep_{repeat}.json")
+            # Saved before the next sweep and before the worker is stopped, so a later failure or a
+            # teardown timeout keeps every finished sweep (PR #30 review).
+            write_run(
+                run_path(args, repeat),
+                args,
+                commit,
+                startup_s,
+                warmup_s,
+                repeat,
+                wall_s,
+                rows,
+                before_mb,
+                memory.peak_mb,
+            )
     finally:
         worker.terminate()
 
-    for repeat, (wall_s, rows, before_mb, peak_mb) in enumerate(sweeps, start=1):
-        out = args.out if args.repeats == 1 else args.out.with_name(f"{args.out.stem}_r{repeat}.json")
-        write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, before_mb, peak_mb)
+
+def run_path(args, repeat):
+    """Result JSON of sweep `repeat`: --out itself for one sweep, <out>_r<i>.json otherwise."""
+    return args.out if args.repeats == 1 else args.out.with_name(f"{args.out.stem}_r{repeat}.json")
 
 
 def write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, before_mb, peak_mb):
@@ -330,6 +444,7 @@ def write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, befo
             {
                 "freq_hz": float(result["freq_hz"]),
                 "requested_freq_hz": float(requested_frequency),
+                "arrival_s": result.get("_arrival_s"),
                 "timings": {k: v for k, v in timings.items() if isinstance(v, (int, float))},
                 "diagnostics": {k: v for k, v in diagnostics.items() if isinstance(v, (int, float, str, bool))},
             }
@@ -344,6 +459,8 @@ def write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, befo
         "threads": args.threads,
         "host": platform.machine(),
         "startup_s": startup_s,
+        "warmup": getattr(args, "warmup", "two"),
+        "warmup_frequencies": getattr(args, "warmup_used", None),
         "warmup_s": warmup_s,
         "repeat_in_worker": repeat,
         "wall_s": wall_s,
@@ -361,7 +478,10 @@ def write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, befo
         "outputs": outputs,
         "output_key_version": 2,
     }
-    out.write_text(json.dumps(record))
+    # Atomic: a reader never sees a half-written run, and an interrupted write leaves no file.
+    partial = out.with_name(out.name + ".partial")
+    partial.write_text(json.dumps(record))
+    os.replace(partial, out)
     totals = {}
     for row in frequencies:
         for key, value in row["timings"].items():

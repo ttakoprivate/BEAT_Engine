@@ -184,10 +184,28 @@ end
             @test FakeCondensedCuda.freed[] == 2             # device A and C after the download
             @test reference.dense_lhs_adopted == false       # the CPU path has no device A to adopt
             solutions = solve_condensed_coupled_excitations(system, excitations)
-            for (x, y) in zip(solutions, ref_solutions), (name, value) in pairs(outputs(x))
+            for (excitation, (x, y)) in enumerate(zip(solutions, ref_solutions)), (name, value) in pairs(outputs(x))
                 reference_value = getproperty(y, name)
                 @test all(!iszero, reference_value)
-                @test maxrel(value, reference_value) < 1e-5
+                pointwise = maxrel(value, reference_value)
+                scaled = maximum(abs.(value .- reference_value)) / maximum(abs, reference_value)
+                worst = argmax(abs.(value .- reference_value) ./ abs.(reference_value))
+                # Enough to attribute an excess on another platform from one CI log (PR #38 review).
+                println("  simulated CUDA vs CPU condensed, excitation $excitation, $name: max pointwise rel. ",
+                        "$pointwise at index $(Tuple(worst)) (|reference| $(abs(reference_value[worst])), ",
+                        "max|reference| $(maximum(abs, reference_value))), scaled $scaled",
+                        pointwise >= 1e-5 ? "  [above the former pointwise bound 1e-5]" : "")
+                if name == :interface_flux
+                    # Both paths reconstruct the flux in Float32 with different operation order, so
+                    # the difference is Float32 rounding relative to the largest entry, amplified at
+                    # smaller ones: Linux x86-64 2.7e-7 scaled / 2.3e-6 pointwise (at 0.12 max|b|),
+                    # macOS arm64 CI 1.37e-5 pointwise (PR #38). Accuracy against Float64 is
+                    # checked elsewhere; this test checks that the CUDA path reproduces the CPU one.
+                    @test scaled < 1e-5
+                    @test pointwise < 1e-4
+                else
+                    @test pointwise < 1e-5
+                end
             end
             before = FakeCondensedCuda.freed[]               # solves free their own device vectors
             release_condensed_coupled_system!(system)

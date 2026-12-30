@@ -5,9 +5,14 @@
 end
 
 @inline function _cuda_bm_add_rhs!(rhs_re, rhs_im, row, slp_re, slp_im, adj_re, adj_im, q, inverse_k, face=1)
-    row = ndims(rhs_re) == 2 ? row + (face - 1) * size(rhs_re, 1) : row
     coefficient_re = -slp_re + inverse_k * adj_im
     coefficient_im = -slp_im - inverse_k * adj_re
+    _cuda_bm_emit_rhs!(rhs_re, rhs_im, row, face, coefficient_re, coefficient_im, q)
+    return nothing
+end
+
+@inline function _cuda_bm_emit_rhs!(rhs_re, rhs_im, row, face, coefficient_re, coefficient_im, q)
+    row = ndims(rhs_re) == 2 ? row + (face - 1) * size(rhs_re, 1) : row
     q_re = real(q)
     q_im = imag(q)
     _cuda_atomic_add!(rhs_re, row, coefficient_re * q_re - coefficient_im * q_im)

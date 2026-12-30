@@ -19,12 +19,14 @@ include(joinpath(@__DIR__, "src", "BeatEngineCoupledCondensed.jl"))
 using .BeatEngineCoupledCondensed
 include(joinpath(@__DIR__, "src", "BeatEngineSpeakerRom.jl"))
 using .BeatEngineSpeakerRom
+include(joinpath(@__DIR__, "fem_regions.jl"))
 
 include(joinpath(@__DIR__, "src", "BeatEngineInterfaceVelocity.jl"))
 using .BeatEngineInterfaceVelocity
 include(joinpath(@__DIR__, "src", "BeatEngineInterfaceRadiation.jl"))
 using .BeatEngineInterfaceRadiation
 include(joinpath(@__DIR__, "exterior_rhs_policy.jl"))
+include(joinpath(@__DIR__, "exterior_scattering.jl"))
 
 include(joinpath(@__DIR__, "continuous_speaker_rom.jl"))
 
@@ -37,6 +39,18 @@ const COMPILED_WORKER_LOAD = Ref{Any}(nothing)
 # condensed solver while its system is still alive.
 const CONDENSED_MODEL_HOOK = Ref{Any}(nothing)
 const CONDENSED_SOLVED_HOOK = Ref{Any}(nothing)
+
+# What the entry point loaded, reported in the ready announcement and result diagnostics.
+# One constructor (and one concrete Dict type) for `coupled_solver.jl` and the precompile
+# workload, so the cached JSON writer is the one a worker uses.
+function compiled_worker_load(requested, loaded, fallback_reason)
+    return Dict{String,Union{Nothing,String}}(
+        "requested_bundle" => requested === nothing ? nothing : String(requested),
+        "loaded_bundle" => loaded === nothing ? nothing : String(nameof(loaded)),
+        "driver_mode" => loaded === nothing ? "source" : "bundle",
+        "fallback_reason" => fallback_reason,
+    )
+end
 
 function record_result_provenance!(result, request)
     diagnostics = result["diagnostics"]
@@ -57,9 +71,11 @@ function record_result_provenance!(result, request)
         "execution" => Dict("backend" => backend, "device" => device, "device_query_error" => device_error,
             "precision" => get(diagnostics, "precision", nothing), "solver_options" => deepcopy(request["solver_options"])),
         "meshes" => deepcopy(RUN_MESH_PROVENANCE[]),
+        "region_materials" => region_materials_provenance(request),
     )
     return result
 end
+
 const BEM_FIELD_EVALUATION_CACHES = Dict{String,Any}()
 const BEM_FIELD_EVALUATION_CACHE_ORDER = String[]
 const MAX_BEM_FIELD_EVALUATION_CACHES = Int(BeatEngineContract.WORKER["field_cache"]["max_entries"])
@@ -846,6 +862,10 @@ function exterior_neumann(mesh, excitation, density::T, omega::T) where {T<:Abst
     return values
 end
 
+# The CPU field kernel a compiled solve uses on `backend`: BLAB_BEAT_CPU_FIELD_KERNEL (default
+# simd) on the CPU; other backends never read it, so they report the library default.
+exterior_cpu_field_kernel(backend::Symbol) = backend == :cpu ? BeatEngineCore.beat_cpu_field_kernel() : :scalar
+
 function exterior_field(points, mesh, pressure, neumann, wavenumber, cache, backend; cpu_kernel=:scalar)
     if backend == :cuda
         return evaluate_galerkin_field_cuda(points, mesh, pressure, neumann, wavenumber, cache)
@@ -979,7 +999,7 @@ function parse_field_output_points(outputs, ::Type{T}) where {T<:AbstractFloat}
     points_by_output = Dict{String,Vector{SVector{3,T}}}()
     for output in outputs
         quantity = String(output["quantity"])
-        quantity in ("exterior_pressure", "interface_radiated_pressure") || continue
+        quantity in ("exterior_pressure", "interface_radiated_pressure", BeatEngineContract.scattering_pressures...) || continue
         raw_points = get(get(output, "options", Dict{String,Any}()), "points_m", Any[])
         isempty(raw_points) && error(quantity == "exterior_pressure" ?
             "exterior_pressure output requires options.points_m." :
@@ -1062,6 +1082,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     options = get(request, "solver_options", Dict{String,Any}())
     precision_name = lowercase(String(get(options, "precision", "float32")))
     precision_name in ("float32", "float64") || error("Exterior precision must be float32 or float64.")
+    scattering = any(c["kind"] == "incident_plane_wave" for c in components)
     has_transducers = any(component["kind"] == "electrodynamic_transducer" for component in components)
     backend = Symbol(lowercase(String(get(options, "bem_backend", "cpu"))))
     backend in (:cpu, :cuda, :rocm, :metal) || error("Exterior BEM backend must be cpu, cuda, rocm, or metal.")
@@ -1115,7 +1136,17 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
         system, excitation_port_ids, boundaries, bem_domain, mesh, unbounded_region, symmetry_mode,
         symmetry_tolerance=symmetry_tolerance,
     ) : nothing
-    excitations = has_transducers ? lumped.basis : exterior_excitations(
+    if scattering
+        validate_scatterer(mesh, symmetry_mode == :ground)
+        if symmetry_mode == :ground
+            all(x -> x[2] >= 0, Iterators.flatten(values(field_points_by_output))) ||
+                error("Ground scattering receivers must lie at Y >= 0")
+        end
+    end
+    treatments = Dict(bem_domain.boundary_tag_by_id[b["id"]] => b["parameters"]["wall_impedance"]
+        for b in boundaries if haskey(b["parameters"], "wall_impedance") && scattering)
+    excitations = scattering ? scattering_waves(system, excitation_port_ids, FloatType, symmetry_mode == :ground) :
+        has_transducers ? lumped.basis : exterior_excitations(
         excitation_port_ids,
         (ports=port_objects, items=components),
         boundaries,
@@ -1131,10 +1162,10 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     singular_order = Int(get(options, "singular_order", 4))
     base_rule = triangle_rule(FloatType, base_order)
     singular_cache = build_singular_correction_cache(mesh, singular_order)
-    identity_p1_p1 = direct_cuda_assembly ? nothing : assemble_l2_identity_matrix(
+    identity_p1_p1 = direct_cuda_assembly || scattering ? nothing : assemble_l2_identity_matrix(
         mesh, p1_space, dp0_space, base_rule, :p1, :p1; symmetry_mode=symmetry_mode,
     )
-    identity_p1_dp0 = direct_cuda_assembly ? nothing : assemble_l2_identity_matrix(
+    identity_p1_dp0 = direct_cuda_assembly || scattering ? nothing : assemble_l2_identity_matrix(
         mesh, p1_space, dp0_space, base_rule, :p1, :dp0; symmetry_mode=symmetry_mode,
     )
     cpu_field_cache = build_field_evaluation_cache(mesh, base_rule; symmetry_mode=symmetry_mode)
@@ -1286,7 +1317,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
             rule = backend in (:cpu, :rocm) ? get!(rule_cache, selection.order) do
                 triangle_rule(FloatType, selection.order)
             end : base_rule
-            selected_identity = backend == :cpu ? get!(identity_cache, selection.order) do
+            selected_identity = backend == :cpu && !scattering ? get!(identity_cache, selection.order) do
                 (
                     assemble_l2_identity_matrix(
                         mesh, p1_space, dp0_space, rule, :p1, :p1; symmetry_mode=symmetry_mode,
@@ -1321,9 +1352,15 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 selected_device_cache = selected_cache.device_cache
                 selected_device_identity_cache = selected_cache.device_identity_cache
             end
-            neumann_values = has_transducers ?
-                exterior_basis_neumann_values(mesh, excitations, density, omega, lumped.operators) :
-                [exterior_neumann(mesh, excitation, density, omega) for excitation in excitations]
+            robin_weights = nothing
+            if scattering
+                robin_weights, neumann_values, wall_admittances = scattering_loads(
+                    mesh, excitations, treatments, frequency_hz, sound_speed, density, omega, wavenumber)
+            else
+                neumann_values = has_transducers ?
+                    exterior_basis_neumann_values(mesh, excitations, density, omega, lumped.operators) :
+                    [exterior_neumann(mesh, excitation, density, omega) for excitation in excitations]
+            end
             operators = nothing
             metal_solve_method = :lu
             exterior_rhs = nothing
@@ -1332,7 +1369,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 assembly_started = time_ns()
                 cpu_direct_system = assemble_burton_miller_neumann_system_cpu(
                     mesh, p1_space, dp0_space, reduce(hcat, neumann_values), wavenumber, rule;
-                    identity_p1_p1=selected_identity[1], identity_p1_dp0=selected_identity[2],
+                    identity_p1_p1=selected_identity[1], identity_p1_dp0=selected_identity[2], robin_weights,
                     singular_order=singular_order, singular_cache=singular_cache,
                     cpu_cache=selected_cpu_cache, symmetry_mode=symmetry_mode,
                     regular_kernel=cpu_regular_kernel, singular_kernel=cpu_singular_kernel,
@@ -1346,7 +1383,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
             elseif direct_cuda_assembly
                 pressures, assembly_s, solve_s, exterior_rhs = solve_exterior_direct_cuda(
                     mesh, p1_space, dp0_space, neumann_values, wavenumber, rule;
-                    rhs_mode=exterior_rhs_requested_mode,
+                    rhs_mode=exterior_rhs_requested_mode, robin_weights,
                     device_cache=device_cache,
                     singular_cache=singular_cache,
                     device_singular_cache=device_singular_cache,
@@ -1418,6 +1455,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 end
                 solve_s = (time_ns() - solve_started) / 1.0e9
             end
+            scattering && scattered_flux!(neumann_values, pressures, robin_weights, mesh)
             basis_pressures = pressures
             network_solution = nothing
             if has_transducers
@@ -1440,14 +1478,30 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
             fields_by_excitation = [Dict{String,Any}() for _ in pressures]
             for output in outputs
                 quantity = String(output["quantity"])
-                if quantity == "exterior_pressure"
+                if quantity == "exterior_absorbed_power"
+                    values = map(pressures, excitations) do p, wave
+                        FloatType(exterior_absorbed_power(mesh, p, wave, outgoing_wavenumber(wavenumber), wall_admittances))
+                    end
+                    push!(quantities, quantity_wire(output, values, "W", ["excitation"]))
+                elseif quantity in BeatEngineContract.scattering_pressures
+                    field_started = time_ns()
+                    points = field_points_by_output[String(output["id"])]
+                    values = map(pressures, neumann_values, excitations) do p, q, wave
+                        field = exterior_field(points, mesh, p, q, wavenumber, selected_field_cache, backend;
+                            cpu_kernel=exterior_cpu_field_kernel(backend))
+                        quantity == "exterior_total_pressure" ?
+                            field .+ [background_pressure(x, wave, outgoing_wavenumber(wavenumber)) for x in points] : field
+                    end
+                    push!(quantities, quantity_wire(output, rows(values, FloatType), "Pa", ["excitation", "observation"]))
+                    field_s += (time_ns() - field_started) / 1.0e9
+                elseif quantity == "exterior_pressure"
                     field_started = time_ns()
                     values = Vector{Vector{Complex{FloatType}}}()
                     for (fields, pressure, neumann) in zip(fields_by_excitation, pressures, neumann_values)
                         push!(values, exterior_output_fields!(fields, String(output["id"]),
                             field_points_by_output, mesh, pressure, neumann, wavenumber,
                             selected_field_cache, backend, field_batch, metal_field_batch;
-                            cpu_kernel=backend == :cpu ? BeatEngineCore.beat_cpu_field_kernel() : :scalar,
+                            cpu_kernel=exterior_cpu_field_kernel(backend),
                             metal_field_points=metal_field_points))
                     end
                     push!(
@@ -1534,11 +1588,11 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 "forced_float64" => forced_float64,
                 "bem_backend" => String(backend),
                 "symmetry" => String(symmetry_mode),
-                "formulation" => "exterior_burton_miller_neumann",
+                "formulation" => scattering ? "exterior_burton_miller_scattering_v1" : "exterior_burton_miller_neumann",
                 "burton_miller_assembly" => assembly_mode,
                 "cpu_regular_kernel" => backend == :cpu ? String(cpu_regular_kernel) : nothing,
                 "cpu_singular_kernel" => backend == :cpu ? String(cpu_singular_kernel) : nothing,
-                "cpu_field_kernel" => backend == :cpu ? String(BeatEngineCore.beat_cpu_field_kernel()) : nothing,
+                "cpu_field_kernel" => backend == :cpu ? String(exterior_cpu_field_kernel(backend)) : nothing,
                 "metal_regular_kernel" => backend == :metal ?
                     (direct_metal_assembly ? "packed_fused" : String(BeatEngineCore._normalized_metal_regular_kernel_mode())) : nothing,
                 "metal_singular_kernel" => backend == :metal ?
@@ -1699,6 +1753,24 @@ function per_interface_errors(
     return pressure_errors, flux_errors
 end
 
+"""Interface map of a region's boundary in the aggregated FEM numbering."""
+function aggregated_interface_map(local_map, domain)
+    faces = domain.face_indices[local_map.fem_face_indices]
+    all(>(0), faces) || error("An interface face of region $(repr(domain.id)) lies on a region seam.")
+    return ConformingInterfaceMap(domain.vertex_indices[local_map.fem_vertex_indices],
+        local_map.fem_to_bem_vertex_indices, faces, local_map.bem_face_indices, local_map.normal_sign)
+end
+
+"""
+    aggregate_fem_domains(meshes, bounded_regions, boundaries, T; moving_boundary_ids)
+
+Aggregate the bounded regions into one FEM mesh. Regions on different meshes, and regions on
+one mesh separated by a face assigned on both sides, keep separate (duplicated) nodes. Faces
+two regions on one mesh share without an assignment on either side are region seams: interior
+faces whose nodes the regions share. `domains[r].vertex_indices` maps region-local vertices
+to aggregated nodes; `node_offset` is the region's offset in the wire layout
+(`region_node_values`).
+"""
 function aggregate_fem_domains(
     meshes,
     bounded_regions,
@@ -1722,15 +1794,17 @@ function aggregate_fem_domains(
     fem_boundary_tag_by_id = Dict{String,Int}()
     domain_by_boundary_id = Dict{String,Int}()
     next_boundary_tag = 1
+    records = NamedTuple[]
+    full_mesh_by_id = Dict{String,Any}()
 
-    for region in bounded_regions
+    for (region_index, region) in enumerate(bounded_regions)
         length(region["mesh_ids"]) == 1 ||
             error("Each bounded region must currently contain exactly one FEM mesh.")
         mesh_id = String(only(region["mesh_ids"]))
         resource = object_by_id(meshes, mesh_id, "mesh")
         String(resource["purpose"]) == "fem_volume" ||
             error("Bounded region mesh must be a FEM volume.")
-        full_mesh = translated_volume_mesh(resource, T)
+        full_mesh = get!(() -> translated_volume_mesh(resource, T), full_mesh_by_id, mesh_id)
         selected_volume_tags = [
             Int(group["tag"])
             for group in region["volume_groups"]
@@ -1744,7 +1818,9 @@ function aggregate_fem_domains(
             error("All bounded FEM regions must use the same tetrahedron order.")
         end
         loss_model = get(region, "loss_model", Dict{String,Any}())
-        bulk_loss_factor = T(get(loss_model, "bulk_loss_factor", 0.0))
+        material = parse_region_material(loss_model, Float64)
+        porous = is_porous(material)
+        bulk_loss_factor = porous ? zero(T) : T(get(loss_model, "bulk_loss_factor", 0.0))
         isfinite(bulk_loss_factor) && zero(T) <= bulk_loss_factor <= one(T) || error(
             "Bounded-region FEM bulk loss factor must be finite and between 0 and 1.",
         )
@@ -1765,10 +1841,14 @@ function aggregate_fem_domains(
             local_tag_map[source_tag] = solver_tag
             boundary_id = String(boundary["id"])
             fem_boundary_tag_by_id[boundary_id] = solver_tag
-            domain_by_boundary_id[boundary_id] = length(domains) + 1
+            domain_by_boundary_id[boundary_id] = region_index
             parameters = get(boundary, "parameters", Dict{String,Any}())
             boundary_kind = String(boundary["kind"])
             thermoviscous_model = get(parameters, "thermoviscous_wall_losses", "off")
+            porous && !(boundary_kind in ("rigid", "moving", "interface", "unused") &&
+                        thermoviscous_model == "off" && !haskey(parameters, "wall_impedance")) && error(
+                "Boundary $(repr(boundary_id)) of porous region $(repr(String(region["id"]))) must be a " *
+                "rigid, moving, interface or unused boundary without wall losses or wall impedance.")
             thermoviscous_model in ("off", "thin_boundary_layer") || error(
                 "Unsupported thermoviscous wall loss model: $thermoviscous_model")
             if thermoviscous_model == "thin_boundary_layer"
@@ -1813,59 +1893,68 @@ function aggregate_fem_domains(
                 )
             end
         end
+        # Region-local vertex -> full-mesh vertex (restrict_volume_mesh keeps them sorted).
+        full_vertices = zeros(Int, length(selection.mesh.vertices))
+        for (full, local_index) in selection.vertex_index_map
+            full_vertices[local_index] = full
+        end
+        full_faces = [BeatEngineCoupled._sorted_face(ntuple(k -> full_vertices[face[k]], 3))
+                      for face in selection.mesh.boundary_faces]
+        push!(records, (
+            id=String(region["id"]), mesh_id=mesh_id, full_mesh=full_mesh, selection=selection,
+            material=material, bulk_loss_factor=bulk_loss_factor, local_tag_map=local_tag_map,
+            full_vertices=full_vertices, full_faces=full_faces,
+            tetrahedron_indices=findall(in(Set(selected_volume_tags)), full_mesh.tetra_physical_tags),
+            exterior_faces=_selection_exterior_faces(full_mesh, Set(selected_volume_tags)),
+            assigned_faces=Set(face for (face, tag) in zip(full_faces, selection.mesh.boundary_physical_tags)
+                               if haskey(local_tag_map, tag)),
+        ))
+    end
+
+    seam_analysis = find_region_seams(records)
+    seam_owner = seam_node_owners(seam_analysis.seam_links)
+    aggregated_by_owner = Dict{Tuple{Int,Int},Int}()
+    node_offset = 0
+    for (region_index, record) in enumerate(records)
+        selection = record.selection
+        seam_faces = seam_analysis.seam_faces[region_index]
+        kept_faces = [!(face in seam_faces) for face in record.full_faces]
         remapped_boundary_tags = [
-            get(local_tag_map, tag, 0)
-            for tag in selection.mesh.boundary_physical_tags
+            get(record.local_tag_map, tag, 0)
+            for (tag, kept) in zip(selection.mesh.boundary_physical_tags, kept_faces) if kept
         ]
         any(==(0), remapped_boundary_tags) && error(
-            "Selected FEM region $(repr(String(region["id"]))) contains an unassigned boundary tag.",
+            "Selected FEM region $(repr(record.id)) contains an unassigned boundary tag.",
         )
 
-        vertex_offset = length(vertices)
-        face_offset = length(boundary_faces)
-        append!(vertices, selection.mesh.vertices)
-        append!(bulk_loss_factor_by_vertex, fill(bulk_loss_factor, length(selection.mesh.vertices)))
-        append!(
-            tetrahedra,
-            [
-                ntuple(index -> tetrahedron[index] + vertex_offset, 4)
-                for tetrahedron in selection.mesh.tetrahedra
-            ],
-        )
+        vertex_indices = append_region_vertices!(vertices, bulk_loss_factor_by_vertex, record, region_index,
+                                                 seam_owner, aggregated_by_owner)
+        face_indices = zeros(Int, length(kept_faces))
+        face_indices[kept_faces] = length(boundary_faces) .+ (1:count(kept_faces))
+        tetrahedron_range = (length(tetrahedra) + 1):(length(tetrahedra) + length(selection.mesh.tetrahedra))
+        remap(element) = map(index -> vertex_indices[index], element)
+        append!(tetrahedra, remap.(selection.mesh.tetrahedra))
         append!(tetra_tags, selection.mesh.tetra_physical_tags)
-        append!(
-            quadratic_tetrahedra,
-            [
-                ntuple(index -> tetrahedron[index] + vertex_offset, 10)
-                for tetrahedron in selection.mesh.quadratic_tetrahedra
-            ],
-        )
-        append!(
-            boundary_faces,
-            [
-                ntuple(index -> face[index] + vertex_offset, 3)
-                for face in selection.mesh.boundary_faces
-            ],
-        )
+        append!(quadratic_tetrahedra, remap.(selection.mesh.quadratic_tetrahedra))
+        append!(boundary_faces, remap.(selection.mesh.boundary_faces[kept_faces]))
         append!(boundary_tags, remapped_boundary_tags)
-        append!(
-            quadratic_boundary_faces,
-            [
-                ntuple(index -> face[index] + vertex_offset, 6)
-                for face in selection.mesh.quadratic_boundary_faces
-            ],
-        )
+        isempty(selection.mesh.quadratic_boundary_faces) ||
+            append!(quadratic_boundary_faces, remap.(selection.mesh.quadratic_boundary_faces[kept_faces]))
         push!(
             domains,
             (
-                id=String(region["id"]),
-                mesh_id=mesh_id,
+                id=record.id,
+                mesh_id=record.mesh_id,
                 selection=selection,
-                vertex_offset=vertex_offset,
-                face_offset=face_offset,
+                node_offset=node_offset,
+                vertex_indices=vertex_indices,
+                face_indices=face_indices,
                 vertex_count=length(selection.mesh.vertices),
+                tetrahedron_range=tetrahedron_range,
+                material=record.material,
             ),
         )
+        node_offset += length(selection.mesh.vertices)
     end
 
     mesh = VolumeMesh{T}(
@@ -1884,6 +1973,8 @@ function aggregate_fem_domains(
         fem_boundary_tag_by_id=fem_boundary_tag_by_id,
         domain_by_boundary_id=domain_by_boundary_id,
         bulk_loss_factor_by_vertex=bulk_loss_factor_by_vertex,
+        has_porous_regions=any(domain -> is_porous(domain.material), domains),
+        region_seams=seam_analysis.seams,
         wall_impedances=wall_impedances,
         thermoviscous_walls=thermoviscous_walls,
         plane_wave_terminations=plane_wave_terminations,
@@ -1941,11 +2032,7 @@ function combined_interface_map_from_wire(
             "Interface $(repr(interface_id)) references BEM mesh " *
             "$(repr(bem_mesh_id)) outside the unbounded region.",
         )
-        mapped = offset_interface_map(
-            local_map;
-            fem_vertex_offset=domain.vertex_offset,
-            fem_face_offset=domain.face_offset,
-        )
+        mapped = aggregated_interface_map(local_map, domain)
         push!(maps, mapped)
         count = length(mapped.fem_vertex_indices)
         push!(ranges, next_interface_dof:(next_interface_dof + count - 1))
@@ -2389,6 +2476,19 @@ function solve_interior_request(request, system, bounded_regions; event_mode=fal
     bulk_loss_mass = spdiagm(
         0 => FloatType.(fem_domains.bulk_loss_factor_by_vertex),
     ) * mass
+    # Requests with porous regions form sum_r a_r K_r + b_r M_r on the air pattern;
+    # air-only requests keep the original operator arithmetic (bit-identical results).
+    # Region seams also take this path: each region's air bulk loss then acts on its own
+    # elements, which per-vertex row scaling cannot express at shared seam nodes.
+    region_operator = fem_domains.has_porous_regions || !isempty(fem_domains.region_seams) ?
+                      prepare_region_fem_operator(
+        fem_mesh,
+        [domain.tetrahedron_range for domain in fem_domains.domains],
+        [domain.material for domain in fem_domains.domains],
+        stiffness,
+        consistent_mass;
+        consistent_mass_weight=fem_consistent_mass_weight,
+    ) : nothing
     wall_operators = [
         begin
             face_indices = findall(==(Int(spec.tag)), fem_mesh.boundary_physical_tags)
@@ -2509,12 +2609,12 @@ function solve_interior_request(request, system, bounded_regions; event_mode=fal
         omega = FloatType(2pi) * frequency_hz
         wavenumber = omega / sound_speed
         assembly_started = time_ns()
-        fem_system = assemble_fem_dynamic_stiffness(
+        fem_system = isnothing(region_operator) ? assemble_fem_dynamic_stiffness(
             stiffness,
             mass,
             wavenumber;
             bulk_loss_mass=bulk_loss_mass,
-        )
+        ) : assemble_region_fem_operator(region_operator, omega, density, sound_speed)
         fem_system = add_thermoviscous_terms(
             fem_system, thermoviscous_operator, frequency_hz, sound_speed, density)
         for operator in wall_operators
@@ -2615,13 +2715,13 @@ function solve_interior_request(request, system, bounded_regions; event_mode=fal
                     quantities,
                     quantity_wire(
                         output,
-                        rows(fem_pressures, FloatType),
+                        rows([region_node_values(p, fem_domains.domains) for p in fem_pressures], FloatType),
                         "Pa",
                         ["excitation", "fem_node"],
                         metadata=Dict(
                             "mesh_ids" => [domain.mesh_id for domain in fem_domains.domains],
                             "region_ids" => [domain.id for domain in fem_domains.domains],
-                            "node_offsets" => [domain.vertex_offset for domain in fem_domains.domains],
+                            "node_offsets" => [domain.node_offset for domain in fem_domains.domains],
                             "node_counts" => [domain.vertex_count for domain in fem_domains.domains],
                         ),
                     ),
@@ -2678,6 +2778,11 @@ function solve_interior_request(request, system, bounded_regions; event_mode=fal
             thermoviscous_diagnostics(thermoviscous_operator, fem_domains.thermoviscous_walls,
                 frequency_hz, sound_speed, density)...,
             "relative_residual" => relative_residual,
+            (isnothing(region_operator) ? () : ("fem_region_materials" => region_material_diagnostics(
+                [domain.id for domain in fem_domains.domains], region_operator.materials,
+                frequency_hz_value, density, sound_speed),))...,
+            (isempty(fem_domains.region_seams) ? () :
+             ("fem_region_seams" => region_seams_wire(fem_domains.region_seams),))...,
             "timings" => Dict(
                 "assembly_s" => assembly_s,
                 "solve_s" => solve_s,
@@ -2827,6 +2932,15 @@ function solve_request_impl(request; event_mode=false)
         error("Unsupported coupled BEM backend: $bem_backend. Expected cpu, cuda, rocm, or metal.")
     precision_name, bem_backend, forced_float64 = beat_forced_precision(precision_name, bem_backend)
     forced_float64 === nothing || (FloatType = Float64)
+    # The CPU and CUDA coupled paths (condensed and monolithic) form per-region material
+    # operators. ROCm and Metal are not qualified for porous regions yet: refuse rather than
+    # solve a porous fill unverified (the worker's backend capabilities say the same).
+    porous_region_ids = [String(region["id"]) for region in bounded_regions
+                         if is_porous(parse_region_material(region["loss_model"], Float64))]
+    isempty(porous_region_ids) || bem_backend in BeatEngineCore.PER_REGION_MATERIAL_BACKENDS || error(
+        "Porous region materials are not supported on the $(bem_backend) backend in coupled FEM-BEM " *
+        "solves (regions $(join(repr.(porous_region_ids), ", "))); use the " *
+        "$(BeatEngineCore.per_region_material_backends_text()) backend.")
     symmetry_mode = BeatEngineCore.normalized_symmetry_mode(
         get(solver_options, "symmetry", "off"),
     )
@@ -2859,6 +2973,17 @@ function solve_request_impl(request; event_mode=false)
         moving_boundary_ids=Set(String(id) for component in components for id in component["boundary_ids"]),
     )
     fem_mesh = fem_domains.mesh
+    # Per-region materials (CPU, CUDA) for requests with porous regions or region seams, as in
+    # the interior solve: each region's air bulk loss then acts on its own elements. Requests
+    # with neither keep the original air operator arithmetic (bit-identical results). ROCm and
+    # Metal still scale mass rows per node, so their seams need equal bulk loss.
+    coupled_per_region = bem_backend in BeatEngineCore.PER_REGION_MATERIAL_BACKENDS &&
+                         (fem_domains.has_porous_regions || !isempty(fem_domains.region_seams))
+    coupled_per_region || require_uniform_seam_bulk_loss(fem_domains)
+    coupled_fem_regions = coupled_per_region ? (
+        tetrahedron_ranges=[domain.tetrahedron_range for domain in fem_domains.domains],
+        materials=[domain.material for domain in fem_domains.domains],
+    ) : nothing
     bem_domain = aggregate_bem_region(meshes, unbounded_region, boundaries, FloatType)
     bem_mesh = bem_domain.mesh
     symmetry_tolerance = max(
@@ -3167,6 +3292,7 @@ function solve_request_impl(request; event_mode=false)
                 wall_impedances=fem_domains.wall_impedances,
                 thermoviscous_walls=fem_domains.thermoviscous_walls,
                 bem_backend=bem_backend,
+                fem_regions=coupled_fem_regions,
             )
         else
             prepare_coupled_cache(
@@ -3182,6 +3308,7 @@ function solve_request_impl(request; event_mode=false)
                 bulk_loss_factor_by_vertex=fem_domains.bulk_loss_factor_by_vertex,
                 wall_impedances=fem_domains.wall_impedances,
                 thermoviscous_walls=fem_domains.thermoviscous_walls,
+                fem_regions=coupled_fem_regions,
             )
         end
         cache_setup_s = (time_ns() - cache_setup_started) / 1.0e9
@@ -3223,6 +3350,9 @@ function solve_request_impl(request; event_mode=false)
     pipeline_candidate = use_condensed_solver && bem_backend != :cuda && coupled_cache !== nothing &&
                          length(pipeline_frequencies) > 1
     try
+        # CPU exterior fields use BLAB_BEAT_CPU_FIELD_KERNEL (default simd), as exterior-only solves do.
+        # Read inside the `try` so an invalid value takes the normal error and cleanup path.
+        coupled_cpu_field_kernel = exterior_cpu_field_kernel(bem_backend)
         if metal_field_batch !== nothing
             metal_field_points = BeatEngineCore.prepare_metal_field_output_points(metal_field_batch.point_sets)
         end
@@ -3284,6 +3414,7 @@ function solve_request_impl(request; event_mode=false)
                         isnothing(get(solver_options, "speaker_rom_rank_experiment", nothing)),
                     bem_operators=sweep_pipeline === nothing ? nothing :
                                   () -> take_sweep_assembly!(sweep_pipeline, frequency_index - sweep_pipeline_start + 1),
+                    fem_regions=coupled_fem_regions,
                 )
             else
                 build_coupled_system(
@@ -3311,6 +3442,7 @@ function solve_request_impl(request; event_mode=false)
                     transducers=transducers,
                     transducer_operators=transducer_operators,
                     prescribed_bem_normal_velocity=prescribed_bem_normal_velocity,
+                    fem_regions=coupled_fem_regions,
                 )
             end
             assembly_s = (time_ns() - assembly_started) / 1.0e9
@@ -3424,14 +3556,15 @@ function solve_request_impl(request; event_mode=false)
                         quantities,
                         quantity_wire(
                             output,
-                            rows([solution.fem_pressure for solution in solutions], FloatType),
+                            rows([region_node_values(solution.fem_pressure, fem_domains.domains)
+                                  for solution in solutions], FloatType),
                             "Pa",
                             ["excitation", "fem_node"],
                             metadata=Dict(
                                 "mesh_ids" => [domain.mesh_id for domain in fem_domains.domains],
                                 "region_ids" => [domain.id for domain in fem_domains.domains],
                                 "node_offsets" => [
-                                    domain.vertex_offset for domain in fem_domains.domains
+                                    domain.node_offset for domain in fem_domains.domains
                                 ],
                                 "node_counts" => [
                                     domain.vertex_count for domain in fem_domains.domains
@@ -3598,11 +3731,12 @@ function solve_request_impl(request; event_mode=false)
                         for index in Base.axes(traces.pressure, 2)
                             values[excitation_index, index, :] = exterior_field(points, bem_mesh,
                                 traces.pressure[:, index], traces.normal_derivative[:, index],
-                                coupled_system.wavenumber, coupled_system.field_cache, bem_backend)
+                                coupled_system.wavenumber, coupled_system.field_cache, bem_backend;
+                                cpu_kernel=coupled_cpu_field_kernel)
                         end
                         values[excitation_index, end, :] = exterior_field(points, bem_mesh,
                             solution.bem_pressure, solution.bem_neumann, coupled_system.wavenumber,
-                            coupled_system.field_cache, bem_backend)
+                            coupled_system.field_cache, bem_backend; cpu_kernel=coupled_cpu_field_kernel)
                     end
                     push!(quantities, quantity_wire(output, values, "Pa",
                         ["excitation", "radiation_source", "observation"], metadata=Dict(
@@ -3634,7 +3768,8 @@ function solve_request_impl(request; event_mode=false)
                         pressures = [exterior_output_fields!(fields, String(output["id"]),
                             field_points_by_output, bem_mesh, solution.bem_pressure, solution.bem_neumann,
                             coupled_system.wavenumber, coupled_system.field_cache, bem_backend,
-                            field_batch, metal_field_batch; metal_field_points=metal_field_points)
+                            field_batch, metal_field_batch; cpu_kernel=coupled_cpu_field_kernel,
+                            metal_field_points=metal_field_points)
                             for (fields, solution) in zip(fields_by_excitation, solutions)]
                         if use_condensed_solver
                             error_estimate_pressures = pressures
@@ -3671,43 +3806,9 @@ function solve_request_impl(request; event_mode=false)
                             combined_pressure .+= weight .* solution.bem_pressure
                             combined_neumann .+= weight .* solution.bem_neumann
                         end
-                        pressure = if bem_backend == :cuda
-                            evaluate_galerkin_field_cuda(
-                                points,
-                                bem_mesh,
-                                combined_pressure,
-                                combined_neumann,
-                                coupled_system.wavenumber,
-                                coupled_system.field_cache,
-                            )
-                        elseif bem_backend == :rocm
-                            evaluate_galerkin_field_rocm(
-                                points,
-                                bem_mesh,
-                                combined_pressure,
-                                combined_neumann,
-                                coupled_system.wavenumber,
-                                coupled_system.field_cache,
-                            )
-                        elseif bem_backend == :metal
-                            evaluate_galerkin_field_metal(
-                                points,
-                                bem_mesh,
-                                combined_pressure,
-                                combined_neumann,
-                                coupled_system.wavenumber,
-                                coupled_system.field_cache,
-                            )
-                        else
-                            evaluate_galerkin_field_cpu(
-                                points,
-                                bem_mesh,
-                                combined_pressure,
-                                combined_neumann,
-                                coupled_system.wavenumber,
-                                coupled_system.field_cache,
-                            )
-                        end
+                        pressure = exterior_field(points, bem_mesh, combined_pressure, combined_neumann,
+                            coupled_system.wavenumber, coupled_system.field_cache, bem_backend;
+                            cpu_kernel=coupled_cpu_field_kernel)
                         if use_condensed_solver
                             error_estimate_pressures = [pressure]
                             error_estimate_boundary = (combined_pressure, combined_neumann)
@@ -3801,6 +3902,7 @@ function solve_request_impl(request; event_mode=false)
                 "coupled_bem_assembly" => hasproperty(coupled_system, :coupled_bem_assembly) ? String(coupled_system.coupled_bem_assembly) : "operators",
                 "coupled_bem_assembly_fallback_reason" => get(coupled_system, :coupled_bem_assembly_fallback_reason, nothing),
                 "coupled_host_zgemm" => BeatEngineCoupledCondensed.host_zgemm_path(),
+                "cpu_field_kernel" => bem_backend == :cpu ? String(coupled_cpu_field_kernel) : nothing,
                 "coupled_bem_image_fusion" => hasproperty(coupled_system, :coupled_bem_image_fusion) && coupled_system.coupled_bem_image_fusion,
                 "coupled_bem_max_registers" => hasproperty(coupled_system, :coupled_bem_max_registers) ? coupled_system.coupled_bem_max_registers : 0,
                 "linear_backend" => String(coupled_system.linear_backend),
@@ -3860,7 +3962,12 @@ function solve_request_impl(request; event_mode=false)
                     )
                     for region in bounded_regions
                 ),
+                (isempty(fem_domains.region_seams) ? () :
+                 ("fem_region_seams" => region_seams_wire(fem_domains.region_seams),))...,
                 "wall_impedance_boundary_ids" => [spec.boundary_id for spec in fem_domains.wall_impedances],
+                (isnothing(coupled_fem_regions) ? () : ("fem_region_materials" => region_material_diagnostics(
+                    [domain.id for domain in fem_domains.domains], coupled_fem_regions.materials,
+                    Float64(frequency_hz), Float64(density), Float64(sound_speed)),))...,
                 thermoviscous_diagnostics(
                     (use_condensed_solver ? coupled_system.cache.base : coupled_system.cache).thermoviscous_operator,
                     fem_domains.thermoviscous_walls, frequency_hz, sound_speed, density)...,
@@ -4235,16 +4342,24 @@ function retained_bem_field_evaluation_cache(
     mesh = BoundaryMesh(vertices, faces, ones(Int, length(faces)))
     rule = triangle_rule(T, quadrature_order)
     cpu_cache = build_field_evaluation_cache(mesh, rule; symmetry_mode=symmetry)
-    field_cache = if backend == :cuda
+    # Retained gradients from Metal solves use the host evaluator at the requested
+    # precision. Record the actual cache owner so eviction releases device caches only.
+    cache_backend = if backend == :metal && quantity == "pressure_gradient_v1"
+        BeatEngineCore.metal_module().functional() || error("Metal field evaluation requires a functional Metal device.")
+        :cpu
+    else
+        backend
+    end
+    field_cache = if cache_backend == :cuda
         build_cuda_field_evaluation_cache(cpu_cache)
-    elseif backend == :rocm
+    elseif cache_backend == :rocm
         build_rocm_field_evaluation_cache(cpu_cache)
-    elseif backend == :metal
+    elseif cache_backend == :metal
         build_metal_field_evaluation_cache(cpu_cache)
     else
         cpu_cache
     end
-    entry = (mesh=mesh, field_cache=field_cache, backend=backend)
+    entry = (mesh=mesh, field_cache=field_cache, backend=cache_backend)
     BEM_FIELD_EVALUATION_CACHES[cache_key] = entry
     push!(BEM_FIELD_EVALUATION_CACHE_ORDER, cache_key)
     while length(BEM_FIELD_EVALUATION_CACHE_ORDER) > MAX_BEM_FIELD_EVALUATION_CACHES
@@ -4273,7 +4388,6 @@ function evaluate_bem_field_request_impl(request, request_path)
     quantity = String(get(request, "field_quantity", "pressure"))
     quantity in ("pressure", "pressure_gradient_v1") || error("Unsupported BEM field quantity: $quantity")
     if quantity == "pressure_gradient_v1"
-        backend in (:cpu, :cuda, :rocm) || error("BEM pressure gradients require CPU, CUDA, or ROCm.")
         Int(get(request, "quadrature_order", 4)) == 4 || error("BEM gradients require fourth-order quadrature.")
     end
     retained = retained_bem_field_evaluation_cache(request, request_path, FloatType, backend, symmetry;
@@ -4321,8 +4435,8 @@ function evaluate_bem_field_request_impl(request, request_path)
     field_cache = retained.field_cache
     wavenumber = FloatType(2pi) * frequency_hz / sound_speed
     if quantity == "pressure_gradient_v1"
-        evaluator = backend == :cpu ? BeatEngineCore.evaluate_galerkin_field_gradient_cpu :
-            backend == :rocm ? BeatEngineCore.evaluate_galerkin_field_gradient_rocm :
+        evaluator = retained.backend == :cpu ? BeatEngineCore.evaluate_galerkin_field_gradient_cpu :
+            retained.backend == :rocm ? BeatEngineCore.evaluate_galerkin_field_gradient_rocm :
             BeatEngineCore.evaluate_galerkin_field_gradient_cuda
         return evaluator(points, mesh, pressure, normal_derivative, wavenumber, field_cache; symmetry_mode=symmetry)
     end
@@ -4377,9 +4491,9 @@ end
 
 include(joinpath(@__DIR__, "worker_backend_availability.jl"))
 
-function run_worker()
+function worker_ready_announcement()
     ready = worker_ready(worker_backend_availability())
-    ready["field_quantities"] = Dict(backend => ["pressure", "pressure_gradient_v1"] for backend in ("cpu", "cuda", "rocm"))
+    ready["field_quantities"] = Dict(backend => ["pressure", "pressure_gradient_v1"] for backend in ("cpu", "cuda", "rocm", "metal"))
     # BLAB_FORCE_FLOAT64 (#26): announce the backend substitution so the client negotiates the
     # backend that actually runs (Metal has no FP64 and falls back to the CPU).
     beat_force_float64() && (ready["force_float64"] = Dict(
@@ -4387,7 +4501,11 @@ function run_worker()
     ready["compiled_worker"] = COMPILED_WORKER_LOAD[]
     ready["worker_cleanup_policies"] = ["aggressive", "cuda_reuse"]
     push!(ready["operations"], "reclaim")
-    println(JSON.json(ready))
+    return ready
+end
+
+function run_worker()
+    println(JSON.json(worker_ready_announcement()))
     flush(stdout)
     requests_since_cleanup = 0
     for line in eachline(stdin)
