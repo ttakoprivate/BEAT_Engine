@@ -211,3 +211,12 @@ end
         @test diag_of(SDm.RefinedDenseLU(copy(matrix)))["dense_lu_library"] == "blas"
     end
 end
+
+@testset "dense_lu_with_library! labels Julia's generic LU (#44 review)" begin
+    F, library = MDL_CORE.dense_lu_with_library!(BigFloat[2 0; 0 3])
+    @test library == "generic" && F \ BigFloat[2, 3] == BigFloat[1, 1]
+    @test last(MDL_CORE.dense_lu_with_library!(view(ComplexF64[2 0; 0 3], :, :))) == "blas"
+    withenv("BLAB_DENSE_LU_LIBRARY" => nothing) do
+        @test last(MDL_CORE.dense_lu_with_library!(ComplexF32[2 0; 0 3]; refined=true)) == "blas"
+    end
+end
