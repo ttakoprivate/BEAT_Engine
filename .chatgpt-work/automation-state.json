@@ -21,15 +21,15 @@
     22
   ],
   "lease": {
-    "holder": "work-my9yy6ns-k0sdgmozvjc",
-    "acquired_at": "2026-12-30T10:05:07.000Z",
-    "expires_at": "2026-12-30T11:35:07.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 108
   },
   "last_completed_run": {
-    "id": "work-my9wqhu0-o4b3wsjp0l",
-    "started_at": "2026-12-30T09:03:09.000Z",
-    "completed_at": "2026-12-30T09:30:00.000Z",
+    "id": "work-my9yy6ns-k0sdgmozvjc",
+    "started_at": "2026-12-30T10:05:07.000Z",
+    "completed_at": "2026-12-30T10:07:02.000Z",
     "status": "reviewed",
     "source_commit": "950a938ad81e506f3beaaac5b237ef2d23c72e89",
     "checked_heads": {
@@ -49,7 +49,7 @@
       "34": "2153591f9f392c804fd0bf9454b80701f652f9f3",
       "35": "c63bd19a58098d2162e387c551281b0a5532d021",
       "37": "1517b5f490a7700d32179cce080819ea540a3ebe",
-      "38": "e02ea777482bd18ced6892f3c163774b5118678d",
+      "38": "2622dbae15a28c45a55cd6c0e7e257982e327b02",
       "40": "15ffb5276e5b6685bd5467a6b8e84d4adae70bdc",
       "41": "7da51284d32752517138d080b5a59c9981a4bdab",
       "42": "73bfede0936879afa97033099b53ac536f7c3cf2",
@@ -58,7 +58,7 @@
       "45": "4f566d62998b1bbfb8bd344372b3460ffc69300f",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "950a938ad81e506f3beaaac5b237ef2d23c72e89",
-      "claude/upstream-beat-0.15.0": "e02ea777482bd18ced6892f3c163774b5118678d",
+      "claude/upstream-beat-0.15.0": "2622dbae15a28c45a55cd6c0e7e257982e327b02",
       "claude/roadmap-owner-decisions": "15ffb5276e5b6685bd5467a6b8e84d4adae70bdc",
       "BumelantPZA/beat-metal-experimental": "018f15022ddbf6281fa22dad127b379aeb6fda7d",
       "claude/step6-hmatrix-metal": "73bfede0936879afa97033099b53ac536f7c3cf2",
@@ -72,29 +72,19 @@
     "actions": [
       {
         "pr": 38,
-        "commit": "e02ea777482bd18ced6892f3c163774b5118678d",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/38#pullrequestreview-6558115012"
-      },
-      {
-        "pr": 44,
-        "commit": "20a0581284607d6fb24456aa07e7d2708de92ec5",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/44#pullrequestreview-6557838651"
-      },
-      {
-        "pr": 45,
-        "commit": "4f566d62998b1bbfb8bd344372b3460ffc69300f",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/45#pullrequestreview-6557966469"
+        "commit": "2622dbae15a28c45a55cd6c0e7e257982e327b02",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/38#pullrequestreview-6558554587"
       }
     ],
-    "evidence": "PR38 at c0f0863: independent gate 2673 passed, Python 471 passed/1 skip, Ruff clean. At e02ea77: two confirmed result integrity failures, split suite 332 passed/3 existing broken (modified block 16/16). PR44 wrapper and strided-view diagnostics verified, 397 passed/3 existing broken. PR45 reapproved after merge: reference gate 2652 passed, actual Windows Julia suites green. Full pointwise results and commands in linked reviews.",
+    "evidence": "PR38 Mac kit verdict fix verified in 8 shell option/value cases. Python 473 passed/1 skip, Ruff clean. No solver changes.",
     "pending": [
       "Issue 12 awaits owner VACS sample.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
       "PR42: strict pointwise replay target, CPU CI failures and real hardware qualification remain open.",
       "PR43: kit approved. Real 15 kHz h343 comparison against CPU Float64 and owner merge pending; Windows Julia CI EBUSY.",
-      "PR38: Mac kit can exit successfully after failed numerical check; overlapping benchmark paths can overwrite a first repetition (from merged PR41). Current macOS CPU rerun cancelled; real h343 Metal evidence pending.",
       "PR44: diagnostics fixed. Actual Metal kernel/h343 qualification pending.",
-      "PR45: path threshold confirmed, macOS pointwise evidence recorded from PR38, Windows passed. Owner merge pending."
+      "PR45: path threshold confirmed, macOS pointwise evidence recorded from PR38, Windows passed. Owner merge pending.",
+      "PR38: kit verdict fix confirmed. Overlapping result paths deferred to a separate memory-fork PR. Real h343 Metal comparison at 10 and 20 kHz outstanding."
     ],
     "continuation": "Respond to new changes or owner evidence; do not repeat already reported findings."
   },
