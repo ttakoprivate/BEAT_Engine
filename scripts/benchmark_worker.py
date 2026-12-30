@@ -27,6 +27,7 @@ import base64
 import ctypes
 import json
 import math
+import os
 import platform
 import subprocess
 import sys
@@ -363,8 +364,24 @@ def main():
     commit = subprocess.run(
         ["git", "-C", str(root), "rev-parse", "--short", "HEAD"], capture_output=True, text=True
     ).stdout.strip()
+    # Absolute: the worker process starts in the solver directory, so a relative --out would point
+    # it at the wrong request files (PR #30 review).
+    args.out = args.out.resolve()
+    # Refuse a used output set before any sweep: a failed rerun under the same name would mix its
+    # sweeps with an earlier run's and still look complete (PR #41 review). Earlier data is kept.
+    taken = [path for repeat in range(1, args.repeats + 1) if (path := run_path(args, repeat)).exists()]
+    if taken:
+        raise SystemExit(f"output already exists, choose another --out: {', '.join(str(p) for p in taken)}")
+    # The request directory doubles as the run's reservation: mkdir is atomic, so of two runs
+    # started with the same --out only one proceeds, before its first submit (PR #41 review).
     scratch = args.out.with_suffix(".requests")
-    scratch.mkdir(parents=True, exist_ok=True)
+    scratch.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        scratch.mkdir()
+    except FileExistsError:
+        raise SystemExit(
+            f"{scratch} exists: another run uses this --out or an earlier one stopped; choose another --out"
+        ) from None
     worker = EngineWorker(
         julia_executable="julia", solver_script=script, julia_threads=args.threads, julia_project=paths.project
     )
@@ -390,19 +407,32 @@ def main():
             default = args.warmup_frequencies is None
             warmup_request = build(freqs, warmup_positions(freqs)) if default else build(warmup)
             warmup_s = submit(worker, warmup_request, scratch / "warmup.json")[0]
-        sweeps = []
-        for repeat in range(args.repeats):
+        for repeat in range(1, args.repeats + 1):
             memory = PeakMemory(worker._process.pid)
             before_mb = memory.current_mb()
             with memory:
-                wall_s, rows = submit(worker, build(freqs), scratch / f"sweep_{repeat + 1}.json")
-            sweeps.append((wall_s, rows, before_mb, memory.peak_mb))
+                wall_s, rows = submit(worker, build(freqs), scratch / f"sweep_{repeat}.json")
+            # Saved before the next sweep and before the worker is stopped, so a later failure or a
+            # teardown timeout keeps every finished sweep (PR #30 review).
+            write_run(
+                run_path(args, repeat),
+                args,
+                commit,
+                startup_s,
+                warmup_s,
+                repeat,
+                wall_s,
+                rows,
+                before_mb,
+                memory.peak_mb,
+            )
     finally:
         worker.terminate()
 
-    for repeat, (wall_s, rows, before_mb, peak_mb) in enumerate(sweeps, start=1):
-        out = args.out if args.repeats == 1 else args.out.with_name(f"{args.out.stem}_r{repeat}.json")
-        write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, before_mb, peak_mb)
+
+def run_path(args, repeat):
+    """Result JSON of sweep `repeat`: --out itself for one sweep, <out>_r<i>.json otherwise."""
+    return args.out if args.repeats == 1 else args.out.with_name(f"{args.out.stem}_r{repeat}.json")
 
 
 def write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, before_mb, peak_mb):
@@ -448,7 +478,10 @@ def write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, befo
         "outputs": outputs,
         "output_key_version": 2,
     }
-    out.write_text(json.dumps(record))
+    # Atomic: a reader never sees a half-written run, and an interrupted write leaves no file.
+    partial = out.with_name(out.name + ".partial")
+    partial.write_text(json.dumps(record))
+    os.replace(partial, out)
     totals = {}
     for row in frequencies:
         for key, value in row["timings"].items():

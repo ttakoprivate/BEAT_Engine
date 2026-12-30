@@ -620,3 +620,43 @@ end
         @test factorization.componentwise_backward_error ≈ omega rtol = 1e-12
     end
 end
+
+# PR #30 review: a short spill write (full disk, file-size limit) used to pass the constructor
+# silently and fail only later as an EOFError when a panel was read. It must fail at once, name
+# the byte counts and leave no file behind. A process-local RLIMIT_FSIZE (with SIGXFSZ ignored)
+# reproduces the short write; it runs in its own process because the limit cannot be undone.
+if Sys.islinux()
+    @testset "short spill write is rejected at construction" begin
+        source = joinpath(@__DIR__, "..", "src", "BeatEngineSplitDense.jl")
+        probe = """
+        using LinearAlgebra
+        include($(repr(source)))
+        mktempdir() do directory
+            matrix = ones(ComplexF32, 256, 256)          # 524288 bytes
+            ccall(:signal, Ptr{Cvoid}, (Cint, Ptr{Cvoid}), 25, Ptr{Cvoid}(1))
+            ccall(:setrlimit, Cint, (Cint, Ptr{UInt64}), 1, UInt64[131072, 131072]) == 0 || exit(3)
+            message = try
+                SpilledMatrix(matrix, directory)
+                ""
+            catch error
+                sprint(showerror, error)
+            end
+            occursin("524288 bytes needed", message) && occursin("131072 written", message) || exit(1)
+            isempty(readdir(directory)) || exit(2)
+        end
+        """
+        process = run(ignorestatus(`$(Base.julia_cmd()) --startup-file=no -e $probe`))
+        @test process.exitcode == 0
+    end
+end
+@testset "complete spill write keeps the data" begin
+    mktempdir() do directory
+        matrix = ComplexF32.(reshape(1:48, 6, 8)) .+ 0.5f0im
+        store = BeatEngineCoupled.SpilledMatrix(matrix, directory)
+        panel = similar(matrix, 6, 3)
+        BeatEngineCoupled._load_panel!(panel, store, 4:6)
+        @test panel == matrix[:, 4:6]
+        @test filesize(store.io) == sizeof(matrix)
+        close(store.io)
+    end
+end

@@ -593,3 +593,130 @@ def test_default_warmup_takes_the_weight_rows_of_its_sweep_slots(tmp_path, monke
     (warmup,) = submitted
     assert warmup["frequencies_hz"] == [20000.0, 30000.0]  # slots 1 and 3
     assert warmup["outputs"][0]["options"]["excitation_weights_sweep"] == [[2], [4]]
+
+
+class _FakeWorker:
+    """In-process stand-in for EngineWorker that answers each request from its own file."""
+
+    terminate_error = None
+    seen_paths = []
+
+    def __init__(self, **kwargs):
+        self._process = SimpleNamespace(pid=os.getpid())
+        self._worker_info = {}
+
+    def ensure_started(self):
+        pass
+
+    def submit(self, path):
+        # The real worker reads the file from the solver directory: a relative path would fail.
+        _FakeWorker.seen_paths.append(path)
+        request = json.loads(Path(path).read_text())
+        for frequency in request["frequencies_hz"]:
+            yield {"type": "result", "result": benchmark_result(frequency)}
+
+    def terminate(self):
+        if _FakeWorker.terminate_error is not None:
+            raise _FakeWorker.terminate_error
+
+
+def _run_benchmark_main(monkeypatch, out, repeats):
+    monkeypatch.setattr(benchmark, "EngineWorker", _FakeWorker)
+    monkeypatch.setattr(
+        benchmark, "engine_paths", lambda backend: SimpleNamespace(root=".", source_solver=Path("s.jl"), project="p")
+    )
+    monkeypatch.setattr(benchmark.PeakMemory, "_reader", lambda self: lambda: None)
+    argv = ["benchmark_worker.py", "--mesh", "probe.msh", "--backend", "cpu", "--frequencies", "2000", "3000"]
+    argv += ["--repeats", str(repeats), "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", argv)
+    benchmark.main()
+
+
+def test_relative_out_is_sent_to_the_worker_as_an_absolute_path(tmp_path, monkeypatch):
+    # PR #30 review: the worker starts in the solver directory, so request paths must be absolute.
+    monkeypatch.chdir(tmp_path)
+    _FakeWorker.terminate_error, _FakeWorker.seen_paths = None, []
+    _run_benchmark_main(monkeypatch, Path("rel") / "run.json", repeats=2)
+    assert _FakeWorker.seen_paths and all(Path(p).is_absolute() for p in _FakeWorker.seen_paths)
+    assert sorted(p.name for p in (tmp_path / "rel").glob("*.json")) == ["run_r1.json", "run_r2.json"]
+
+
+def test_finished_sweeps_survive_a_teardown_timeout(tmp_path, monkeypatch):
+    # PR #30 review: a second wait timeout after kill() used to lose every finished sweep.
+    _FakeWorker.terminate_error = benchmark.subprocess.TimeoutExpired("julia", 2.0)
+    _FakeWorker.seen_paths = []
+    try:
+        with pytest.raises(benchmark.subprocess.TimeoutExpired):
+            _run_benchmark_main(monkeypatch, tmp_path / "run.json", repeats=2)
+    finally:
+        _FakeWorker.terminate_error = None
+    for repeat in (1, 2):
+        record = json.loads((tmp_path / f"run_r{repeat}.json").read_text())
+        assert record["repeat_in_worker"] == repeat and len(record["frequencies"]) == 2
+    assert not list(tmp_path.glob("*.partial"))
+
+
+@pytest.mark.parametrize("repeats", [1, 2])
+def test_used_output_set_is_refused_before_any_sweep(tmp_path, monkeypatch, repeats):
+    # PR #41 review: a failed rerun under the same --out overwrote r1 but kept the old r2.
+    _FakeWorker.terminate_error, _FakeWorker.seen_paths = None, []
+    out = tmp_path / "run.json"
+    _run_benchmark_main(monkeypatch, out, repeats=repeats)
+    before = {p.name: p.read_text() for p in tmp_path.glob("*.json")}
+    _FakeWorker.seen_paths = []
+    with pytest.raises(SystemExit, match="already exists"):
+        _run_benchmark_main(monkeypatch, out, repeats=repeats)
+    assert _FakeWorker.seen_paths == []
+    assert {p.name: p.read_text() for p in tmp_path.glob("*.json")} == before
+
+
+def test_concurrent_run_with_the_same_out_is_refused(tmp_path, monkeypatch):
+    # PR #41 review: two runs started together with one --out could interleave their sweeps. The
+    # request directory is reserved atomically; the losing run stops before its first submit.
+    import subprocess
+    import textwrap
+
+    out = tmp_path / "run.json"
+    barrier = tmp_path / "go"
+    script = textwrap.dedent(
+        f"""
+        import sys, time, json, os
+        from pathlib import Path
+        from types import SimpleNamespace
+        sys.path.insert(0, {str(Path(__file__).parent)!r})
+        import pytest
+        import test_benchmark_tools as t
+        mp = pytest.MonkeyPatch()
+        def ensure_started(self):
+            # Both runs past their reservation before either submits (or 3 s if one stopped).
+            Path({str(tmp_path)!r}, f"started_{{os.getpid()}}").write_text("")
+            deadline = time.monotonic() + 3.0
+            while len(list(Path({str(tmp_path)!r}).glob("started_*"))) < 2 and time.monotonic() < deadline:
+                time.sleep(0.005)
+        t._FakeWorker.ensure_started = ensure_started
+        while not Path({str(barrier)!r}).exists():
+            time.sleep(0.005)
+        try:
+            t._run_benchmark_main(mp, Path({str(out)!r}), repeats=2)
+        except SystemExit as exit:
+            print("REFUSED", exit)
+            sys.exit(3)
+        """
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    processes = [
+        subprocess.Popen([sys.executable, "-c", script], env=env, stdout=subprocess.PIPE, text=True) for _ in range(2)
+    ]
+    barrier.write_text("")
+    codes = sorted(process.wait(timeout=60) for process in processes)
+    assert codes == [0, 3]
+    records = [json.loads((tmp_path / f"run_r{i}.json").read_text()) for i in (1, 2)]
+    assert [r["repeat_in_worker"] for r in records] == [1, 2]
+
+
+def test_existing_request_directory_refuses_before_any_sweep(tmp_path, monkeypatch):
+    _FakeWorker.terminate_error, _FakeWorker.seen_paths = None, []
+    (tmp_path / "run.requests").mkdir()
+    with pytest.raises(SystemExit, match="another run uses this --out"):
+        _run_benchmark_main(monkeypatch, tmp_path / "run.json", repeats=2)
+    assert _FakeWorker.seen_paths == [] and not list(tmp_path.glob("*.json"))
