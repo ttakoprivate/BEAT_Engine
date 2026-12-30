@@ -34,6 +34,7 @@ SIZE_KEYS = (
     "memory",
     "max_iterations",
     "rhs",
+    "reuse",
 )
 
 
@@ -52,14 +53,16 @@ def print_table(title, records):
         return
     t0 = records[0].get("t", 0.0)
     prev = None
-    print(f"   {'phase':34s} {'footprint':>10s} {'delta':>9s} {'rss':>9s} {'jl_live':>9s} {'t[s]':>8s}  sizes")
+    print(
+        f"   {'phase':34s} {'footprint':>10s} {'delta':>9s} {'rss':>9s} {'jl_live':>9s} {'device':>8s} {'t[s]':>8s}  sizes"
+    )
     for r in records:
         fp = r.get("footprint_mb")
         delta = "" if prev is None or fp is None else f"{fp - prev:+9.0f}"
         sizes = " ".join(f"{k}={r[k]}" for k in SIZE_KEYS if k in r)
         print(
             f"   {r.get('phase', '?'):34s} {fp:10.0f} {delta:>9s} {r.get('rss_mb', 0):9.0f} "
-            f"{r.get('julia_live_mb', 0):9.0f} {r.get('t', t0) - t0:8.1f}  {sizes}"
+            f"{r.get('julia_live_mb', 0):9.0f} {r.get('device_allocated_mb', 0):8.0f} {r.get('t', t0) - t0:8.1f}  {sizes}"
         )
         prev = fp
     peak = max(records, key=lambda r: r.get("footprint_mb") or 0)

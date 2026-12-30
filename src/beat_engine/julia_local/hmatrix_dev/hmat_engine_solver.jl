@@ -47,13 +47,49 @@ function _hmat_footprint_bytes()
     return (footprint=UInt64(0), rss=UInt64(0))
 end
 
+# Bytes the GPU driver holds for this process (Metal: MTLDevice.currentAllocatedSize, which counts freed
+# buffers a pool keeps; CUDA: used device memory); 0 on the CPU path or if the query fails. Defined below
+# the device constants, so the memory log sees the device in use.
+function _hmat_device_allocated_bytes()
+    try
+        if !isnothing(_HMAT_METAL)
+            return UInt64(_HMAT_METAL.device().currentAllocatedSize)
+        elseif !isnothing(_HMAT_CUDA)
+            return UInt64(_HMAT_CUDA.used_memory())
+        end
+    catch
+    end
+    return UInt64(0)
+end
+
+"""
+    hmat_release_memory!(phase)
+
+Return the garbage of a build phase now instead of at some later collection: a full GC (it also runs
+the finalizers of dead device arrays and UMFPACK factors, whose memory Julia's heap does not count, so
+its own heuristics would wait too long) and, on a GPU device, the driver pool's reclaim. Switch off with
+`BLAB_HMAT_RELEASE=0`; it moves memory only, never a result.
+"""
+function hmat_release_memory!(phase::AbstractString)
+    get(ENV, "BLAB_HMAT_RELEASE", "1") in ("0", "false", "no") && return nothing
+    GC.gc(true)
+    try
+        !isnothing(_HMAT_METAL) && isdefined(_HMAT_METAL, :reclaim) && _HMAT_METAL.reclaim()
+        !isnothing(_HMAT_CUDA) && _HMAT_CUDA.reclaim()
+    catch
+    end
+    hmat_memlog("released_after_" * phase)
+    return nothing
+end
+
 function hmat_memlog(phase::AbstractString; extra...)
     hmat_memlog_enabled() || return nothing
     get(ENV, "BLAB_HMAT_MEMLOG_GC", "0") in ("1", "true", "yes") && GC.gc(true)
     m = _hmat_footprint_bytes()
     mb(x) = round(Float64(x) / 2^20; digits=1)
     rec = (; phase=String(phase), t=time(), footprint_mb=mb(m.footprint), rss_mb=mb(m.rss),
-           julia_live_mb=mb(Base.gc_live_bytes()), maxrss_mb=mb(Sys.maxrss()), extra...)
+           julia_live_mb=mb(Base.gc_live_bytes()), maxrss_mb=mb(Sys.maxrss()),
+           device_allocated_mb=mb(_hmat_device_allocated_bytes()), extra...)
     push!(HMAT_MEMLOG, rec)
     println(stderr, "[hmat-mem] ", phase, " footprint=", rec.footprint_mb, "MB rss=", rec.rss_mb,
             "MB julia_live=", rec.julia_live_mb, "MB", isempty(extra) ? "" : " " * string(NamedTuple(extra)))
@@ -398,6 +434,7 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
         admA = _hmat_admissible(imgV, 0.0)
         t_A = @elapsed (HA, _, _) = hbuild_gpu(o, g, todev, root, (a, b) -> admA(a, b, eta), tol, nB)
         hmat_memlog("H_A_done"; H_A_entries=hstorage(HA))
+        hmat_release_memory!("H_A")
         dofof = [el.dp0_dof for el in op.elements]
         # H(C) and its DP0 columns once `factorize` has built them (per frequency, like this closure).
         hc_ref = Ref{Any}(nothing)
@@ -420,8 +457,10 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             isempty(viah) || (out[:, viah] .= .-_hmul_mat(hc.HC, ComplexF64.(Q[hc.colsdof, viah])))
             out
         end
+        base_ref = Ref{Any}(nothing)        # the coupled solve's FmmCoupledSolve, once factorize built it
         factorize = (rest, layout) -> begin
             hmat_memlog("factorize_start"; system_order=size(rest, 1), rest_nnz=nnz(rest))
+            isnothing(o) && error("The H-matrix BEM solver factorizes once per frequency (its build data are released).")
             B = collect(layout.bem_range); Qr = collect(layout.flux_range)
             Mr = collect(layout.mechanical_range)
             flux = sparse(ComplexF64.(layout.bem_flux))
@@ -439,6 +478,10 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             admC = _hmat_admissible(imgF, hpad)
             t_C = @elapsed HC = hbuild_c_gpu(o, op, g, todev, root, colroot, cols, (a, b) -> admC(a, b, eta), tol)
             hmat_memlog("H_C_done"; H_C_entries=hstorage(HC), flux_columns=length(cols))
+            # The oracle and its device geometry serve the builds only (flux_operator_mul and
+            # exterior_solve use op, H(A) and H(C)): let them go before the preconditioner's dense block.
+            o = nothing; g = nothing
+            hmat_release_memory!("H_C")
             t_P = @elapsed base = FmmCoupledSolve(op, rest, B, Qr, Mr, flux, motion; rtol=rtol, maxiter=maxiter,
                 memlog=hmat_memlog)
             hmat_memlog("preconditioner_done"; B=length(base.B), S2=length(base.precond.S2))
@@ -461,7 +504,9 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             oncols = falses(dp0.global_dof_count); oncols[colsdof] .= true
             hc_ref[] = (; HC, colsdof, oncols)
             S = HMatCoupledSolve(base, HA, HC, colsdof, NamedTuple[], build, batch)
+            base_ref[] = base
             isnothing(solves) || push!(solves, S)
+            hmat_release_memory!("preconditioner")
             S
         end
         # A \ R for the interface radiation replay (`retain_interface_radiation`): GMRES on H(A) alone,
@@ -470,8 +515,11 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
         exterior_solve = R -> begin
             if isnothing(exterior_ref[])
                 An, _ = fmm_near_blocks(op)
-                hmat_memlog("exterior_near_lu_start")
-                exterior_ref[] = (F=lu(An), D=Diagonal(1 ./ max.(vec(sqrt.(sum(abs2, An; dims=2))), floatmin(Float64))))
+                hmat_memlog("exterior_near_lu_start"; reuse=!isnothing(base_ref[]))
+                # The coupled solve's preconditioner already holds lu(An) of the same near-field block
+                # (fmm_near_blocks is deterministic for one operator): reuse it instead of a second copy.
+                F = isnothing(base_ref[]) ? lu(An) : base_ref[].precond.fa
+                exterior_ref[] = (F=F, D=Diagonal(1 ./ max.(vec(sqrt.(sum(abs2, An; dims=2))), floatmin(Float64))))
             end
             F = exterior_ref[].F; D = exterior_ref[].D
             hmat_memlog("exterior_solve_start"; rhs=size(R, 2))

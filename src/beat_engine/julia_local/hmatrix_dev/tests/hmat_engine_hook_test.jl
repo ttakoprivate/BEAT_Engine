@@ -13,7 +13,7 @@ include(joinpath(JL_ROOT, "tests", "coupled_condensed_test_setup.jl"))
 include(joinpath(JL_ROOT, "src", "BeatEngineInterfaceRadiation.jl")); using .BeatEngineInterfaceRadiation
 include(joinpath(JL_ROOT, "src", "BeatEngineFmm.jl")); using .BeatEngineFmm
 include(joinpath(JL_ROOT, "hmatrix_dev", "hmat_engine_solver.jl"))
-using Test
+using Test, SparseArrays
 
 # Pointwise complex relative error over nonzero reference entries; exact reference zeros separately
 # as absolute error (same metric as tests/external_bem_solver_tests.jl, REVIEW-23-51d94c1).
@@ -320,6 +320,12 @@ with_baseline_cpu_coupled() do
             @test r.julia_live_mb > 0 && r.maxrss_mb > 0
             (Sys.isapple() || Sys.islinux()) && @test r.footprint_mb > 0 && r.rss_mb > 0
             empty!(HMAT_MEMLOG)
+        end
+        @testset "dense border block without a sparse intermediate (issue #47)" begin
+            A = sprand(ComplexF64, 60, 60, 0.2)
+            for S in ([3, 7, 1, 59, 20], collect(10:40), Int[])
+                @test BeatEngineFmm._dense_submatrix(A, S) == Matrix(A[S, S])
+            end
         end
         @testset "Float32 systems are rejected" begin
             hook = hmatrix_bem_solver()
