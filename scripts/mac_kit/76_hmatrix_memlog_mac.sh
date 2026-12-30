@@ -3,8 +3,8 @@
 # A H-mátrixos utat BLAB_HMAT_MEMLOG=1 mellett futtatja: a megoldó minden fázisnál (operátor, H(A), H(C),
 # közeli LU, Z peremblokk lefoglalása / összerakása / faktorizálása, külső LU, GMRES-adagok) feljegyzi a
 # folyamat footprintjét; a feljegyzések a futás JSON-jába kerülnek (coupled_bem_solver_diagnostics.memlog),
-# a táblázat: hmat_memlog_report.py. A bemelegítés (2 × ugyanaz a frekvencia) feljegyzései a worker
-# naplójában vannak ([hmat-mem] sorok).
+# a bemelegítésé (2 × ugyanaz a frekvencia) a warmup_memory.solver_memlog alá; a táblázat: hmat_memlog_report.py.
+# A worker naplója ([hmat-mem] sorok) egy félbeszakadt megoldás fázisait is mutatja.
 # Kimenet: _beat_kit/results/<dátum>-hmat-memlog/. Kapcsolók: MODELS="h245" (h170: órákig fut, swap),
 # F=20000, METAL_TOL (alap 1e-5), VARIANTS="plain gc" (gc: teljes GC minden feljegyzés előtt, csak diagnózis).
 # A modellek adatai (kérés, háló, eredmények) csak ezen a gépen maradnak.

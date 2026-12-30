@@ -550,24 +550,29 @@ struct FmmBorderedPreconditioner{FA,FZ,TBS,TSB}
     S2::Vector{Int}
 end
 
+# Stored entries of a block for the memory log: nnz of a sparse matrix, every entry of a dense one.
+_memlog_stored(A::SparseArrays.AbstractSparseArray) = nnz(A)
+_memlog_stored(A::AbstractArray) = length(A)
+
 function fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block::Int=256, consume_pss::Bool=false,
         memlog=nothing)
-    mlog = (phase; extra...) -> (isnothing(memlog) || memlog(phase; extra...); nothing)
-    mlog("precond_near_lu_start"; near_order=size(An, 1), near_nnz=nnz(An))
+    # Diagnostic arguments are evaluated only when a logger is given (dense and sparse inputs alike).
+    log = !isnothing(memlog)
+    log && memlog("precond_near_lu_start"; near_order=size(An, 1), near_nnz=_memlog_stored(An))
     fa = lu(An)
     m = length(S2)
-    mlog("precond_near_lu_done"; S2=m)
+    log && memlog("precond_near_lu_done"; S2=m)
     Z = consume_pss && PSS isa Matrix{ComplexF64} ? PSS : Matrix{ComplexF64}(PSS)
-    mlog("precond_Z_allocated"; Z_eltype=string(eltype(Z)), Z_GB=sizeof(Z) / 1e9)
+    log && memlog("precond_Z_allocated"; Z_eltype=string(eltype(Z)), Z_GB=sizeof(Z) / 1e9)
     for c0 in 1:block:m
         cols = c0:min(c0 + block - 1, m)
         rhs = Matrix(PBS[:, cols])
         iszero(rhs) && continue
         Z[:, cols] .-= PSB * (fa \ rhs)
     end
-    mlog("precond_Z_formed")
+    log && memlog("precond_Z_formed")
     fz = consume_pss ? lu!(Z) : lu(Z)
-    mlog("precond_Z_factored"; in_place=consume_pss)
+    log && memlog("precond_Z_factored"; in_place=consume_pss)
     return FmmBorderedPreconditioner(fa, fz, PBS, PSB, collect(B), collect(S2))
 end
 
@@ -655,7 +660,7 @@ function FmmCoupledSolve(op::FmmBurtonMillerOperator, rest::AbstractMatrix, B, Q
     isempty(M) || (PBS[:, [pos[j] for j in M]] = -(Rn * motion_flux))
     PSB = rest[S2, B]; PSS = _dense_submatrix(rest, S2)
     isnothing(memlog) || memlog("coupled_border_blocks_done"; B=length(B), S2=length(S2), Q=length(Q), M=length(M),
-        PBS_nnz=nnz(PBS), PSB_nnz=nnz(PSB))
+        PBS_nnz=_memlog_stored(PBS), PSB_nnz=_memlog_stored(PSB))
     # PSS is a fresh copy used only here: the preconditioner forms and factors Z in its storage.
     precond = fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; consume_pss=true, memlog=memlog)
     PSS = nothing
