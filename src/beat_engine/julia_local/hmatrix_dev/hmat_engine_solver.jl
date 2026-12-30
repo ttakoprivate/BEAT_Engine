@@ -19,15 +19,16 @@ isdefined(@__MODULE__, :hbuild_c_gpu) || include(joinpath(@__DIR__, "hmat_c.jl")
 
 
 # ---- Per-phase memory log (issue #47) ------------------------------------------------------------
-# `BLAB_HMAT_MEMLOG=1` records the process footprint at fixed phases of the build and the solves into
-# `HMAT_MEMLOG` (and one line per phase on stderr); `hmatrix_external_bem_solver` hands the records out
-# with the per-frequency diagnostics (`memlog`). `BLAB_HMAT_MEMLOG_GC=1` (diagnostic variant) runs a full
+# `BLAB_HMAT_MEMLOG=1` records the process footprint at fixed phases of the build and the solves into the
+# record buffer of the solver instance (and one line per phase on stderr); `hmatrix_external_bem_solver`
+# hands the records out with the per-frequency diagnostics (`memlog`). The buffer belongs to one solver
+# instance and is cleared when that instance starts a frequency, so an aborted build never leaks its
+# records into another instance or into the next frequency; every record carries the wavenumber `k`. `BLAB_HMAT_MEMLOG_GC=1` (diagnostic variant) runs a full
 # GC before each record, so live data and garbage not yet collected can be told apart; leave it off for
 # the ordinary peak. Fields (MB): footprint = macOS phys_footprint (what Activity Monitor and the
 # benchmark worker's sampling see; Linux: VmRSS), rss = resident size, julia_live = Base.gc_live_bytes()
 # (Julia heap only: UMFPACK factors, BLAS and Metal buffers are outside it), maxrss = Sys.maxrss().
 # Phase extras give the sizes that decide the big blocks (n, |B|, |S2|, flux columns, basis vectors).
-const HMAT_MEMLOG = NamedTuple[]
 hmat_memlog_enabled() = get(ENV, "BLAB_HMAT_MEMLOG", "0") in ("1", "true", "yes")
 
 function _hmat_footprint_bytes()
@@ -47,14 +48,20 @@ function _hmat_footprint_bytes()
     return (footprint=UInt64(0), rss=UInt64(0))
 end
 
-function hmat_memlog(phase::AbstractString; extra...)
+# Stored entries of a block for the log: nnz of a sparse matrix, every entry of a dense one.
+_hmat_stored(A::SparseArrays.AbstractSparseArray) = nnz(A)
+_hmat_stored(A::AbstractArray) = length(A)
+
+# `buffer`: the instance's record vector, or `nothing` (stderr line only). Call sites with costly extras
+# guard them with `hmat_memlog_enabled()` so nothing is evaluated while the log is off.
+function hmat_memlog(buffer::Union{Nothing,AbstractVector}, phase::AbstractString; extra...)
     hmat_memlog_enabled() || return nothing
     get(ENV, "BLAB_HMAT_MEMLOG_GC", "0") in ("1", "true", "yes") && GC.gc(true)
     m = _hmat_footprint_bytes()
     mb(x) = round(Float64(x) / 2^20; digits=1)
     rec = (; phase=String(phase), t=time(), footprint_mb=mb(m.footprint), rss_mb=mb(m.rss),
            julia_live_mb=mb(Base.gc_live_bytes()), maxrss_mb=mb(Sys.maxrss()), extra...)
-    push!(HMAT_MEMLOG, rec)
+    isnothing(buffer) || push!(buffer, rec)
     println(stderr, "[hmat-mem] ", phase, " footprint=", rec.footprint_mb, "MB rss=", rec.rss_mb,
             "MB julia_live=", rec.julia_live_mb, "MB", isempty(extra) ? "" : " " * string(NamedTuple(extra)))
     return nothing
@@ -100,6 +107,7 @@ struct HMatCoupledSolve
     stats::Vector{NamedTuple}
     build::NamedTuple              # build diagnostics (storage ratios, block counts, seconds)
     batch::Int                     # right-hand sides solved side by side (`_hmat_batched_gmres`)
+    memlog::Any                    # per-phase memory logger of the solver instance, or `nothing`
 end
 Base.size(S::HMatCoupledSolve, d::Integer) = size(S.base, d)
 Base.size(S::HMatCoupledSolve) = size(S.base)
@@ -220,7 +228,7 @@ still too large, the column restarts from that residual while it has iterations 
 reported unsolved. A non-finite residual stops the column (unsolved), and so does a breakdown of the
 projected system (zero diagonal) whose true residual still misses rtol; other columns go on.
 """
-function _hmat_batched_gmres(apply, precond, R::AbstractMatrix; rtol::Float64, maxiter::Int, batch::Int=8,
+function _hmat_batched_gmres(apply, precond, R::AbstractMatrix; rtol::Float64, maxiter::Int, batch::Int=8, memlog=nothing,
         memory::Int=300)
     n, k = size(R)
     X = zeros(ComplexF64, n, k)
@@ -237,7 +245,7 @@ function _hmat_batched_gmres(apply, precond, R::AbstractMatrix; rtol::Float64, m
     for chunk in Iterators.partition(todo, max(1, batch))
         cols = collect(chunk); m = length(cols)
         t_apply = Ref(0.0); t_prec = Ref(0.0)
-        hmat_memlog("gmres_chunk_start"; n=n, columns=m, memory=mem)
+        isnothing(memlog) || memlog("gmres_chunk_start"; n=n, columns=m, memory=mem)
         A_ = V -> (t0 = time(); Y = apply(V); t_apply[] += time() - t0; Y)
         P_ = V -> (t0 = time(); Y = precond(V); t_prec[] += time() - t0; Y)
         t = @elapsed begin
@@ -327,7 +335,7 @@ function _hmat_batched_gmres(apply, precond, R::AbstractMatrix; rtol::Float64, m
                     broken[q] && !(norm(view(Rres, :, i)) <= rtol * bnorm[i]) && (dead[i] = true)
                 end
             end
-            hmat_memlog("gmres_chunk_done"; n=n, columns=m, max_iterations=maximum(iters; init=0))
+            isnothing(memlog) || memlog("gmres_chunk_done"; n=n, columns=m, max_iterations=maximum(iters; init=0))
             for (q, i) in enumerate(cols)
                 X[:, i] = Xc[:, q]
             end
@@ -348,7 +356,7 @@ function Base.:\(S::HMatCoupledSolve, rhs::AbstractVecOrMat)
     apply = V -> D * _hmat_coupled_mul(S, V)
     precond = V -> _hmat_precond_ldiv(b.precond, D \ V)
     X, st = _hmat_batched_gmres(apply, precond, D * ComplexF64.(R); rtol=b.rtol, maxiter=b.maxiter,
-                                batch=S.batch)
+                                batch=S.batch, memlog=S.memlog)
     append!(S.stats, st)
     failed = [c for c in eachindex(st) if !st[c].solved]
     isempty(failed) || throw(FmmNotConvergedError(failed, [st[c].residual for c in failed], X))
@@ -375,7 +383,7 @@ the exterior solve is factored once per frequency and kept for all its calls. On
 """
 function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48, rtol::Float64=1e-9,
         maxiter::Int=300, entry_type::Type=Float64, todev=identity, device::AbstractString="cpu", batch::Int=8,
-        solves=nothing, exterior_stats=nothing)
+        solves=nothing, exterior_stats=nothing, memlog_buffer=nothing)
     return context -> begin
         T = context.scalar_type
         # The coupled system stays Float64 (on the Metal backend too: entry_type only sets the precision of
@@ -384,11 +392,15 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
         bem = context.bem_mesh; prepared = context.prepared; k = context.wavenumber
         symmetry = context.symmetry_mode
         p1 = prepared.p1; dp0 = prepared.dp0; rule = prepared.rule
-        hmat_memlog("frequency_start"; k=k, bem_vertices=length(bem.vertices))
+        # Records of this instance belong to this frequency only (an aborted earlier one is dropped).
+        isnothing(memlog_buffer) || empty!(memlog_buffer)
+        mlog = hmat_memlog_enabled() ? ((phase; extra...) -> hmat_memlog(memlog_buffer, phase; k=k, extra...)) :
+            nothing
+        isnothing(mlog) || mlog("frequency_start"; bem_vertices=length(bem.vertices))
         t_op = @elapsed op = fmm_burton_miller_operator(bem, p1, dp0, k, rule;
             identity_p1_p1=prepared.identity_p1_p1, identity_p1_dp0=prepared.identity_p1_dp0,
             singular_order=context.singular_order, symmetry_mode=symmetry, eps=1e-10)
-        hmat_memlog("operator_done")
+        isnothing(mlog) || mlog("operator_done")
         o = FastOracle(bem, p1, dp0, k, rule, op, symmetry)
         g = ka_geom(o, entry_type, todev)
         nB = length(bem.vertices)
@@ -397,7 +409,7 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
         imgV = [[BeatEngineCore.reflect_point(t, v) for v in bem.vertices] for t in transforms]
         admA = _hmat_admissible(imgV, 0.0)
         t_A = @elapsed (HA, _, _) = hbuild_gpu(o, g, todev, root, (a, b) -> admA(a, b, eta), tol, nB)
-        hmat_memlog("H_A_done"; H_A_entries=hstorage(HA))
+        isnothing(mlog) || mlog("H_A_done"; H_A_entries=hstorage(HA))
         dofof = [el.dp0_dof for el in op.elements]
         # H(C) and its DP0 columns once `factorize` has built them (per frequency, like this closure).
         hc_ref = Ref{Any}(nothing)
@@ -421,7 +433,7 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             out
         end
         factorize = (rest, layout) -> begin
-            hmat_memlog("factorize_start"; system_order=size(rest, 1), rest_nnz=nnz(rest))
+            isnothing(mlog) || mlog("factorize_start"; system_order=size(rest, 1), rest_nnz=_hmat_stored(rest))
             B = collect(layout.bem_range); Qr = collect(layout.flux_range)
             Mr = collect(layout.mechanical_range)
             flux = sparse(ComplexF64.(layout.bem_flux))
@@ -438,10 +450,10 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             hpad = maximum(sqrt(2 * e.area) for e in op.elements)
             admC = _hmat_admissible(imgF, hpad)
             t_C = @elapsed HC = hbuild_c_gpu(o, op, g, todev, root, colroot, cols, (a, b) -> admC(a, b, eta), tol)
-            hmat_memlog("H_C_done"; H_C_entries=hstorage(HC), flux_columns=length(cols))
+            isnothing(mlog) || mlog("H_C_done"; H_C_entries=hstorage(HC), flux_columns=length(cols))
             t_P = @elapsed base = FmmCoupledSolve(op, rest, B, Qr, Mr, flux, motion; rtol=rtol, maxiter=maxiter,
-                memlog=hmat_memlog)
-            hmat_memlog("preconditioner_done"; B=length(base.B), S2=length(base.precond.S2))
+                memlog=mlog)
+            isnothing(mlog) || mlog("preconditioner_done"; B=length(base.B), S2=length(base.precond.S2))
             build = (operator_s=t_op, build_A_s=t_A, build_C_s=t_C, preconditioner_s=t_P,
                      storage_A=hstorage(HA) / nB^2, storage_C=hstorage(HC) / (nB * length(cols)),
                      flux_columns=length(cols), tol=tol, eta=eta, leaf=leaf, rtol=rtol, maxiter=maxiter,
@@ -460,7 +472,7 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
                      near_lu_GB=_hmat_umfpack_gb(base.precond.fa))
             oncols = falses(dp0.global_dof_count); oncols[colsdof] .= true
             hc_ref[] = (; HC, colsdof, oncols)
-            S = HMatCoupledSolve(base, HA, HC, colsdof, NamedTuple[], build, batch)
+            S = HMatCoupledSolve(base, HA, HC, colsdof, NamedTuple[], build, batch, mlog)
             isnothing(solves) || push!(solves, S)
             S
         end
@@ -470,14 +482,14 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
         exterior_solve = R -> begin
             if isnothing(exterior_ref[])
                 An, _ = fmm_near_blocks(op)
-                hmat_memlog("exterior_near_lu_start")
+                isnothing(mlog) || mlog("exterior_near_lu_start")
                 exterior_ref[] = (F=lu(An), D=Diagonal(1 ./ max.(vec(sqrt.(sum(abs2, An; dims=2))), floatmin(Float64))))
             end
             F = exterior_ref[].F; D = exterior_ref[].D
-            hmat_memlog("exterior_solve_start"; rhs=size(R, 2))
+            isnothing(mlog) || mlog("exterior_solve_start"; rhs=size(R, 2))
             X, st = _hmat_batched_gmres(V -> D * _hmul_mat(HA, V), V -> F \ (D \ V), D * ComplexF64.(R);
-                                        rtol=rtol, maxiter=maxiter, batch=batch)
-            hmat_memlog("exterior_solve_done")
+                                        rtol=rtol, maxiter=maxiter, batch=batch, memlog=mlog)
+            isnothing(mlog) || mlog("exterior_solve_done")
             isnothing(exterior_stats) || append!(exterior_stats, st)
             failed = [c for c in eachindex(st) if !st[c].solved]
             isempty(failed) || throw(FmmNotConvergedError(failed, [st[c].residual for c in failed], X))
@@ -555,12 +567,14 @@ replay solve) and then forgets it, so every frequency carries only its own value
 function hmatrix_external_bem_solver(; device::AbstractString="cpu", options...)
     solves = HMatCoupledSolve[]
     exterior = NamedTuple[]
+    records = NamedTuple[]         # this instance's memory log (BLAB_HMAT_MEMLOG=1), one frequency at a time
     kernel = hmatrix_device_kernel(device)
     hook = hmatrix_bem_solver(; options..., device=device, entry_type=kernel.entry_type, todev=kernel.todev,
-                              solves=solves, exterior_stats=exterior)
+                              solves=solves, exterior_stats=exterior, memlog_buffer=records)
     diagnostics = () -> begin
-        hmat_memlog("frequency_diagnostics")
-        isempty(solves) && isempty(exterior) && isempty(HMAT_MEMLOG) && return nothing
+        # Only a frequency this instance started has records; the closing record carries its wavenumber.
+        isempty(records) || hmat_memlog(records, "frequency_diagnostics"; k=records[end].k)
+        isempty(solves) && isempty(exterior) && isempty(records) && return nothing
         d = Dict{String,Any}("solver" => "hmatrix")
         if !isempty(solves)
             S = solves[end]
@@ -572,9 +586,9 @@ function hmatrix_external_bem_solver(; device::AbstractString="cpu", options...)
             d["gmres_apply_s"] = sum(s.apply_s for s in S.stats; init=0.0)
             d["gmres_precond_s"] = sum(s.precond_s for s in S.stats; init=0.0)
         end
-        if !isempty(HMAT_MEMLOG)
-            d["memlog"] = [Dict{String,Any}(String(k) => v for (k, v) in pairs(r)) for r in HMAT_MEMLOG]
-            empty!(HMAT_MEMLOG)
+        if !isempty(records)
+            d["memlog"] = [Dict{String,Any}(String(k) => v for (k, v) in pairs(r)) for r in records]
+            empty!(records)
         end
         d["exterior_gmres_iterations"] = [s.iterations for s in exterior]
         d["exterior_gmres_relative_residuals"] = [s.residual for s in exterior]

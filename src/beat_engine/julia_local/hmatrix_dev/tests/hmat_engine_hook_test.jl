@@ -307,19 +307,58 @@ with_baseline_cpu_coupled() do
             end
         end
         @testset "per-phase memory log (issue #47)" begin
-            empty!(HMAT_MEMLOG)
+            buf = NamedTuple[]
             withenv("BLAB_HMAT_MEMLOG" => nothing) do
-                hmat_memlog("off"; n=1)
+                hmat_memlog(buf, "off"; n=1)
             end
-            @test isempty(HMAT_MEMLOG)
+            @test isempty(buf)
             withenv("BLAB_HMAT_MEMLOG" => "1", "BLAB_HMAT_MEMLOG_GC" => "1") do
-                hmat_memlog("on"; n=7, S2=3)
+                hmat_memlog(buf, "on"; n=7, S2=3)
+                hmat_memlog(nothing, "stderr only"; n=1)   # no buffer: nothing stored anywhere
             end
-            r = only(HMAT_MEMLOG)
+            r = only(buf)
             @test r.phase == "on" && r.n == 7 && r.S2 == 3
             @test r.julia_live_mb > 0 && r.maxrss_mb > 0
             (Sys.isapple() || Sys.islinux()) && @test r.footprint_mb > 0 && r.rss_mb > 0
-            empty!(HMAT_MEMLOG)
+        end
+        @testset "bordered preconditioner keeps dense inputs, with and without the log (PR #49 review)" begin
+            # ChatGPT's case: dense 1x1 blocks, Schur value 2 - 1 * (1/2) * 1 = 1.5.
+            dense_case() = (ComplexF64[2;;], ComplexF64[1;;], ComplexF64[1;;], ComplexF64[2;;], [1], [2])
+            P = fmm_bordered_preconditioner(dense_case()...)
+            @test P.fz \ ComplexF64[1.5] ≈ ComplexF64[1.0]
+            seen = NamedTuple[]
+            logger = (phase; extra...) -> push!(seen, (; phase, extra...))
+            Pl = fmm_bordered_preconditioner(dense_case()...; memlog=logger)
+            @test Pl.fz \ ComplexF64[1.5] ≈ ComplexF64[1.0]
+            @test [x.phase for x in seen] == ["precond_near_lu_start", "precond_near_lu_done", "precond_Z_allocated",
+                                              "precond_Z_formed", "precond_Z_factored"]
+            @test seen[1].near_nnz == 1 && seen[1].near_order == 1
+            # Sparse input: nnz of the stored entries.
+            empty!(seen)
+            Ps = fmm_bordered_preconditioner(sparse(ComplexF64[2 0; 0 3]), sparse(ComplexF64[1 1;]'), sparse(ComplexF64[1 0]),
+                                             ComplexF64[2;;], [1, 2], [3]; memlog=logger)
+            @test seen[1].near_nnz == 2
+            @test Ps.fz \ ComplexF64[1.5] ≈ ComplexF64[1.0]
+        end
+        @testset "memory log belongs to one solver instance and frequency (PR #49 review)" begin
+            broken_context(k) = (bem_mesh=bem, prepared=(p1=nothing, dp0=nothing, rule=nothing, identity_p1_p1=nothing,
+                identity_p1_dp0=nothing), wavenumber=k, singular_order=1, symmetry_mode=:off, scalar_type=Float64)
+            first_solver = hmatrix_external_bem_solver()
+            withenv("BLAB_HMAT_MEMLOG" => "1", "BLAB_HMAT_MEMLOG_GC" => nothing) do
+                @test_throws Exception first_solver.bem_solver(broken_context(41.25))  # aborts after frequency_start
+                @test_throws Exception first_solver.bem_solver(broken_context(50.0))   # next frequency, same instance
+            end
+            # A fresh instance (log off, no solve of its own) reports nothing of the aborted builds.
+            withenv("BLAB_HMAT_MEMLOG" => nothing) do
+                @test hmatrix_external_bem_solver().diagnostics() === nothing
+            end
+            # The aborted instance keeps only its latest frequency, every record tagged with it.
+            d = withenv(() -> first_solver.diagnostics(), "BLAB_HMAT_MEMLOG" => "1", "BLAB_HMAT_MEMLOG_GC" => nothing)
+            @test [r["phase"] for r in d["memlog"]] == ["frequency_start", "frequency_diagnostics"]
+            @test all(r -> r["k"] == 50.0, d["memlog"])
+            withenv("BLAB_HMAT_MEMLOG" => nothing) do
+                @test first_solver.diagnostics() === nothing   # handed out once, then forgotten
+            end
         end
         @testset "Float32 systems are rejected" begin
             hook = hmatrix_bem_solver()

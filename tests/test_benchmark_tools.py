@@ -443,7 +443,7 @@ class _FakeWorker:
     def ensure_started(self):
         pass
 
-    def submit(self, path):
+    def submit(self, path, status_callback=None):
         self.calls += 1
         mode = self.fail_on.get(self.calls)
         if mode == "exit":
@@ -563,3 +563,57 @@ def test_clean_teardown_is_recorded(tmp_path, monkeypatch):
     out = _run_main(tmp_path, monkeypatch, {})
     benchmark.main()
     assert _status(out)["teardown"] == "done"
+
+
+class _MemlogWorker(_FakeWorker):
+    """Answers like the H-matrix solver with BLAB_HMAT_MEMLOG=1: [hmat-mem] lines on the worker's stderr
+    (handed to the status callback, as EngineWorker._collect_stderr does) and memlog records per row."""
+
+    def submit(self, path, status_callback=None):
+        self.calls += 1
+        for frequency in json.loads(Path(path).read_text())["frequencies_hz"]:
+            records = []
+            for phase, fp in (("frequency_start", 100.0 * self.calls), ("precond_Z_factored", 100.0 * self.calls + 50)):
+                records.append({"phase": phase, "t": 1.0, "footprint_mb": fp, "rss_mb": fp, "julia_live_mb": 1.0})
+                if status_callback is not None:
+                    status_callback(f"[hmat-mem] {phase} footprint={fp}MB rss={fp}MB julia_live=1.0MB")
+                    status_callback("BEAT Engine status line that is not repeated")
+            result = benchmark_result(frequency)
+            result["diagnostics"] = {"coupled_bem_solver_diagnostics": {"solver": "hmatrix", "memlog": records}}
+            yield {"type": "result", "result": result}
+        yield {"type": "completed"}
+
+
+def test_warmup_memlog_reaches_the_run_json_and_the_report(tmp_path, monkeypatch, capsys):
+    # ChatGPT review on PR #49: the warm-up's [hmat-mem] lines stayed inside EngineWorker and its rows were
+    # dropped, so kit 76 had no warm-up phases. Now: records in warmup_memory.solver_memlog, lines on stderr.
+    out = _run_main(tmp_path, monkeypatch, {}, repeats=1)
+    monkeypatch.setattr(benchmark, "EngineWorker", _MemlogWorker)
+    benchmark.main()
+    log = tmp_path / "worker.log"
+    log.write_text(capsys.readouterr().err)
+    lines = [x for x in log.read_text().splitlines() if x.startswith("[hmat-mem]")]
+    assert len(lines) == 6  # 2 warm-up solves + 1 sweep solve, 2 phases each
+    assert "not repeated" not in log.read_text()
+    run = json.loads(out.read_text())
+    warm = run["warmup_memory"]["solver_memlog"]
+    assert [w["freq_hz"] for w in warm] == [20000.0, 20000.0]
+    assert [r["footprint_mb"] for r in warm[0]["memlog"]] == [100.0, 150.0]
+    assert _status(out)["warmup_memory"]["solver_memlog"] == warm
+    import subprocess
+
+    report = Path(__file__).resolve().parents[1] / "scripts" / "mac_kit" / "hmat_memlog_report.py"
+    text = subprocess.run(
+        [sys.executable, str(report), str(out), "--log", str(log)], capture_output=True, text=True, check=True
+    ).stdout
+    assert "6 [hmat-mem] lines" in text
+    assert "warm-up solve 1, 20000.0 Hz" in text and "warm-up solve 2, 20000.0 Hz" in text
+    assert "sweep 20000.0 Hz" in text and "largest recorded footprint: 250 MB" in text
+
+
+def test_benchmark_worker_passes_a_status_callback_to_the_real_client():
+    import inspect
+
+    from beat_engine import EngineWorker
+
+    assert "status_callback" in inspect.signature(EngineWorker.submit).parameters

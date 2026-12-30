@@ -355,10 +355,30 @@ def outputs_of(result, *, requested_frequency=None, frequency_index=0) -> dict:
     return packed
 
 
+def forward_solver_line(text):
+    """Status callback: the solver's [hmat-mem] phase lines go to this script's stderr (issue #47).
+
+    EngineWorker keeps the worker's stderr internally; without this the redirected benchmark log has
+    none of them. Other status lines are not repeated, so the log stays as before."""
+    if text.startswith("[hmat-mem]"):
+        print(text, file=sys.stderr, flush=True)
+
+
+def solver_memlog(rows):
+    """The H-matrix per-phase memory records of each returned row, with its frequency (issue #47)."""
+    out = []
+    for result in rows:
+        diag = (result.get("diagnostics") or {}).get("coupled_bem_solver_diagnostics")
+        records = diag.get("memlog") if isinstance(diag, dict) else None
+        if records:
+            out.append({"freq_hz": float(result["freq_hz"]), "memlog": records})
+    return out
+
+
 def submit(worker, request, path: Path):
     path.write_text(json.dumps(request))
     rows, started = [], time.perf_counter()
-    for event in worker.submit(path):
+    for event in worker.submit(path, status_callback=forward_solver_line):
         if event["type"] == "result":
             rows.append(event["result"])
         elif event["type"] == "failed":
@@ -474,13 +494,18 @@ def main():
         warm_memory = PeakMemory(worker._process.pid)
         warm_before_mb = warm_memory.current_mb()
         with warm_memory:
-            warmup_s, _ = submit(worker, build([freqs[k] for k in picks], warm), scratch / "warmup.json")
+            warmup_s, warm_rows = submit(worker, build([freqs[k] for k in picks], warm), scratch / "warmup.json")
         warmup_memory = {
             "before_mb": warm_before_mb,
             "peak_mb": warm_memory.peak_mb,
             "swap_mb": warm_memory.swap_mb,
             "frequencies_hz": [float(freqs[k]) for k in picks],
         }
+        # The solver's own per-phase records of the warm-up (BLAB_HMAT_MEMLOG=1), one entry per warm-up
+        # solve in order; the sweep's records stay with each frequency of the run.
+        warm_memlog = solver_memlog(warm_rows)
+        if warm_memlog:
+            warmup_memory["solver_memlog"] = warm_memlog
         # Saved right after the phase: a failure in a later sweep keeps the warm-up diagnosis.
         status.update(state="warmup_done", startup_s=startup_s, warmup_s=warmup_s, warmup_memory=warmup_memory)
         write_status(args, status)

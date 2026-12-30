@@ -4,9 +4,11 @@
 
 Prints, per frequency of the timed sweep, every phase the solver recorded with BLAB_HMAT_MEMLOG=1
 (process footprint, its change from the previous phase, resident size, Julia heap, seconds since the
-frequency started, and the sizes recorded with the phase), then the sweep's sampled peak. With --log,
-the warm-up's [hmat-mem] lines from the worker log are listed first (the warm-up does not return its
-records in the run JSON). Only numbers and phase names are printed: no geometry, no field data.
+frequency started, and the sizes recorded with the phase), then the sweep's sampled peak. The warm-up's
+records (warmup_memory.solver_memlog, one table per warm-up solve) come first. With --log, the
+[hmat-mem] lines that benchmark_worker forwarded to its stderr are listed too (warm-up and sweep in
+order, also those of a solve that did not finish). Only numbers and phase names are printed: no
+geometry, no field data.
 """
 
 import argparse
@@ -86,11 +88,13 @@ def main():
                 f"   {m.group(1):34s} {fp:10.0f} {d:>9s} {float(m.group(3)):9.0f} {float(m.group(4)):9.0f}  {m.group(5)}"
             )
             prev = fp
+    wm = run.get("warmup_memory") or {}
+    for i, entry in enumerate(wm.get("solver_memlog") or [], start=1):
+        print_table(f"warm-up solve {i}, {entry.get('freq_hz')} Hz", entry.get("memlog") or [])
     for freq, recs in rows_from_json(run):
         print_table(f"sweep {freq} Hz", recs)
     mem = run.get("memory_mb") or {}
     print(f"== sampled by the worker: before_sweep {mem.get('before_sweep')} MB, peak_sweep {mem.get('peak_sweep')} MB")
-    wm = run.get("warmup_memory")
     if wm:
         print(f"   warm-up: before {wm.get('before_mb')} MB, peak {wm.get('peak_mb')} MB, swap {wm.get('swap_mb')} MB")
 
