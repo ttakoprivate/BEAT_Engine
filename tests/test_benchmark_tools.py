@@ -503,3 +503,56 @@ def test_reserve_outputs_is_exclusive_and_cleans_up(tmp_path):
         benchmark.reserve_outputs([tmp_path / "run_r1.json", tmp_path / "run_r2.json"], scratch)
     assert not (tmp_path / "run_r1.json").exists() and not scratch.exists()
     assert (tmp_path / "run_r2.json").exists()  # the other run's reservation is left alone
+
+
+def test_finished_result_named_like_the_temporary_file_survives(tmp_path, monkeypatch):
+    # PR #46 review 1: B's finished --out run.json.partial was A's temporary file, then moved away.
+    _FakeWorker.terminate_error, _FakeWorker.seen_paths = None, []
+    _run_benchmark_main(monkeypatch, tmp_path / "run.json.partial", repeats=1)  # B
+    finished_b = (tmp_path / "run.json.partial").read_text()
+    _run_benchmark_main(monkeypatch, tmp_path / "run.json", repeats=1)  # A
+    assert (tmp_path / "run.json.partial").read_text() == finished_b
+    assert json.loads((tmp_path / "run.json").read_text())["outputs"]
+    assert not list(tmp_path.glob(".run.json.*.partial"))
+
+
+def test_request_file_of_another_run_is_not_replaced(tmp_path, monkeypatch):
+    # PR #46 review 2: B finished --out run.requests/sweep_1.json while A (--out run.json) was
+    # reserved but before its first submit; A then overwrote it with a request.
+    _FakeWorker.terminate_error, _FakeWorker.seen_paths = None, []
+    finished = {}
+
+    def b_finishes_inside_a(self):
+        if finished:
+            return
+        finished["b"] = True
+        _run_benchmark_main(monkeypatch, tmp_path / "run.requests" / "sweep_1.json", repeats=1)
+        finished["content"] = (tmp_path / "run.requests" / "sweep_1.json").read_text()
+
+    monkeypatch.setattr(_FakeWorker, "ensure_started", b_finishes_inside_a)
+    monkeypatch.setattr(benchmark, "warmup_frequencies", lambda freqs, requested=None: [])
+    with pytest.raises(SystemExit, match="belongs to another run"):
+        _run_benchmark_main(monkeypatch, tmp_path / "run.json", repeats=1)  # A
+    assert (tmp_path / "run.requests" / "sweep_1.json").read_text() == finished["content"]
+    assert "outputs" in json.loads(finished["content"])
+    assert not (tmp_path / "run.json").exists()
+
+
+def test_failed_reservation_takes_back_its_placeholders(tmp_path, monkeypatch):
+    # PR #46 review 3: an OSError other than FileExistsError (here ENOSPC) left them behind.
+    import errno
+
+    real_open, calls = os.open, []
+
+    def open_once_then_full(path, flags, *args):
+        calls.append(path)
+        if len(calls) == 2:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_open(path, flags, *args)
+
+    scratch = tmp_path / "run.requests"
+    scratch.mkdir()
+    monkeypatch.setattr(benchmark.os, "open", open_once_then_full)
+    with pytest.raises(OSError, match="No space"):
+        benchmark.reserve_outputs([tmp_path / "run_r1.json", tmp_path / "run_r2.json"], scratch)
+    assert not (tmp_path / "run_r1.json").exists() and not scratch.exists()

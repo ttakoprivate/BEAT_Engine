@@ -29,6 +29,7 @@ import os
 import platform
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -237,7 +238,13 @@ def warmup_frequencies(frequencies, requested=None):
 
 
 def submit(worker, request, path: Path):
-    path.write_text(json.dumps(request))
+    # Created exclusively: a file of another run in this run's request directory (e.g. another
+    # run's --out) is never replaced (PR #46 review).
+    try:
+        with open(path, "x") as file:
+            file.write(json.dumps(request))
+    except FileExistsError:
+        raise SystemExit(f"{path} exists and belongs to another run; choose another --out") from None
     rows, started = [], time.perf_counter()
     for event in worker.submit(path):
         if event["type"] == "result":
@@ -362,12 +369,16 @@ def reserve_outputs(paths, scratch):
     for path in paths:
         try:
             os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-        except FileExistsError:
+        except OSError as error:
+            # Any failure (taken, no space, no permission) takes back this run's reservations
+            # and its still empty request directory before re-raising (PR #46 review).
             release_unwritten(made)
             scratch.rmdir()
-            raise SystemExit(
-                f"output already exists or is reserved by another run, choose another --out: {path}"
-            ) from None
+            if isinstance(error, FileExistsError):
+                raise SystemExit(
+                    f"output already exists or is reserved by another run, choose another --out: {path}"
+                ) from None
+            raise
         made.append(path)
     return made
 
@@ -428,9 +439,16 @@ def write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, befo
         "output_key_version": 2,
     }
     # Atomic: a reader never sees a half-written run, and an interrupted write leaves no file.
-    partial = out.with_name(out.name + ".partial")
-    partial.write_text(json.dumps(record))
-    os.replace(partial, out)
+    # The temporary file is created exclusively under a fresh name, so it can never be another
+    # run's finished result (PR #46 review: '<out>.partial' could be the --out of another run).
+    handle, partial = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".partial", dir=out.parent)
+    try:
+        with os.fdopen(handle, "w") as file:
+            file.write(json.dumps(record))
+        os.replace(partial, out)
+    except BaseException:
+        Path(partial).unlink(missing_ok=True)
+        raise
     totals = {}
     for row in frequencies:
         for key, value in row["timings"].items():
