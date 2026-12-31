@@ -21,15 +21,15 @@
     22
   ],
   "lease": {
-    "holder": "work-Cwi4FGcv-1798740003000",
-    "acquired_at": "2026-12-31T18:00:03.000Z",
-    "expires_at": "2026-12-31T21:33:09.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 125
   },
   "last_completed_run": {
-    "id": "work-7fSK0dhV-mybr8mvk",
-    "started_at": "2026-12-31T16:04:50.000Z",
-    "completed_at": "2026-12-31T16:50:28.000Z",
+    "id": "work-Cwi4FGcv-1798740003000",
+    "started_at": "2026-12-31T18:00:03.000Z",
+    "completed_at": "2026-12-31T20:03:57.000Z",
     "status": "reviewed",
     "source_commit": "8818e531cf824c95e72aacee14a478e7188936c1",
     "checked_heads": {
@@ -60,7 +60,7 @@
       "48": "0b31b71bfc14ec77800263ac73f219d30eb296fc",
       "49": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "50": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
-      "51": "fd19510917d4cd52ebf9ed24897879901f0a48f7",
+      "51": "3b2a2d1aec3cde40e8f215c1f80c6d0cdff09645",
       "52": "d8ce1aef0cab7b14a092536780e7f07d2dc2569d",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "36082313891884f642d35953e3d3c26793893e4a",
@@ -76,33 +76,25 @@
       "claude/roadmap-28-12-decisions": "0b31b71bfc14ec77800263ac73f219d30eb296fc",
       "claude/hmat-memlog": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "claude/hmat-mem-fix1": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
-      "claude/hmat-mem-fix2": "fd19510917d4cd52ebf9ed24897879901f0a48f7",
-      "claude/hmat-mem-fix3": "d8ce1aef0cab7b14a092536780e7f07d2dc2569d"
+      "claude/hmat-mem-fix2": "3b2a2d1aec3cde40e8f215c1f80c6d0cdff09645",
+      "claude/hmat-mem-fix3": "d8ce1aef0cab7b14a092536780e7f07d2dc2569d",
+      "claude/hmat-z-probe": "44c26939038a8e03809d1fb9ca116c68443b61b4"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 42,
-        "commit": "33e1d9cab99aee4f67c4be92550f98849e3a247e",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/42#pullrequestreview-6576159870"
-      },
-      {
         "issue": 47,
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/47#issuecomment-8259181236"
+        "commit": "44c26939038a8e03809d1fb9ca116c68443b61b4",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/47#issuecomment-8263130041"
       },
       {
         "pr": 51,
-        "commit": "fd19510917d4cd52ebf9ed24897879901f0a48f7",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/51#pullrequestreview-6576501429"
-      },
-      {
-        "pr": 52,
-        "commit": "d8ce1aef0cab7b14a092536780e7f07d2dc2569d",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/52#pullrequestreview-6576503127"
+        "commit": "3b2a2d1aec3cde40e8f215c1f80c6d0cdff09645",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/51#pullrequestreview-6578293940"
       }
     ],
-    "evidence": "PR42/51/52 GMRES 64/64 each, Python 322 passed / 1 Windows-only skip each, Ruff passed. PR51 reproduced both precision regressions (7/7 checks); external suite 445/445 locally, replay zeros 102/102. The 500 Hz residual pressure for excitation 1 exceeds the pointwise 1% criterion despite tiny absolute error. PR52 confirmed three fixes (11/11 checks), reproduced legacy status reporting with real producers (12/12) and CLI (8/8); CPU driver switch 110/110, independent CPU reference gate 4394/4394 in 61 groups. Issue 47 structured Schur checks 14/14. All final test commands exited 0; no GPU or performance qualification.",
+    "evidence": "Issue 47, 44c2693: reproduced rank-cap undercount (0.625 vs 1.0), sample bias (0.1797 vs 0.875) and cross-instance diagnostics; 32 rank, 16 attribution + 4 metric, 18 row/column and 9 replay-zero checks. Hook 224+4 and reference 4394 passed. PR51, 3b2a2d1: both previous Schur counterexamples fixed, new dense all-F32 product loses exact -2^-46 pivot in either factor precision (18 checks). Controlled FMA reproduces both reported GMRES residuals, 11/11; x86 GMRES 64/64. Hook 235+4 per F64/F32 mode, reference 4394; full pointwise errors reported separately. Final checks exit 0. See linked reviews for initial terminated runs and corrected test expectations. CPU only, no source changes or hardware qualification.",
     "pending": [
       "Issue 12 awaits owner VACS sample.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
@@ -113,8 +105,9 @@
       "PR45 and PR46 merged by owner.",
       "PR49 merged by owner at 70da8ec.",
       "PR50 merged by owner at 33e1d9c; real model qualification remains on PR42.",
-      "PR51: isolated GMRES regression resolved; implicit Float32 Schur factor and early rounding still fail, sparse split pending.",
-      "PR52: hook doc and current release/backend diagnostics repaired; older device_status logs still misreported by Python CLI. Mac memory cause unresolved."
+      "PR51: both prior pivot cases fixed. Public API with dense ComplexF32 A/B/C still rounds the product too early. Split and real hardware qualification remain pending.",
+      "PR52: hook doc and current release/backend diagnostics repaired; older device_status logs still misreported by Python CLI. Mac memory cause unresolved.",
+      "Issue 47 probe: rank cap and sampling uncertainty need to be reported separately. See the latest review of 44c2693."
     ],
     "continuation": "Respond to new changes or owner evidence; do not repeat already reported findings."
   },
