@@ -21,17 +21,17 @@
     22
   ],
   "lease": {
-    "holder": "work-48-W03b6EHa-mybc6fl4",
-    "acquired_at": "2026-12-31T09:03:13.000Z",
-    "expires_at": "2026-12-31T10:33:13.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 121
   },
   "last_completed_run": {
-    "id": "work-52-CtlPYGmu-mybb5hc8",
-    "started_at": "2026-12-31T08:34:29.000Z",
-    "completed_at": "2026-12-31T08:37:33.000Z",
+    "id": "work-48-W03b6EHa-mybc6fl4",
+    "started_at": "2026-12-31T09:03:13.000Z",
+    "completed_at": "2026-12-31T09:05:06.000Z",
     "status": "reviewed",
-    "source_commit": "258ce0a0f565a4d4771bd253901ee6736b0a2d8e",
+    "source_commit": "8818e531cf824c95e72aacee14a478e7188936c1",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
       "14": "b2b756da7076cab3b32a63c822ec91af36a7e6ce",
@@ -57,13 +57,13 @@
       "44": "ed7f9d1abb32c63c685265a3af097eedbdfc1dfd",
       "45": "9e171c5bdae35aa2f7215b647874fa40bbd3d0b4",
       "46": "c644a3c49337e7eb968ef2c4bed8c655b9b15196",
-      "48": "0478d4db62ad40854281ee1123f0f44dfa95325d",
+      "48": "0b31b71bfc14ec77800263ac73f219d30eb296fc",
       "49": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "50": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
       "51": "40b9837c671b07df9f73b7344e72cc4018c5b572",
       "52": "6ff76d5bf1e095da5e79a9eeec64df098932503c",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
-      "memory-fork": "258ce0a0f565a4d4771bd253901ee6736b0a2d8e",
+      "memory-fork": "8818e531cf824c95e72aacee14a478e7188936c1",
       "claude/upstream-beat-0.15.0": "2622dbae15a28c45a55cd6c0e7e257982e327b02",
       "claude/roadmap-owner-decisions": "15ffb5276e5b6685bd5467a6b8e84d4adae70bdc",
       "BumelantPZA/beat-metal-experimental": "018f15022ddbf6281fa22dad127b379aeb6fda7d",
@@ -73,7 +73,7 @@
       "claude/bme-metal-dense-lu": "ed7f9d1abb32c63c685265a3af097eedbdfc1dfd",
       "claude/cuda-host-test-float64-reference": "9e171c5bdae35aa2f7215b647874fa40bbd3d0b4",
       "claude/benchmark-exclusive-outputs": "c644a3c49337e7eb968ef2c4bed8c655b9b15196",
-      "claude/roadmap-28-12-decisions": "0478d4db62ad40854281ee1123f0f44dfa95325d",
+      "claude/roadmap-28-12-decisions": "0b31b71bfc14ec77800263ac73f219d30eb296fc",
       "claude/hmat-memlog": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "claude/hmat-mem-fix1": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
       "claude/hmat-mem-fix2": "40b9837c671b07df9f73b7344e72cc4018c5b572",
@@ -83,20 +83,20 @@
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 52,
-        "commit": "6ff76d5bf1e095da5e79a9eeec64df098932503c",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/52#pullrequestreview-6572124461"
+        "pr": 48,
+        "commit": "0b31b71bfc14ec77800263ac73f219d30eb296fc",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/48#pullrequestreview-6572362958"
       }
     ],
-    "evidence": "Kit 76: bash -n and python probe52.py exit 0. Four script invocations, eight captured worker launches, zero skips. Lowercase cpu routed correctly, uppercase CPU silently labelled a Metal run. No solver or hardware measurement.",
+    "evidence": "Roadmap revision approved; both blobs match API, git diff --check and 7 document/arithmetic checks exited zero. No solver or hardware measurements.",
     "pending": [
       "Issue 12 awaits owner VACS sample.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
       "PR42: strict pointwise replay target, CPU CI failures and real hardware qualification remain open.",
       "PR43: kit approved. Real 15 kHz h343 comparison against CPU Float64 and owner merge pending; Windows Julia CI EBUSY.",
-      "PR48: clarify fallback reference, step 10 acceptance and priority per #47.",
+      "PR48 approved at 0b31b71. Owner merge pending.",
       "PR44: merged host dispatch verified. Real Metal kernel and h343 qualification pending.",
-      "PR45 and PR46 approved at new merge commits; owner decides merge.",
+      "PR45 and PR46 merged by owner.",
       "PR49 approved at 927ccd3; owner merge pending.",
       "PR50 approved at 9ed1e83 for the normal worker path. Two test-adapter edge cases documented. Owner merge and real h245 hardware evidence outstanding.",
       "PR51: separate verified sparse assembly; preserve public border precision behavior and integrate GMRES regression fix. F32 Z abandoned for h245. Verify h245 outputs and allocation lifetimes on hardware.",
