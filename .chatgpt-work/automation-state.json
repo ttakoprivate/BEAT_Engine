@@ -23,7 +23,7 @@
   "lease": {
     "holder": "work-Cwi4FGcv-1798740003000",
     "acquired_at": "2026-12-31T18:00:03.000Z",
-    "expires_at": "2026-12-31T20:47:09.000Z",
+    "expires_at": "2026-12-31T21:02:21.000Z",
     "fencing_token": 125
   },
   "last_completed_run": {
