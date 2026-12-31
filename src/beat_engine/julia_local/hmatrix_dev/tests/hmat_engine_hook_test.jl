@@ -360,6 +360,59 @@ with_baseline_cpu_coupled() do
             js = JSON.json(only(buf))
             @test occursin("\"device_allocated_mb\":null", js) && occursin("\"device_allocated_status\":\"not_applicable\"", js)
         end
+        @testset "counters and pool reclaim follow the instance's device, not the loaded package (PR #50 review)" begin
+            # ChatGPT's case on 1c97ee7: CUDA loaded with the file, a CPU instance built afterwards. A test
+            # module stands in for CUDA.jl: 2 MiB in use, 9 MiB reserved, and a call counter for reclaim().
+            fake = Module(:FakeCuda)
+            Core.eval(fake, quote
+                const reclaims = Ref(0)
+                used_memory() = 2 * 2^20
+                cached_memory() = 9 * 2^20
+                reclaim() = (reclaims[] += 1; nothing)
+            end)
+            @test _hmat_device_pkg("cpu") === nothing
+            @test _hmat_device_backend("cuda64") == "cuda" && _hmat_device_backend("") == "cpu"
+            @test_throws ArgumentError _hmat_device_backend("gpu")
+            m = _hmat_device_memory("cpu", fake)
+            @test m.device_backend == "cpu" && m.device_allocated_mb === nothing && m.device_reserved_mb === nothing
+            @test m.device_allocated_status == m.device_reserved_status == "not_applicable"
+            m = _hmat_device_memory("cuda", fake)
+            @test m.device_backend == "cuda" && m.device_allocated_mb == 2.0 && m.device_reserved_mb == 9.0
+            @test _hmat_device_memory("cuda64", fake).device_reserved_mb == 9.0
+            m = _hmat_device_memory("metal", nothing)    # GPU device without its package: unavailable, not 0
+            @test m.device_backend == "metal" && m.device_allocated_mb === nothing && m.device_allocated_status == "unavailable"
+            withenv("BLAB_HMAT_RELEASE" => nothing) do
+                @test hmat_release_memory!(nothing, "H_A"; device="cpu", pkg=fake) == (gc="full", pool_reclaim="not_applicable")
+                @test fake.reclaims[] == 0
+                @test hmat_release_memory!(nothing, "H_A"; device="cuda", pkg=fake) == (gc="full", pool_reclaim="done")
+                @test fake.reclaims[] == 1
+            end
+            # Whole hook on the 700 Hz fixture with the log on: the CPU instance never queries or reclaims
+            # the package it was handed; the same package on a "cuda" instance (CPU entries, todev=identity)
+            # is the positive control.
+            records_of(device) = begin
+                fake.reclaims[] = 0
+                buf = NamedTuple[]
+                hsys = withenv("BLAB_HMAT_MEMLOG" => "1", "BLAB_HMAT_MEMLOG_GC" => nothing, "BLAB_HMAT_RELEASE" => nothing) do
+                    build(700.0; transducers=[tr], bem_solver=hmatrix_bem_solver(; tol=HOOK_TOL, rtol=1e-9,
+                        device=device, device_pkg=fake, memlog_buffer=buf))
+                end
+                release_condensed_coupled_system!(hsys)
+                (buf, fake.reclaims[])
+            end
+            buf, calls = records_of("cpu")
+            @test length(buf) >= 8
+            @test all(r -> r.device_backend == "cpu" && r.device_allocated_mb === nothing && r.device_reserved_mb === nothing &&
+                           r.device_allocated_status == "not_applicable" && r.device_reserved_status == "not_applicable", buf)
+            released = [r for r in buf if startswith(r.phase, "released_after_")]
+            @test [r.phase for r in released] == ["released_after_H_A", "released_after_H_C", "released_after_preconditioner"]
+            @test all(r -> r.pool_reclaim == "not_applicable", released)
+            @test calls == 0
+            buf, calls = records_of("cuda")
+            @test all(r -> r.device_backend == "cuda" && r.device_allocated_mb == 2.0 && r.device_reserved_mb == 9.0, buf)
+            @test all(r -> r.pool_reclaim == "done", [r for r in buf if startswith(r.phase, "released_after_")])
+            @test calls == 3
+        end
         @testset "bordered preconditioner keeps dense inputs, with and without the log (PR #49 review)" begin
             # ChatGPT's case: dense 1x1 blocks, Schur value 2 - 1 * (1/2) * 1 = 1.5.
             dense_case() = (ComplexF64[2;;], ComplexF64[1;;], ComplexF64[1;;], ComplexF64[2;;], [1], [2])
