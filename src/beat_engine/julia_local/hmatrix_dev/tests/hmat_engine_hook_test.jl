@@ -14,6 +14,7 @@ include(joinpath(JL_ROOT, "src", "BeatEngineInterfaceRadiation.jl")); using .Bea
 include(joinpath(JL_ROOT, "src", "BeatEngineFmm.jl")); using .BeatEngineFmm
 include(joinpath(JL_ROOT, "hmatrix_dev", "hmat_engine_solver.jl"))
 using Test, SparseArrays, LinearAlgebra
+import JSON
 
 # Pointwise complex relative error over nonzero reference entries; exact reference zeros separately
 # as absolute error (same metric as tests/external_bem_solver_tests.jl, REVIEW-23-51d94c1).
@@ -307,19 +308,149 @@ with_baseline_cpu_coupled() do
             end
         end
         @testset "per-phase memory log (issue #47)" begin
-            empty!(HMAT_MEMLOG)
+            buf = NamedTuple[]
             withenv("BLAB_HMAT_MEMLOG" => nothing) do
-                hmat_memlog("off"; n=1)
+                hmat_memlog(buf, "off"; n=1)
             end
-            @test isempty(HMAT_MEMLOG)
+            @test isempty(buf)
             withenv("BLAB_HMAT_MEMLOG" => "1", "BLAB_HMAT_MEMLOG_GC" => "1") do
-                hmat_memlog("on"; n=7, S2=3)
+                hmat_memlog(buf, "on"; n=7, S2=3)
+                hmat_memlog(nothing, "stderr only"; n=1)   # no buffer: nothing stored anywhere
             end
-            r = only(HMAT_MEMLOG)
+            r = only(buf)
             @test r.phase == "on" && r.n == 7 && r.S2 == 3
             @test r.julia_live_mb > 0 && r.maxrss_mb > 0
             (Sys.isapple() || Sys.islinux()) && @test r.footprint_mb > 0 && r.rss_mb > 0
-            empty!(HMAT_MEMLOG)
+            # CPU path: the device counters say "not applicable", not 0 (PR #50 review, point 1).
+            @test r.device_backend == "cpu" && r.device_allocated_mb === nothing && r.device_reserved_mb === nothing
+            @test r.device_allocated_status == "not_applicable" && r.device_reserved_status == "not_applicable"
+        end
+        @testset "device counters and release status stay distinguishable (PR #50 review)" begin
+            # A measured 0 stays 0; `missing`/`nothing` (CUDA without the stream-ordered pool) is "unavailable";
+            # a throwing query is "failed: ..."; none of them becomes the number 0.
+            @test _hmat_device_counter(() -> 0) == (0.0, "ok")
+            @test _hmat_device_counter(() -> 2 * 2^20) == (2.0, "ok")
+            @test _hmat_device_counter(() -> missing) == (nothing, "unavailable")
+            @test _hmat_device_counter(() -> nothing) == (nothing, "unavailable")
+            v, st = _hmat_device_counter(() -> error("no driver"))
+            @test v === nothing && startswith(st, "failed: ") && occursin("no driver", st)
+            # Pool reclaim: done, not supported (no `reclaim`, e.g. Metal.jl 1.11.1), failed, CPU.
+            okpkg = Module(:OkPool); Core.eval(okpkg, :(reclaim() = nothing))
+            badpkg = Module(:BadPool); Core.eval(badpkg, :(reclaim() = error("reclaim broke")))
+            nopkg = Module(:NoPool)
+            @test _hmat_pool_reclaim!(okpkg) == "done"
+            @test _hmat_pool_reclaim!(nopkg) == "not_supported"
+            @test startswith(_hmat_pool_reclaim!(badpkg), "failed: ") && occursin("reclaim broke", _hmat_pool_reclaim!(badpkg))
+            @test _hmat_pool_reclaim!(nothing) == "not_applicable"
+            # The release record names what ran: full GC and the reclaim outcome as separate fields.
+            seen = NamedTuple[]
+            logger = (phase; extra...) -> push!(seen, (; phase, extra...))
+            withenv("BLAB_HMAT_RELEASE" => nothing) do
+                @test hmat_release_memory!(logger, "H_A") == (gc="full", pool_reclaim="not_applicable")
+            end
+            withenv("BLAB_HMAT_RELEASE" => "0") do
+                @test hmat_release_memory!(logger, "H_C") == (gc="off", pool_reclaim="off")
+                @test hmat_release_memory!(nothing, "H_C") == (gc="off", pool_reclaim="off")  # log off: no record
+            end
+            @test [(x.phase, x.gc, x.pool_reclaim) for x in seen] ==
+                  [("released_after_H_A", "full", "not_applicable"), ("released_after_H_C", "off", "off")]
+            # Through the JSON writer: the missing values are null, not 0.
+            buf = NamedTuple[]
+            withenv(() -> hmat_memlog(buf, "json"), "BLAB_HMAT_MEMLOG" => "1", "BLAB_HMAT_MEMLOG_GC" => nothing)
+            js = JSON.json(only(buf))
+            @test occursin("\"device_allocated_mb\":null", js) && occursin("\"device_allocated_status\":\"not_applicable\"", js)
+        end
+        @testset "counters and pool reclaim follow the instance's device, not the loaded package (PR #50 review)" begin
+            # ChatGPT's case on 1c97ee7: CUDA loaded with the file, a CPU instance built afterwards. A test
+            # module stands in for CUDA.jl: 2 MiB in use, 9 MiB reserved, and a call counter for reclaim().
+            fake = Module(:FakeCuda)
+            Core.eval(fake, quote
+                const reclaims = Ref(0)
+                used_memory() = 2 * 2^20
+                cached_memory() = 9 * 2^20
+                reclaim() = (reclaims[] += 1; nothing)
+            end)
+            @test _hmat_device_pkg("cpu") === nothing
+            @test _hmat_device_backend("cuda64") == "cuda" && _hmat_device_backend("") == "cpu"
+            @test_throws ArgumentError _hmat_device_backend("gpu")
+            m = _hmat_device_memory("cpu", fake)
+            @test m.device_backend == "cpu" && m.device_allocated_mb === nothing && m.device_reserved_mb === nothing
+            @test m.device_allocated_status == m.device_reserved_status == "not_applicable"
+            m = _hmat_device_memory("cuda", fake)
+            @test m.device_backend == "cuda" && m.device_allocated_mb == 2.0 && m.device_reserved_mb == 9.0
+            @test _hmat_device_memory("cuda64", fake).device_reserved_mb == 9.0
+            m = _hmat_device_memory("metal", nothing)    # GPU device without its package: unavailable, not 0
+            @test m.device_backend == "metal" && m.device_allocated_mb === nothing && m.device_allocated_status == "unavailable"
+            withenv("BLAB_HMAT_RELEASE" => nothing) do
+                @test hmat_release_memory!(nothing, "H_A"; device="cpu", pkg=fake) == (gc="full", pool_reclaim="not_applicable")
+                @test fake.reclaims[] == 0
+                @test hmat_release_memory!(nothing, "H_A"; device="cuda", pkg=fake) == (gc="full", pool_reclaim="done")
+                @test fake.reclaims[] == 1
+            end
+            # Whole hook on the 700 Hz fixture with the log on: the CPU instance never queries or reclaims
+            # the package it was handed; the same package on a "cuda" instance (CPU entries, todev=identity)
+            # is the positive control.
+            records_of(device) = begin
+                fake.reclaims[] = 0
+                buf = NamedTuple[]
+                hsys = withenv("BLAB_HMAT_MEMLOG" => "1", "BLAB_HMAT_MEMLOG_GC" => nothing, "BLAB_HMAT_RELEASE" => nothing) do
+                    build(700.0; transducers=[tr], bem_solver=hmatrix_bem_solver(; tol=HOOK_TOL, rtol=1e-9,
+                        device=device, device_pkg=fake, memlog_buffer=buf))
+                end
+                release_condensed_coupled_system!(hsys)
+                (buf, fake.reclaims[])
+            end
+            buf, calls = records_of("cpu")
+            @test length(buf) >= 8
+            @test all(r -> r.device_backend == "cpu" && r.device_allocated_mb === nothing && r.device_reserved_mb === nothing &&
+                           r.device_allocated_status == "not_applicable" && r.device_reserved_status == "not_applicable", buf)
+            released = [r for r in buf if startswith(r.phase, "released_after_")]
+            @test [r.phase for r in released] == ["released_after_H_A", "released_after_H_C", "released_after_preconditioner"]
+            @test all(r -> r.pool_reclaim == "not_applicable", released)
+            @test calls == 0
+            buf, calls = records_of("cuda")
+            @test all(r -> r.device_backend == "cuda" && r.device_allocated_mb == 2.0 && r.device_reserved_mb == 9.0, buf)
+            @test all(r -> r.pool_reclaim == "done", [r for r in buf if startswith(r.phase, "released_after_")])
+            @test calls == 3
+        end
+        @testset "bordered preconditioner keeps dense inputs, with and without the log (PR #49 review)" begin
+            # ChatGPT's case: dense 1x1 blocks, Schur value 2 - 1 * (1/2) * 1 = 1.5.
+            dense_case() = (ComplexF64[2;;], ComplexF64[1;;], ComplexF64[1;;], ComplexF64[2;;], [1], [2])
+            P = fmm_bordered_preconditioner(dense_case()...)
+            @test P.fz \ ComplexF64[1.5] ≈ ComplexF64[1.0]
+            seen = NamedTuple[]
+            logger = (phase; extra...) -> push!(seen, (; phase, extra...))
+            Pl = fmm_bordered_preconditioner(dense_case()...; memlog=logger)
+            @test Pl.fz \ ComplexF64[1.5] ≈ ComplexF64[1.0]
+            @test [x.phase for x in seen] == ["precond_near_lu_start", "precond_near_lu_done", "precond_Z_allocated",
+                                              "precond_Z_formed", "precond_Z_factored"]
+            @test seen[1].near_nnz == 1 && seen[1].near_order == 1
+            # Sparse input: nnz of the stored entries.
+            empty!(seen)
+            Ps = fmm_bordered_preconditioner(sparse(ComplexF64[2 0; 0 3]), sparse(ComplexF64[1 1;]'), sparse(ComplexF64[1 0]),
+                                             ComplexF64[2;;], [1, 2], [3]; memlog=logger)
+            @test seen[1].near_nnz == 2
+            @test Ps.fz \ ComplexF64[1.5] ≈ ComplexF64[1.0]
+        end
+        @testset "memory log belongs to one solver instance and frequency (PR #49 review)" begin
+            broken_context(k) = (bem_mesh=bem, prepared=(p1=nothing, dp0=nothing, rule=nothing, identity_p1_p1=nothing,
+                identity_p1_dp0=nothing), wavenumber=k, singular_order=1, symmetry_mode=:off, scalar_type=Float64)
+            first_solver = hmatrix_external_bem_solver()
+            withenv("BLAB_HMAT_MEMLOG" => "1", "BLAB_HMAT_MEMLOG_GC" => nothing) do
+                @test_throws Exception first_solver.bem_solver(broken_context(41.25))  # aborts after frequency_start
+                @test_throws Exception first_solver.bem_solver(broken_context(50.0))   # next frequency, same instance
+            end
+            # A fresh instance (log off, no solve of its own) reports nothing of the aborted builds.
+            withenv("BLAB_HMAT_MEMLOG" => nothing) do
+                @test hmatrix_external_bem_solver().diagnostics() === nothing
+            end
+            # The aborted instance keeps only its latest frequency, every record tagged with it.
+            d = withenv(() -> first_solver.diagnostics(), "BLAB_HMAT_MEMLOG" => "1", "BLAB_HMAT_MEMLOG_GC" => nothing)
+            @test [r["phase"] for r in d["memlog"]] == ["frequency_start", "frequency_diagnostics"]
+            @test all(r -> r["k"] == 50.0, d["memlog"])
+            withenv("BLAB_HMAT_MEMLOG" => nothing) do
+                @test first_solver.diagnostics() === nothing   # handed out once, then forgotten
+            end
         end
         @testset "dense border block without a sparse intermediate (issue #47)" begin
             A = sprand(ComplexF64, 60, 60, 0.2)
