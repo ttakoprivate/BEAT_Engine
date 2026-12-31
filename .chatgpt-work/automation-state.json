@@ -21,15 +21,15 @@
     22
   ],
   "lease": {
-    "holder": "work-52-gfxKCZ1j-mybin8rc",
-    "acquired_at": "2026-12-31T12:04:15.000Z",
-    "expires_at": "2026-12-31T14:02:23.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 122
   },
   "last_completed_run": {
-    "id": "work-48-W03b6EHa-mybc6fl4",
-    "started_at": "2026-12-31T09:03:13.000Z",
-    "completed_at": "2026-12-31T09:05:06.000Z",
+    "id": "work-52-gfxKCZ1j-mybin8rc",
+    "started_at": "2026-12-31T12:04:15.000Z",
+    "completed_at": "2026-12-31T12:43:07.000Z",
     "status": "reviewed",
     "source_commit": "8818e531cf824c95e72aacee14a478e7188936c1",
     "checked_heads": {
@@ -61,7 +61,7 @@
       "49": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "50": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
       "51": "40b9837c671b07df9f73b7344e72cc4018c5b572",
-      "52": "6ff76d5bf1e095da5e79a9eeec64df098932503c",
+      "52": "c0dc0994bac3c3336fca7f38c235049ee40e565b",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "8818e531cf824c95e72aacee14a478e7188936c1",
       "claude/upstream-beat-0.15.0": "2622dbae15a28c45a55cd6c0e7e257982e327b02",
@@ -77,18 +77,22 @@
       "claude/hmat-memlog": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "claude/hmat-mem-fix1": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
       "claude/hmat-mem-fix2": "40b9837c671b07df9f73b7344e72cc4018c5b572",
-      "claude/hmat-mem-fix3": "6ff76d5bf1e095da5e79a9eeec64df098932503c"
+      "claude/hmat-mem-fix3": "c0dc0994bac3c3336fca7f38c235049ee40e565b"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 48,
-        "commit": "0b31b71bfc14ec77800263ac73f219d30eb296fc",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/48#pullrequestreview-6572362958"
+        "pr": 52,
+        "commit": "c0dc0994bac3c3336fca7f38c235049ee40e565b",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/52#pullrequestreview-6574180030"
+      },
+      {
+        "issue": 47,
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/47#issuecomment-8253553704"
       }
     ],
-    "evidence": "Roadmap revision approved; both blobs match API, git diff --check and 7 document/arithmetic checks exited zero. No solver or hardware measurements.",
+    "evidence": "PR52 synchronization errors swallowed and unrelated CUDA counter queried in CPU phases reproduced. CPU reference 4394/4394, H-matrix hook 177/177, driver 96/96; Python 318 passed, 1 skipped. Issue47 historical A/B tolerances and redundant geometry adaptation documented. No GPU hardware measurements.",
     "pending": [
       "Issue 12 awaits owner VACS sample.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
@@ -100,7 +104,7 @@
       "PR49 approved at 927ccd3; owner merge pending.",
       "PR50 approved at 9ed1e83 for the normal worker path. Two test-adapter edge cases documented. Owner merge and real h245 hardware evidence outstanding.",
       "PR51: separate verified sparse assembly; preserve public border precision behavior and integrate GMRES regression fix. F32 Z abandoned for h245. Verify h245 outputs and allocation lifetimes on hardware.",
-      "PR52: target reclaim to the solver instance; disambiguate overlapping object sizes and process heap. Kit 76 lowercase cpu verified; reject unknown variants, document common tolerance and verify on hardware."
+      "PR52: instance pool routing, joint size and Kit 76 verified. Surface synchronization failures and bind logged device counters to the instance. h245 A/B tolerance evidence and hardware verification outstanding."
     ],
     "continuation": "Respond to new changes or owner evidence; do not repeat already reported findings."
   },
