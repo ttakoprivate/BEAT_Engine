@@ -21,15 +21,15 @@
     22
   ],
   "lease": {
-    "holder": "work-52-CtlPYGmu-mybb5hc8",
-    "acquired_at": "2026-12-31T08:34:29.000Z",
-    "expires_at": "2026-12-31T10:04:29.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 120
   },
   "last_completed_run": {
-    "id": "work-50-vzUBHuyU-myba0800",
-    "started_at": "2026-12-31T08:02:24.000Z",
-    "completed_at": "2026-12-31T08:33:31.000Z",
+    "id": "work-52-CtlPYGmu-mybb5hc8",
+    "started_at": "2026-12-31T08:34:29.000Z",
+    "completed_at": "2026-12-31T08:37:33.000Z",
     "status": "reviewed",
     "source_commit": "258ce0a0f565a4d4771bd253901ee6736b0a2d8e",
     "checked_heads": {
@@ -61,7 +61,7 @@
       "49": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "50": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
       "51": "40b9837c671b07df9f73b7344e72cc4018c5b572",
-      "52": "fe406e65fa6ec678158a3f9bcb8afb8ebb35feed",
+      "52": "6ff76d5bf1e095da5e79a9eeec64df098932503c",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "258ce0a0f565a4d4771bd253901ee6736b0a2d8e",
       "claude/upstream-beat-0.15.0": "2622dbae15a28c45a55cd6c0e7e257982e327b02",
@@ -77,18 +77,18 @@
       "claude/hmat-memlog": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "claude/hmat-mem-fix1": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
       "claude/hmat-mem-fix2": "40b9837c671b07df9f73b7344e72cc4018c5b572",
-      "claude/hmat-mem-fix3": "fe406e65fa6ec678158a3f9bcb8afb8ebb35feed"
+      "claude/hmat-mem-fix3": "6ff76d5bf1e095da5e79a9eeec64df098932503c"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 50,
-        "commit": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/50#pullrequestreview-6572095849"
+        "pr": 52,
+        "commit": "6ff76d5bf1e095da5e79a9eeec64df098932503c",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/52#pullrequestreview-6572124461"
       }
     ],
-    "evidence": "Approved PR 50 after verifying the registered CPU solver made zero CUDA calls across all 16 phases; cuda64 host control queried both counters 16 times and reclaimed 3 times. Documented two optional adapter edge cases. 13 routing, 4 metric, 214 hook, 64 GMRES and 84 driver tests passed; pytest 322 passed, 1 Windows-only skip; Ruff passed.",
+    "evidence": "Kit 76: bash -n and python probe52.py exit 0. Four script invocations, eight captured worker launches, zero skips. Lowercase cpu routed correctly, uppercase CPU silently labelled a Metal run. No solver or hardware measurement.",
     "pending": [
       "Issue 12 awaits owner VACS sample.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
@@ -100,7 +100,7 @@
       "PR49 approved at 927ccd3; owner merge pending.",
       "PR50 approved at 9ed1e83 for the normal worker path. Two test-adapter edge cases documented. Owner merge and real h245 hardware evidence outstanding.",
       "PR51: separate verified sparse assembly; preserve public border precision behavior and integrate GMRES regression fix. F32 Z abandoned for h245. Verify h245 outputs and allocation lifetimes on hardware.",
-      "PR52: target reclaim to the solver instance; disambiguate overlapping object sizes and process heap. Kit 76 must honor the requested device for the h245 comparison."
+      "PR52: target reclaim to the solver instance; disambiguate overlapping object sizes and process heap. Kit 76 lowercase cpu verified; reject unknown variants, document common tolerance and verify on hardware."
     ],
     "continuation": "Respond to new changes or owner evidence; do not repeat already reported findings."
   },
