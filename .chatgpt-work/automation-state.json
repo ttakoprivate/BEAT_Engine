@@ -21,15 +21,15 @@
     22
   ],
   "lease": {
-    "holder": "work-52-eLbRBBMV-myb7t05c",
-    "acquired_at": "2026-12-31T07:00:48.000Z",
-    "expires_at": "2026-12-31T08:43:32.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 118
   },
   "last_completed_run": {
-    "id": "work-51-xc5v0VEG-myam89yg",
-    "started_at": "2026-12-30T20:56:49.000Z",
-    "completed_at": "2026-12-30T21:16:11.000Z",
+    "id": "work-52-eLbRBBMV-myb7t05c",
+    "started_at": "2026-12-31T07:00:48.000Z",
+    "completed_at": "2026-12-31T07:26:52.000Z",
     "status": "reviewed",
     "source_commit": "258ce0a0f565a4d4771bd253901ee6736b0a2d8e",
     "checked_heads": {
@@ -61,6 +61,7 @@
       "49": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "50": "1c97ee728be7322b203ad7f2bb462e5323aff496",
       "51": "40b9837c671b07df9f73b7344e72cc4018c5b572",
+      "52": "fe406e65fa6ec678158a3f9bcb8afb8ebb35feed",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "258ce0a0f565a4d4771bd253901ee6736b0a2d8e",
       "claude/upstream-beat-0.15.0": "2622dbae15a28c45a55cd6c0e7e257982e327b02",
@@ -75,23 +76,24 @@
       "claude/roadmap-28-12-decisions": "0478d4db62ad40854281ee1123f0f44dfa95325d",
       "claude/hmat-memlog": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "claude/hmat-mem-fix1": "1c97ee728be7322b203ad7f2bb462e5323aff496",
-      "claude/hmat-mem-fix2": "40b9837c671b07df9f73b7344e72cc4018c5b572"
+      "claude/hmat-mem-fix2": "40b9837c671b07df9f73b7344e72cc4018c5b572",
+      "claude/hmat-mem-fix3": "fe406e65fa6ec678158a3f9bcb8afb8ebb35feed"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 51,
-        "commit": "40b9837c671b07df9f73b7344e72cc4018c5b572",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/51#pullrequestreview-6566541373"
+        "pr": 52,
+        "commit": "fe406e65fa6ec678158a3f9bcb8afb8ebb35feed",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/52#pullrequestreview-6571570324"
       },
       {
         "issue": 47,
-        "commit": "40b9837c671b07df9f73b7344e72cc4018c5b572",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/47#issuecomment-8234909345"
+        "commit": "fe406e65fa6ec678158a3f9bcb8afb8ebb35feed",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/47#issuecomment-8247132745"
       }
     ],
-    "evidence": "Verified four sparse block assignments and three byte-identical assembled CSC matrices vs parent. Existing border precision and GMRES status regressions reproduced. Standalone reference rerun passed 4394/4394. Four previous-frequency arrays collectible on small CPU workload; actual h245 retention not established.",
+    "evidence": "At PR 52, CPU hook 173/173 plus 4/4; isolated first-entry reclaim dispatch 6/6; pytest 318 passed and 1 Windows-only skip; Ruff passed. Kit 76 overwrites CPU with Metal. No real GPU measurements.",
     "pending": [
       "Issue 12 awaits owner VACS sample.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
@@ -102,7 +104,8 @@
       "PR45 and PR46 approved at new merge commits; owner decides merge.",
       "PR49 approved at 927ccd3; owner merge pending.",
       "PR50: bind counter reads and reclaim to the solver instance device. Real h245 hardware evidence remains outstanding.",
-      "PR51: separate verified sparse assembly; preserve public border precision behavior and integrate GMRES regression fix. F32 Z abandoned for h245. Verify h245 outputs and allocation lifetimes on hardware."
+      "PR51: separate verified sparse assembly; preserve public border precision behavior and integrate GMRES regression fix. F32 Z abandoned for h245. Verify h245 outputs and allocation lifetimes on hardware.",
+      "PR52: target reclaim to the solver instance; disambiguate overlapping object sizes and process heap. Kit 76 must honor the requested device for the h245 comparison."
     ],
     "continuation": "Respond to new changes or owner evidence; do not repeat already reported findings."
   },
