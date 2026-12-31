@@ -49,6 +49,28 @@ end
     @test haskey(BeatEngineCoupledCondensed._EXTERNAL_BEM_SOLVERS, "hmatrix")
 end
 
+# #52: a CPU instance must not reclaim a device pool, also when Metal.jl / CUDA.jl is loaded.
+module CountingPool; const calls = Ref(0); reclaim() = (calls[] += 1; nothing); end
+@testset "memory release reclaims only the instance's own device pool" begin
+    P = CountingPool
+    @test _hmat_pools_to_reclaim("cpu", P, P) == ()
+    @test _hmat_pools_to_reclaim("cpu", P, nothing) == ()
+    @test _hmat_pools_to_reclaim("cpu", nothing, P) == ()
+    @test _hmat_pools_to_reclaim("metal", P, P) == (P,)
+    @test _hmat_pools_to_reclaim("metal", nothing, P) == ()
+    @test _hmat_pools_to_reclaim("cuda", P, P) == (P,)
+    @test _hmat_pools_to_reclaim("cuda64", nothing, P) == (P,)
+    @test _hmat_pools_to_reclaim("cuda", P, nothing) == ()
+    @test_throws UndefKeywordError hmat_release_memory!("x")
+    withenv("BLAB_HMAT_RELEASE" => "0") do
+        @test hmat_release_memory!("x"; device="cpu") == false
+    end
+    withenv("BLAB_HMAT_RELEASE" => nothing, "BLAB_HMAT_MEMLOG" => "0") do
+        @test hmat_release_memory!("x"; device="cpu") == true
+    end
+    @test P.calls[] == 0
+end
+
 @testset "BLAB_COUPLED_BEM_SOLVER=hmatrix through the JSON driver" begin
     request = request64()
     withenv(coupled_workload_environment(; mumps=false, defaults=:cpu)...) do

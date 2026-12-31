@@ -40,6 +40,9 @@ SIZE_KEYS = (
     "geometry_GB",
     "H_A_GB",
     "prepared_GB",
+    "joint_GB",
+    "baseline_live_GB",
+    "live_gain_GB",
 )
 
 

@@ -63,24 +63,35 @@ function _hmat_device_allocated_bytes()
 end
 
 """
-    hmat_release_memory!(phase)
+    hmat_release_memory!(phase; device)
 
 Return the garbage of a build phase now instead of at some later collection: a full GC (it also runs
 the finalizers of dead device arrays and UMFPACK factors, whose memory Julia's heap does not count, so
-its own heuristics would wait too long) and, on a GPU device, the driver pool's reclaim. Switch off with
-`BLAB_HMAT_RELEASE=0`; it moves memory only, never a result.
+its own heuristics would wait too long) and, only when this solver instance builds on that GPU
+(`device` = `"metal"`, `"cuda"` or `"cuda64"`), the driver pool's reclaim. A `device="cpu"` instance
+never touches a device pool, also when Metal.jl or CUDA.jl was loaded for another instance (#52).
+Switch off with `BLAB_HMAT_RELEASE=0`; it moves memory only, never a result. Returns `true` if it ran.
 """
-function hmat_release_memory!(phase::AbstractString)
-    get(ENV, "BLAB_HMAT_RELEASE", "1") in ("0", "false", "no") && return nothing
+function hmat_release_memory!(phase::AbstractString; device::AbstractString)
+    hmat_release_enabled() || return false
     GC.gc(true)
     try
-        !isnothing(_HMAT_METAL) && isdefined(_HMAT_METAL, :reclaim) && _HMAT_METAL.reclaim()
-        !isnothing(_HMAT_CUDA) && _HMAT_CUDA.reclaim()
+        for pool in _hmat_pools_to_reclaim(device, _HMAT_METAL, _HMAT_CUDA)
+            pool.reclaim()
+        end
     catch
     end
     hmat_memlog("released_after_" * phase)
-    return nothing
+    return true
 end
+# The device pools a solver instance on `device` may reclaim, given the loaded Metal / CUDA modules
+# (`nothing` if not loaded): at most the one it builds on, none for "cpu".
+function _hmat_pools_to_reclaim(device::AbstractString, metal, cuda)
+    device == "metal" && !isnothing(metal) && isdefined(metal, :reclaim) && return (metal,)
+    device in ("cuda", "cuda64") && !isnothing(cuda) && return (cuda,)
+    return ()
+end
+hmat_release_enabled() = !(get(ENV, "BLAB_HMAT_RELEASE", "1") in ("0", "false", "no"))
 
 """
     hmat_border_type()
@@ -445,7 +456,16 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
         # The previous frequency's system was released by the driver, but its garbage is still on the
         # heap (Julia lebend 12.5 GB at the next frequency_start in the warm-up, issue #47): collect it
         # before this frequency's builds instead of stacking the new allocations on top of it.
-        hmat_release_memory!("previous_frequency")
+        dev = String(device)
+        released = hmat_release_memory!("previous_frequency"; device=dev)
+        # Baseline of the size balance below: the live Julia heap after a full GC, before this frequency's
+        # builds (with BLAB_HMAT_RELEASE=0 the GC runs here, only while the log is on).
+        baseline_live = if hmat_memlog_enabled()
+            released || GC.gc(true)
+            Base.gc_live_bytes()
+        else
+            0
+        end
         hmat_memlog("frequency_start"; k=k, bem_vertices=length(bem.vertices))
         t_op = @elapsed op = fmm_burton_miller_operator(bem, p1, dp0, k, rule;
             identity_p1_p1=prepared.identity_p1_p1, identity_p1_dp0=prepared.identity_p1_dp0,
@@ -462,10 +482,17 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
         hmat_memlog("H_A_done"; H_A_entries=hstorage(HA))
         # Which objects hold the live heap right after the H(A) build (issue #47: 13.9 GB live after a
         # full GC, of which H(A) is about 2 GB). Base.summarysize walks the objects; only with the log on.
+        # The five sizes are counted from each object separately, so data they share (the oracle keeps
+        # op.correction, hmat_fast.jl) appear in more than one; the balance is the joint size
+        # `joint_GB` (each object once) against the gain of the live heap over `baseline_live_GB`
+        # (after a full GC at frequency start, before the builds; garbage of the builds is not yet
+        # collected here, released_after_H_A follows).
         hmat_memlog_enabled() && hmat_memlog("H_A_sizes"; op_GB=Base.summarysize(op) / 1e9,
             oracle_GB=Base.summarysize(o) / 1e9, geometry_GB=Base.summarysize(g) / 1e9,
-            H_A_GB=Base.summarysize(HA) / 1e9, prepared_GB=Base.summarysize(prepared) / 1e9)
-        hmat_release_memory!("H_A")
+            H_A_GB=Base.summarysize(HA) / 1e9, prepared_GB=Base.summarysize(prepared) / 1e9,
+            joint_GB=Base.summarysize((op, o, g, HA, prepared)) / 1e9, baseline_live_GB=baseline_live / 1e9,
+            live_gain_GB=(Int(Base.gc_live_bytes()) - Int(baseline_live)) / 1e9)
+        hmat_release_memory!("H_A"; device=dev)
         dofof = [el.dp0_dof for el in op.elements]
         # H(C) and its DP0 columns once `factorize` has built them (per frequency, like this closure).
         hc_ref = Ref{Any}(nothing)
@@ -512,7 +539,7 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             # The oracle and its device geometry serve the builds only (flux_operator_mul and
             # exterior_solve use op, H(A) and H(C)): let them go before the preconditioner's dense block.
             o = nothing; g = nothing
-            hmat_release_memory!("H_C")
+            hmat_release_memory!("H_C"; device=dev)
             t_P = @elapsed base = FmmCoupledSolve(op, rest, B, Qr, Mr, flux, motion; rtol=rtol, maxiter=maxiter,
                 memlog=hmat_memlog, border_type=hmat_border_type())
             hmat_memlog("preconditioner_done"; B=length(base.B), S2=length(base.precond.S2))
@@ -539,7 +566,7 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             S = HMatCoupledSolve(base, HA, HC, colsdof, NamedTuple[], build, batch)
             base_ref[] = base
             isnothing(solves) || push!(solves, S)
-            hmat_release_memory!("preconditioner")
+            hmat_release_memory!("preconditioner"; device=dev)
             S
         end
         # A \ R for the interface radiation replay (`retain_interface_radiation`): GMRES on H(A) alone,
