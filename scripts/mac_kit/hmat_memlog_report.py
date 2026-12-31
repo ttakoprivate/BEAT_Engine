@@ -43,6 +43,10 @@ SIZE_KEYS = (
     "joint_GB",
     "baseline_live_GB",
     "live_gain_GB",
+    "device_status",
+    "sync",
+    "pool_reclaim",
+    "release_ok",
 )
 
 
