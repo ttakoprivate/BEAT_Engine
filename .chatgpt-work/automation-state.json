@@ -23,7 +23,7 @@
   "lease": {
     "holder": "work-52-gfxKCZ1j-mybin8rc",
     "acquired_at": "2026-12-31T12:04:15.000Z",
-    "expires_at": "2026-12-31T13:47:03.000Z",
+    "expires_at": "2026-12-31T14:02:23.000Z",
     "fencing_token": 122
   },
   "last_completed_run": {
