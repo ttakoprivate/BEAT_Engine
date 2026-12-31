@@ -74,7 +74,16 @@ Switch off with `BLAB_HMAT_RELEASE=0`; it moves memory only, never a result. Ret
 """
 function hmat_release_memory!(phase::AbstractString; device::AbstractString)
     hmat_release_enabled() || return false
+    # Finish this instance's device queue first: pending command buffers keep the host arrays of their
+    # kernel arguments rooted, so a GC before the queue drains cannot free them (the Metal build keeps
+    # ~7 GB more live heap after H(A) than the CPU build, issue #47). Same pools rule as the reclaim.
+    try
+        device == "metal" && !isnothing(_HMAT_METAL) && _HMAT_METAL.synchronize()
+        device in ("cuda", "cuda64") && !isnothing(_HMAT_CUDA) && _HMAT_CUDA.synchronize()
+    catch
+    end
     GC.gc(true)
+    GC.gc(true)                              # finalizers released by the first pass free their memory
     try
         for pool in _hmat_pools_to_reclaim(device, _HMAT_METAL, _HMAT_CUDA)
             pool.reclaim()
