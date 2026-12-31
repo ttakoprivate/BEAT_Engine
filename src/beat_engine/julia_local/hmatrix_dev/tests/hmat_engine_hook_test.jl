@@ -465,8 +465,15 @@ with_baseline_cpu_coupled() do
             PSS = Matrix(sparse(5.0I, ns, ns) + sprand(ComplexF64, ns, ns, 0.3))
             B = collect(1:nb); S2 = collect(nb+1:nb+ns)
             P64 = BeatEngineFmm.fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2)
-            P32 = BeatEngineFmm.fmm_bordered_preconditioner(An, PBS, PSB, ComplexF32.(PSS), B, S2)
+            P32 = BeatEngineFmm.fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; factor_type=ComplexF32)
             @test eltype(P32.fz) == ComplexF32
+            # A sparse ComplexF64 PSS (what FmmCoupledSolve hands over for Float32) gives the same factor.
+            P32s = BeatEngineFmm.fmm_bordered_preconditioner(An, PBS, PSB, sparse(PSS), B, S2; factor_type=ComplexF32)
+            @test P32s.fz.factors == P32.fz.factors
+            # The element type of PSS no longer chooses the precision (PR #51 review).
+            @test eltype(BeatEngineFmm.fmm_bordered_preconditioner(An, PBS, PSB, ComplexF32.(PSS), B, S2).fz) == ComplexF64
+            @test_throws ArgumentError BeatEngineFmm.fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2;
+                                                                                  factor_type=ComplexF16)
             r = randn(ComplexF64, nb + ns); R = randn(ComplexF64, nb + ns, 3)
             @test norm(P32 \ r - P64 \ r) <= 1e-5 * norm(P64 \ r)
             @test norm(_hmat_precond_ldiv(P32, R) - _hmat_precond_ldiv(P64, R)) <= 1e-5 * norm(_hmat_precond_ldiv(P64, R))
@@ -480,6 +487,29 @@ with_baseline_cpu_coupled() do
             withenv("BLAB_HMAT_BORDER_PRECISION" => "half") do
                 @test_throws ErrorException hmat_border_type()
             end
+        end
+        @testset "factor precision explicit, Float32 rounding after the subtraction (PR #51 review)" begin
+            δ = 2.0^-26
+            I2 = sparse(ComplexF64(1)I, 2, 2)
+            # Case 1: ComplexF32 PSS, default precision. Z = [1 1; 1 1+δ] has determinant δ, exact in Float64.
+            P = BeatEngineFmm.fmm_bordered_preconditioner(I2, I2, sparse(ComplexF64[0 -1; -1 -δ]),
+                                                          ComplexF32.(Matrix(I2)), [1, 2], [3, 4])
+            @test eltype(P.fz) == ComplexF64
+            @test P \ ComplexF64[0, 0, 0, δ] == ComplexF64[1, -1, -1, 1]
+            # Case 2: Float32 factor; the Schur pivot (1 + δ) - 1 = δ is exact in Float32 when the difference
+            # is formed in Float64 first. Rounding PSS before the subtraction gave a zero pivot.
+            one1 = sparse(ComplexF64[1;;])
+            for factor_type in (ComplexF64, ComplexF32), pss in (ComplexF64[1 + δ;;], sparse(ComplexF64[1 + δ;;]))
+                Q = BeatEngineFmm.fmm_bordered_preconditioner(one1, one1, one1, copy(pss), [1], [2];
+                                                              factor_type=factor_type)
+                @test eltype(Q.fz) == factor_type
+                @test Q \ ComplexF64[0, δ] == ComplexF64[-1, 1]
+            end
+            # consume_pss with a Float32 factor leaves the ComplexF64 PSS untouched (no in-place reuse).
+            pss = ComplexF64[1 + δ;;]
+            BeatEngineFmm.fmm_bordered_preconditioner(one1, one1, one1, pss, [1], [2]; consume_pss=true,
+                                                      factor_type=ComplexF32)
+            @test pss == ComplexF64[1 + δ;;]
         end
         @testset "Float32 systems are rejected" begin
             hook = hmatrix_bem_solver()
