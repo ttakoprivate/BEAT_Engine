@@ -555,7 +555,7 @@ _memlog_stored(A::SparseArrays.AbstractSparseArray) = nnz(A)
 _memlog_stored(A::AbstractArray) = length(A)
 
 function fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block::Int=256, consume_pss::Bool=false,
-        memlog=nothing)
+        memlog=nothing, z_probe=nothing)
     ZT = eltype(PSS) <: Complex{Float32} ? ComplexF32 : ComplexF64
     # Diagnostic arguments are evaluated only when a logger is given (dense and sparse inputs alike).
     log = !isnothing(memlog)
@@ -572,6 +572,7 @@ function fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block::Int=256, c
         Z[:, cols] .-= PSB * (fa \ rhs)
     end
     log && memlog("precond_Z_formed")
+    isnothing(z_probe) || z_probe(Z)       # opt-in diagnostic (issue #47); reads Z, changes nothing
     fz = consume_pss ? lu!(Z) : lu(Z)
     log && memlog("precond_Z_factored"; in_place=consume_pss)
     return FmmBorderedPreconditioner(fa, fz, PBS, PSB, collect(B), collect(S2))
@@ -649,7 +650,7 @@ function _dense_submatrix(A::SparseMatrixCSC{T}, S::AbstractVector{<:Integer}, :
 end
 
 function FmmCoupledSolve(op::FmmBurtonMillerOperator, rest::AbstractMatrix, B, Q, M, flux, motion_flux;
-        rtol::Float64=1e-8, maxiter::Int=500, memlog=nothing, border_type::Type=ComplexF64)
+        rtol::Float64=1e-8, maxiter::Int=500, memlog=nothing, border_type::Type=ComplexF64, z_probe=nothing)
     n = size(rest, 1)
     B = collect(B); Q = collect(Q); M = collect(M)
     # No copy when the caller already hands a ComplexF64 CSC (the H-matrix hook does): `rest` is the
@@ -667,7 +668,8 @@ function FmmCoupledSolve(op::FmmBurtonMillerOperator, rest::AbstractMatrix, B, Q
     isnothing(memlog) || memlog("coupled_border_blocks_done"; B=length(B), S2=length(S2), Q=length(Q), M=length(M),
         PBS_nnz=_memlog_stored(PBS), PSB_nnz=_memlog_stored(PSB))
     # PSS is a fresh copy used only here: the preconditioner forms and factors Z in its storage.
-    precond = fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; consume_pss=true, memlog=memlog)
+    precond = fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; consume_pss=true, memlog=memlog,
+        z_probe=isnothing(z_probe) ? nothing : (Z -> z_probe(Z, S2)))
     PSS = nothing
     # row norms of the near system (what the preconditioner sees)
     row_scale = zeros(n)

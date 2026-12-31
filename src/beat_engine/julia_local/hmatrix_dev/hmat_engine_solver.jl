@@ -514,6 +514,86 @@ function Base.:\(S::HMatCoupledSolve, rhs::AbstractVecOrMat)
 end
 
 # H(A) of one frequency: oracle, device geometry, cluster tree and the build (see the call site).
+# ---- Compressibility probe of the border block Z (issue #47, opt-in, changes nothing) --------------------
+"""
+    hmat_z_probe(Z, S2, coordof; leaf=64, eta=1.0, maxblocks=2000, cap=512)
+
+Feasibility probe for storing the preconditioner's dense border block Z as an H-matrix (`BLAB_HMAT_Z_PROBE=1`).
+`coordof` maps system dofs to a position: interface-flux columns get the centroid of their DP0 faces, FEM
+interface dofs the mean position of the flux columns they couple to in `rest`; dofs without a position
+(mechanical, electrical) are kept as dense rows and columns. On the flux dofs a cluster tree (`leaf`) and the
+standard admissibility `min(diam) <= eta * dist` give the block partition. For at most `maxblocks`
+admissible blocks (largest first) the numerical rank is measured, relative to ||Z||_F (global) and to the
+block's own largest singular value, at 1e-6, 1e-8 and 1e-10; blocks wider than `cap` on both sides use a
+randomized range sketch of `cap` columns (rank reported as >= cap when it saturates). Returns numbers only.
+"""
+function hmat_z_probe(Z::AbstractMatrix, S2, coordof::AbstractDict; leaf::Int=64, eta::Float64=1.0,
+        maxblocks::Int=2000, cap::Int=512)
+    t0 = time()
+    geo = Int[]; other = Int[]
+    for (i, d) in enumerate(S2)
+        haskey(coordof, d) ? push!(geo, i) : push!(other, i)
+    end
+    X = zeros(3, length(S2))
+    for i in geo
+        X[:, i] .= coordof[S2[i]]
+    end
+    normZ = sqrt(sum(abs2, Z))
+    root = hcluster(X, geo, leaf)
+    adm = Tuple{HCluster,HCluster}[]; dense_entries = 0
+    function rec(a, b)
+        if min(hdiam(a), hdiam(b)) <= eta * hdist(a, b)
+            push!(adm, (a, b))
+        elseif isempty(a.kids) || isempty(b.kids)
+            dense_entries += length(a.idx) * length(b.idx)
+        else
+            for ca in a.kids, cb in b.kids; rec(ca, cb); end
+        end
+    end
+    rec(root, root)
+    m = length(S2); ng = length(geo)
+    other_entries = m^2 - ng^2               # rows/columns of the non-flux dofs: stored dense
+    adm_entries = sum((length(a.idx) * length(b.idx) for (a, b) in adm); init=0)
+    order = sortperm([length(a.idx) * length(b.idx) for (a, b) in adm]; rev=true)
+    probed = order[1:min(maxblocks, length(order))]
+    tols = (1e-6, 1e-8, 1e-10)
+    lr_glob = zeros(length(tols)); lr_loc = zeros(length(tols)); probed_entries = 0; saturated = 0
+    for t in probed
+        a, b = adm[t]
+        Bk = Z[a.idx, b.idx]
+        p, q = size(Bk)
+        sv = if min(p, q) <= cap
+            svdvals(Bk)
+        else
+            Q = Matrix(qr(Bk * randn(ComplexF64, q, cap)).Q)
+            svdvals(Q' * Bk)
+        end
+        probed_entries += p * q
+        for (k, tl) in enumerate(tols)
+            rg = count(>(tl * normZ), sv); rl = count(>(tl * sv[1]), sv)
+            (rg >= cap && min(p, q) > cap) && (saturated += 1)
+            lr_glob[k] += min(rg * (p + q), p * q); lr_loc[k] += min(rl * (p + q), p * q)
+        end
+    end
+    # Unprobed admissible blocks are extrapolated with the probed blocks' compression ratio.
+    scale = probed_entries == 0 ? 0.0 : adm_entries / probed_entries
+    res = Dict{String,Any}("S2" => m, "geometric_dofs" => ng, "other_dofs" => length(other),
+        "dense_GB_CF64" => 16 * m^2 / 1e9, "admissible_blocks" => length(adm),
+        "probed_blocks" => length(probed), "admissible_share" => adm_entries / m^2,
+        "inadmissible_entries" => dense_entries + other_entries, "saturated" => saturated,
+        "seconds" => round(time() - t0; digits=1))
+    for (k, tl) in enumerate(tols)
+        for (name, acc) in (("global", lr_glob[k]), ("local", lr_loc[k]))
+            est = dense_entries + other_entries + acc * scale
+            res["GB_CF64_$(name)_$(tl)"] = round(16 * est / 1e9; digits=3)
+            res["ratio_$(name)_$(tl)"] = round(est / m^2; digits=4)
+        end
+    end
+    return res
+end
+hmat_z_probe_enabled() = get(ENV, "BLAB_HMAT_Z_PROBE", "0") in ("1", "true", "yes")
+const HMAT_Z_PROBE = Dict{String,Any}[]
+
 function _hmat_build_A(bem, p1, dp0, k, rule, op, symmetry, entry_type, todev, leaf, eta, tol)
     o = FastOracle(bem, p1, dp0, k, rule, op, symmetry)
     g = ka_geom(o, entry_type, todev)
@@ -648,10 +728,39 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             isnothing(mlog) || mlog("H_C_done"; H_C_entries=hstorage(HC), flux_columns=length(cols))
             # The oracle and its device geometry serve the builds only (flux_operator_mul and
             # exterior_solve use op, H(A) and H(C)): let them go before the preconditioner's dense block.
+            # Interface-flux columns' positions (centroid of their DP0 faces) for the opt-in Z probe.
+            zprobe = nothing
+            if hmat_z_probe_enabled()
+                cent = Dict(dofof[fc] => vec(sum(o.pts[1][fc], dims=2)) ./ size(o.pts[1][fc], 2)
+                            for fc in eachindex(op.elements))
+                coordof = Dict{Int,Vector{Float64}}()
+                for (j, q) in enumerate(Qr)
+                    rs = rowvals(flux)[nzrange(flux, j)]
+                    isempty(rs) || (coordof[q] = sum(cent[r] for r in rs) ./ length(rs))
+                end
+                gset = Set(layout.gamma_range); acc = Dict{Int,Tuple{Vector{Float64},Int}}()
+                for q in Qr
+                    haskey(coordof, q) || continue
+                    for p in nzrange(rest, q)
+                        r = rowvals(rest)[p]
+                        r in gset || continue
+                        v, c = get(acc, r, (zeros(3), 0)); acc[r] = (v .+ coordof[q], c + 1)
+                    end
+                end
+                for (r, (v, c)) in acc
+                    coordof[r] = v ./ c
+                end
+                zprobe = (Z, S2) -> begin
+                    r = hmat_z_probe(Z, S2, coordof; leaf=leaf, eta=eta)
+                    push!(HMAT_Z_PROBE, r)
+                    isnothing(mlog) || mlog("z_probe"; (Symbol(k) => v for (k, v) in r)...)
+                    println(stderr, "[hmat-zprobe] ", r)
+                end
+            end
             o = nothing; g = nothing
             release!(mlog, "H_C")
             t_P = @elapsed base = FmmCoupledSolve(op, rest, B, Qr, Mr, flux, motion; rtol=rtol, maxiter=maxiter,
-                memlog=mlog, border_type=hmat_border_type())
+                memlog=mlog, border_type=hmat_border_type(), z_probe=zprobe)
             isnothing(mlog) || mlog("preconditioner_done"; B=length(base.B), S2=length(base.precond.S2))
             build = (operator_s=t_op, build_A_s=t_A, build_C_s=t_C, preconditioner_s=t_P,
                      storage_A=hstorage(HA) / nB^2, storage_C=hstorage(HC) / (nB * length(cols)),
@@ -791,6 +900,10 @@ function hmatrix_external_bem_solver(; device::AbstractString="cpu", options...)
             d["gmres_s"] = [s.seconds for s in S.stats]
             d["gmres_apply_s"] = sum(s.apply_s for s in S.stats; init=0.0)
             d["gmres_precond_s"] = sum(s.precond_s for s in S.stats; init=0.0)
+        end
+        if !isempty(HMAT_Z_PROBE)
+            d["z_probe"] = copy(HMAT_Z_PROBE)
+            empty!(HMAT_Z_PROBE)
         end
         if !isempty(records)
             d["memlog"] = [Dict{String,Any}(String(k) => v for (k, v) in pairs(r)) for r in records]

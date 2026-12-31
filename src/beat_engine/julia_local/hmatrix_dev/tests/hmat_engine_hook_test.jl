@@ -461,6 +461,17 @@ with_baseline_cpu_coupled() do
                 @test BeatEngineFmm._dense_submatrix(A, S) == Matrix(A[S, S])
             end
         end
+        @testset "Z compressibility probe (issue #47)" begin
+            n = 600
+            pts = [[cos(2pi * i / n), sin(2pi * i / n), 0.0] for i in 1:n]
+            Z = [1 / (1 + 10 * norm(pts[i] - pts[j])) + (i == j) for i in 1:n, j in 1:n] .+ 0im
+            S2 = collect(1001:1000 + n)
+            coordof = Dict(1000 + i => pts[i] for i in 1:n - 5)   # five dofs without a position
+            r = hmat_z_probe(Z, S2, coordof; leaf=32, eta=1.0)
+            @test r["S2"] == n && r["geometric_dofs"] == n - 5 && r["other_dofs"] == 5
+            @test r["admissible_blocks"] > 0 && r["probed_blocks"] == min(2000, r["admissible_blocks"])
+            @test r["ratio_global_1.0e-6"] < 1 && r["ratio_global_1.0e-6"] <= r["ratio_global_1.0e-10"] <= 1
+        end
         @testset "Float32 border block of the preconditioner (issue #47)" begin
             nb, ns = 40, 30
             An = sparse(10.0I, nb, nb) + sprand(ComplexF64, nb, nb, 0.1)
