@@ -451,6 +451,19 @@ the exterior solve is factored once per frequency and kept for all its calls. On
 `flux_operator_mul` applies it to right-hand sides whose normal data lie on its columns (the replay of
 `interface_radiation_traces`); other right-hand sides keep the exact direct sum.
 """
+# H(A) of one frequency: oracle, device geometry, cluster tree and the build (see the call site).
+function _hmat_build_A(bem, p1, dp0, k, rule, op, symmetry, entry_type, todev, leaf, eta, tol)
+    o = FastOracle(bem, p1, dp0, k, rule, op, symmetry)
+    g = ka_geom(o, entry_type, todev)
+    nB = length(bem.vertices)
+    X = reduce(hcat, bem.vertices); root = hcluster(X, collect(1:nB), leaf)
+    transforms = BeatEngineCore.symmetry_image_transforms(BeatEngineCore.normalized_symmetry_mode(symmetry))
+    imgV = [[BeatEngineCore.reflect_point(t, v) for v in bem.vertices] for t in transforms]
+    admA = _hmat_admissible(imgV, 0.0)
+    t_A = @elapsed (HA, _, _) = hbuild_gpu(o, g, todev, root, (a, b) -> admA(a, b, eta), tol, nB)
+    return o, g, root, transforms, HA, t_A
+end
+
 function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48, rtol::Float64=1e-9,
         maxiter::Int=300, entry_type::Type=Float64, todev=identity, device::AbstractString="cpu", batch::Int=8,
         solves=nothing, exterior_stats=nothing)
@@ -480,14 +493,12 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             identity_p1_p1=prepared.identity_p1_p1, identity_p1_dp0=prepared.identity_p1_dp0,
             singular_order=context.singular_order, symmetry_mode=symmetry, eps=1e-10)
         hmat_memlog("operator_done")
-        o = FastOracle(bem, p1, dp0, k, rule, op, symmetry)
-        g = ka_geom(o, entry_type, todev)
         nB = length(bem.vertices)
-        X = reduce(hcat, bem.vertices); root = hcluster(X, collect(1:nB), leaf)
-        transforms = BeatEngineCore.symmetry_image_transforms(BeatEngineCore.normalized_symmetry_mode(symmetry))
-        imgV = [[BeatEngineCore.reflect_point(t, v) for v in bem.vertices] for t in transforms]
-        admA = _hmat_admissible(imgV, 0.0)
-        t_A = @elapsed (HA, _, _) = hbuild_gpu(o, g, todev, root, (a, b) -> admA(a, b, eta), tol, nB)
+        # The build runs in its own function: whatever it allocates on the way is rooted only in that
+        # frame and is garbage once it returns (issue #47: built inline, the Metal build kept ~7 GB more
+        # live heap than the CPU build until the hook returned). Same calls, same order: same H(A).
+        (o, g, root, transforms, HA, t_A) = _hmat_build_A(bem, p1, dp0, k, rule, op, symmetry, entry_type,
+            todev, leaf, eta, tol)
         hmat_memlog("H_A_done"; H_A_entries=hstorage(HA))
         # Which objects hold the live heap right after the H(A) build (issue #47: 13.9 GB live after a
         # full GC, of which H(A) is about 2 GB). Base.summarysize walks the objects; only with the log on.
