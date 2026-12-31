@@ -625,19 +625,40 @@ Base.showerror(io::IO, e::FmmNotConvergedError) =
 Base.size(S::FmmCoupledSolve, d::Integer) = size(S.rest, d)
 Base.size(S::FmmCoupledSolve) = size(S.rest)
 
+# rest[S, S] as a dense matrix, read straight from the CSC columns (no sparse intermediate of the block).
+function _dense_submatrix(A::SparseMatrixCSC{T}, S::AbstractVector{<:Integer}) where {T}
+    m = length(S)
+    where_ = zeros(Int, size(A, 1))
+    for (i, r) in enumerate(S)
+        where_[r] = i
+    end
+    Z = zeros(T, m, m)
+    rv = rowvals(A); nz = nonzeros(A)
+    for (j, c) in enumerate(S)
+        for p in nzrange(A, c)
+            i = where_[rv[p]]
+            i == 0 || (Z[i, j] = nz[p])
+        end
+    end
+    return Z
+end
+
 function FmmCoupledSolve(op::FmmBurtonMillerOperator, rest::AbstractMatrix, B, Q, M, flux, motion_flux;
         rtol::Float64=1e-8, maxiter::Int=500, memlog=nothing)
     n = size(rest, 1)
     B = collect(B); Q = collect(Q); M = collect(M)
-    rest = sparse(ComplexF64.(rest))
-    flux = sparse(ComplexF64.(flux)); motion_flux = sparse(ComplexF64.(motion_flux))
+    # No copy when the caller already hands a ComplexF64 CSC (the H-matrix hook does): `rest` is the
+    # largest sparse block of the coupled system and must not live twice.
+    rest = rest isa SparseMatrixCSC{ComplexF64} ? rest : sparse(ComplexF64.(rest))
+    flux = flux isa SparseMatrixCSC{ComplexF64} ? flux : sparse(ComplexF64.(flux))
+    motion_flux = motion_flux isa SparseMatrixCSC{ComplexF64} ? motion_flux : sparse(ComplexF64.(motion_flux))
     An, Rn = fmm_near_blocks(op)
     S2 = setdiff(1:n, B)
     pos = Dict(j => i for (i, j) in enumerate(S2))
     PBS = spzeros(ComplexF64, length(B), length(S2))
     isempty(Q) || (PBS[:, [pos[j] for j in Q]] = -(Rn * flux))
     isempty(M) || (PBS[:, [pos[j] for j in M]] = -(Rn * motion_flux))
-    PSB = rest[S2, B]; PSS = Matrix{ComplexF64}(rest[S2, S2])
+    PSB = rest[S2, B]; PSS = _dense_submatrix(rest, S2)
     isnothing(memlog) || memlog("coupled_border_blocks_done"; B=length(B), S2=length(S2), Q=length(Q), M=length(M),
         PBS_nnz=_memlog_stored(PBS), PSB_nnz=_memlog_stored(PSB))
     # PSS is a fresh copy used only here: the preconditioner forms and factors Z in its storage.

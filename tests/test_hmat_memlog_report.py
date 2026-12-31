@@ -48,3 +48,89 @@ def test_report_says_when_no_records(tmp_path):
     path.write_text(json.dumps({"frequencies": [{"freq_hz": 1.0, "coupled_bem_solver_diagnostics": {}}]}))
     out = subprocess.run([sys.executable, str(SCRIPT), str(path)], capture_output=True, text=True, check=True).stdout
     assert "no memlog records" in out
+
+
+def _report(tmp_path, memlog):
+    path = tmp_path / "run.json"
+    path.write_text(
+        json.dumps({"frequencies": [{"freq_hz": 20000.0, "coupled_bem_solver_diagnostics": {"memlog": memlog}}]})
+    )
+    return subprocess.run([sys.executable, str(SCRIPT), str(path)], capture_output=True, text=True, check=True).stdout
+
+
+def _row(out, phase):
+    return next(line for line in out.splitlines() if line.strip().startswith(phase))
+
+
+def test_device_counters_missing_null_zero_and_failed_stay_distinct(tmp_path):
+    # PR #50 review, point 1: an absent key, a measured 0, JSON null, the CPU path and a failed query
+    # must not print the same cell, and null must not crash the report.
+    memlog = [
+        _rec("absent_key", 1.0, 100.0),
+        _rec(
+            "measured_zero",
+            2.0,
+            100.0,
+            device_backend="metal",
+            device_allocated_mb=0.0,
+            device_allocated_status="ok",
+            device_reserved_mb=None,
+            device_reserved_status="unavailable",
+        ),
+        _rec(
+            "json_null",
+            3.0,
+            100.0,
+            device_backend="cuda",
+            device_allocated_mb=None,
+            device_allocated_status="unavailable",
+            device_reserved_mb=9.0,
+            device_reserved_status="ok",
+        ),
+        _rec(
+            "cpu_path",
+            4.0,
+            100.0,
+            device_backend="cpu",
+            device_allocated_mb=None,
+            device_allocated_status="not_applicable",
+            device_reserved_mb=None,
+            device_reserved_status="not_applicable",
+        ),
+        _rec(
+            "query_failed",
+            5.0,
+            100.0,
+            device_backend="metal",
+            device_allocated_mb=None,
+            device_allocated_status="failed: ErrorException",
+            device_reserved_mb=None,
+            device_reserved_status="unavailable",
+        ),
+        _rec("bare_null", 6.0, None, device_allocated_mb=None),
+    ]
+    out = _report(tmp_path, memlog)
+    cells = {
+        p: _row(out, p).split()[-3:-1] for p in ("absent_key", "measured_zero", "json_null", "cpu_path", "query_failed")
+    }
+    assert cells["absent_key"] == ["absent", "absent"]
+    assert cells["measured_zero"] == ["0", "unavail"]
+    assert cells["json_null"] == ["unavail", "9"]
+    assert cells["cpu_path"] == ["n/a", "n/a"]
+    assert cells["query_failed"] == ["failed", "unavail"]
+    assert "null" in _row(out, "bare_null")  # footprint null and device null without a TypeError
+    assert "query/action failed: device_allocated_status=failed: ErrorException" in out
+
+
+def test_release_status_is_reported(tmp_path):
+    # PR #50 review, point 3: full GC and the pool reclaim outcome are separate fields of the record.
+    memlog = [
+        _rec("released_after_H_A", 1.0, 100.0, gc="full", pool_reclaim="not_supported"),
+        _rec("released_after_H_C", 2.0, 100.0, gc="full", pool_reclaim="failed: boom"),
+        _rec("released_after_preconditioner", 3.0, 100.0, gc="off", pool_reclaim="off"),
+    ]
+    out = _report(tmp_path, memlog)
+    assert "gc=full pool_reclaim=not_supported" in _row(out, "released_after_H_A")
+    assert "gc=full pool_reclaim=failed: boom" in _row(out, "released_after_H_C")
+    assert "gc=off pool_reclaim=off" in _row(out, "released_after_preconditioner")
+    assert "query/action failed: pool_reclaim=failed: boom" in out

@@ -52,18 +52,132 @@ end
 _hmat_stored(A::SparseArrays.AbstractSparseArray) = nnz(A)
 _hmat_stored(A::AbstractArray) = length(A)
 
+_hmat_mb(x) = round(Float64(x) / 2^20; digits=1)
+_hmat_short_error(err) = first(sprint(showerror, err), 200)
+
+# Backend of an instance's device for the log ("cpu", "metal", "cuda"; cuda64 is CUDA), and its GPU
+# package: the one loaded with this file (constants below, resolved when called), `nothing` on the CPU.
+function _hmat_device_backend(device::AbstractString)
+    d = lowercase(strip(String(device)))
+    d in ("", "cpu") && return "cpu"
+    d == "metal" && return "metal"
+    d in ("cuda", "cuda64") && return "cuda"
+    throw(ArgumentError("Unknown H-matrix device \"$device\" (cpu, metal, cuda or cuda64)."))
+end
+function _hmat_device_pkg(device::AbstractString)
+    b = _hmat_device_backend(device)
+    return b == "metal" ? _HMAT_METAL : b == "cuda" ? _HMAT_CUDA : nothing
+end
+
+# One device counter for the log: `(value_mb, status)`. status "ok" with a number (a measured 0 stays 0),
+# "unavailable" when the API returns `missing`/`nothing` (CUDA without the stream-ordered allocator),
+# "failed: <error>" when the query throws. A missing or failed value is `nothing` (JSON null), never 0.
+function _hmat_device_counter(query)
+    v = try
+        query()
+    catch err
+        return (nothing, "failed: " * _hmat_short_error(err))
+    end
+    (v === nothing || v === missing) && return (nothing, "unavailable")
+    return (_hmat_mb(v), "ok")
+end
+
+"""
+    _hmat_device_memory(device="cpu", pkg=_hmat_device_pkg(device))
+
+Device memory of this process for the log, for the device of the solver instance (`device` as in
+`hmatrix_bem_solver`, never the package loaded with this file: a CPU instance reports the CPU even when
+CUDA.jl or Metal.jl was loaded, PR #50 review). `pkg` is the GPU package of that device (injectable for
+host tests); it is ignored for `device="cpu"`. Two counters, each with value (MB or `nothing`), source
+and status:
+
+- `device_allocated_*`: Metal `MTLDevice.currentAllocatedSize` (every buffer the driver holds for the
+  device, freed buffers a pool keeps included; Metal.jl exposes no separate pool counter); CUDA
+  `used_memory()` (the part of the stream-ordered pool in use).
+- `device_reserved_*`: CUDA `cached_memory()` (memory the pool has reserved, unused capacity included);
+  Metal: status "unavailable".
+
+On the CPU path both have status "not_applicable". A GPU device whose package is not loaded reports its
+backend with both counters "unavailable". The queries run in the latest world, like the pool reclaim.
+"""
+function _hmat_device_memory(device::AbstractString="cpu", pkg=_hmat_device_pkg(device))
+    backend = _hmat_device_backend(device)
+    if backend == "cpu"
+        return (; device_backend="cpu", device_allocated_mb=nothing, device_allocated_status="not_applicable",
+                device_allocated_source=nothing, device_reserved_mb=nothing,
+                device_reserved_status="not_applicable", device_reserved_source=nothing)
+    elseif isnothing(pkg)
+        return (; device_backend=backend, device_allocated_mb=nothing, device_allocated_status="unavailable",
+                device_allocated_source=nothing, device_reserved_mb=nothing,
+                device_reserved_status="unavailable", device_reserved_source=nothing)
+    elseif backend == "metal"
+        a, sa = _hmat_device_counter(() -> Base.invokelatest(getfield(pkg, :device)).currentAllocatedSize)
+        return (; device_backend="metal", device_allocated_mb=a, device_allocated_status=sa,
+                device_allocated_source="MTLDevice.currentAllocatedSize", device_reserved_mb=nothing,
+                device_reserved_status="unavailable", device_reserved_source=nothing)
+    else
+        a, sa = _hmat_device_counter(() -> Base.invokelatest(getfield(pkg, :used_memory)))
+        r, sr = _hmat_device_counter(() -> Base.invokelatest(getfield(pkg, :cached_memory)))
+        return (; device_backend="cuda", device_allocated_mb=a, device_allocated_status=sa,
+                device_allocated_source="CUDA.used_memory (pool in use)", device_reserved_mb=r,
+                device_reserved_status=sr, device_reserved_source="CUDA.cached_memory (pool reserved)")
+    end
+end
+
+# Pool reclaim of the device in use: "done", "not_supported" (the package has no `reclaim`, e.g.
+# Metal.jl 1.11.1), "failed: <error>", or "not_applicable" on the CPU path.
+function _hmat_pool_reclaim!(pkg)
+    isnothing(pkg) && return "not_applicable"
+    isdefined(pkg, :reclaim) || return "not_supported"
+    try
+        Base.invokelatest(getfield(pkg, :reclaim))   # latest world: the package may be loaded after this file
+        return "done"
+    catch err
+        return "failed: " * _hmat_short_error(err)
+    end
+end
+
+"""
+    hmat_release_memory!(mlog, phase; device="cpu", pkg=_hmat_device_pkg(device))
+
+Return the garbage of a build phase now instead of at some later collection: a full GC (it also runs
+the finalizers of dead device arrays and UMFPACK factors, whose memory Julia's heap does not count, so
+its own heuristics would wait too long) and, on a GPU device, the driver pool's reclaim. The pool is
+that of the instance's `device`; on `device="cpu"` no pool is touched, whatever package is loaded. Switch off with
+`BLAB_HMAT_RELEASE=0`; it moves memory only, never a result. The record `released_after_<phase>` (with
+the log on) states what ran: `gc` = "full" or "off", `pool_reclaim` = "done", "not_supported",
+"failed: ...", "not_applicable" (CPU) or "off". Returns that pair.
+"""
+function hmat_release_memory!(mlog, phase::AbstractString; device::AbstractString="cpu",
+                              pkg=_hmat_device_pkg(device))
+    if get(ENV, "BLAB_HMAT_RELEASE", "1") in ("0", "false", "no")
+        status = (gc="off", pool_reclaim="off")
+    else
+        GC.gc(true)
+        status = (gc="full", pool_reclaim=_hmat_device_backend(device) == "cpu" ? "not_applicable" :
+                                          _hmat_pool_reclaim!(pkg))
+    end
+    isnothing(mlog) || mlog("released_after_" * phase; status...)
+    return status
+end
+
 # `buffer`: the instance's record vector, or `nothing` (stderr line only). Call sites with costly extras
 # guard them with `hmat_memlog_enabled()` so nothing is evaluated while the log is off.
-function hmat_memlog(buffer::Union{Nothing,AbstractVector}, phase::AbstractString; extra...)
+# `device`/`device_pkg`: the instance's device (see `_hmat_device_memory`).
+function hmat_memlog(buffer::Union{Nothing,AbstractVector}, phase::AbstractString; device::AbstractString="cpu",
+                     device_pkg=_hmat_device_pkg(device), extra...)
     hmat_memlog_enabled() || return nothing
     get(ENV, "BLAB_HMAT_MEMLOG_GC", "0") in ("1", "true", "yes") && GC.gc(true)
     m = _hmat_footprint_bytes()
     mb(x) = round(Float64(x) / 2^20; digits=1)
     rec = (; phase=String(phase), t=time(), footprint_mb=mb(m.footprint), rss_mb=mb(m.rss),
-           julia_live_mb=mb(Base.gc_live_bytes()), maxrss_mb=mb(Sys.maxrss()), extra...)
+           julia_live_mb=mb(Base.gc_live_bytes()), maxrss_mb=mb(Sys.maxrss()),
+           _hmat_device_memory(device, device_pkg)..., extra...)
     isnothing(buffer) || push!(buffer, rec)
     println(stderr, "[hmat-mem] ", phase, " footprint=", rec.footprint_mb, "MB rss=", rec.rss_mb,
-            "MB julia_live=", rec.julia_live_mb, "MB", isempty(extra) ? "" : " " * string(NamedTuple(extra)))
+            "MB julia_live=", rec.julia_live_mb, "MB device=", rec.device_backend, ":",
+            something(rec.device_allocated_mb, rec.device_allocated_status),
+            isempty(extra) ? "" : " " * string(NamedTuple(extra)))
     return nothing
 end
 
@@ -372,7 +486,9 @@ Returns a `bem_solver` for `build_condensed_coupled_system`. `tol`: ACA/recompre
 system. `entry_type`/`todev` select the entry kernel of the build (Float64 on the CPU; Float32 and
 `Metal.MtlArray` on Apple GPUs, see `hmatrix_options_from_env`); the near-field entries the build
 corrects exactly stay Float64 and the H blocks, the solve and the preconditioner are ComplexF64 in
-every case. `device` is only reported. `batch`: right-hand sides that GMRES solves side by side
+every case. `device` is reported and selects the GPU package whose memory counters and pool reclaim the memory
+log and the phase releases use (`device_pkg`, the package loaded with this file by default; never
+consulted for `device="cpu"`). `batch`: right-hand sides that GMRES solves side by side
 (`_hmat_batched_gmres`). If `solves` is a vector, every `HMatCoupledSolve` is pushed to it
 (iterations, residuals and build diagnostics for tests and reports). The returned hook also has
 `exterior_solve` (A \\ R on H(A), used by `retain_interface_radiation`); if `exterior_stats` is a vector,
@@ -383,7 +499,9 @@ the exterior solve is factored once per frequency and kept for all its calls. On
 """
 function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48, rtol::Float64=1e-9,
         maxiter::Int=300, entry_type::Type=Float64, todev=identity, device::AbstractString="cpu", batch::Int=8,
-        solves=nothing, exterior_stats=nothing, memlog_buffer=nothing)
+        solves=nothing, exterior_stats=nothing, memlog_buffer=nothing, device_pkg=_hmat_device_pkg(device))
+    dev = String(device)
+    release!(mlog, phase) = hmat_release_memory!(mlog, phase; device=dev, pkg=device_pkg)
     return context -> begin
         T = context.scalar_type
         # The coupled system stays Float64 (on the Metal backend too: entry_type only sets the precision of
@@ -394,7 +512,7 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
         p1 = prepared.p1; dp0 = prepared.dp0; rule = prepared.rule
         # Records of this instance belong to this frequency only (an aborted earlier one is dropped).
         isnothing(memlog_buffer) || empty!(memlog_buffer)
-        mlog = hmat_memlog_enabled() ? ((phase; extra...) -> hmat_memlog(memlog_buffer, phase; k=k, extra...)) :
+        mlog = hmat_memlog_enabled() ? ((phase; extra...) -> hmat_memlog(memlog_buffer, phase; device=dev, device_pkg=device_pkg, k=k, extra...)) :
             nothing
         isnothing(mlog) || mlog("frequency_start"; bem_vertices=length(bem.vertices))
         t_op = @elapsed op = fmm_burton_miller_operator(bem, p1, dp0, k, rule;
@@ -410,6 +528,7 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
         admA = _hmat_admissible(imgV, 0.0)
         t_A = @elapsed (HA, _, _) = hbuild_gpu(o, g, todev, root, (a, b) -> admA(a, b, eta), tol, nB)
         isnothing(mlog) || mlog("H_A_done"; H_A_entries=hstorage(HA))
+        release!(mlog, "H_A")
         dofof = [el.dp0_dof for el in op.elements]
         # H(C) and its DP0 columns once `factorize` has built them (per frequency, like this closure).
         hc_ref = Ref{Any}(nothing)
@@ -432,8 +551,10 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             isempty(viah) || (out[:, viah] .= .-_hmul_mat(hc.HC, ComplexF64.(Q[hc.colsdof, viah])))
             out
         end
+        base_ref = Ref{Any}(nothing)        # the coupled solve's FmmCoupledSolve, once factorize built it
         factorize = (rest, layout) -> begin
             isnothing(mlog) || mlog("factorize_start"; system_order=size(rest, 1), rest_nnz=_hmat_stored(rest))
+            isnothing(o) && error("The H-matrix BEM solver factorizes once per frequency (its build data are released).")
             B = collect(layout.bem_range); Qr = collect(layout.flux_range)
             Mr = collect(layout.mechanical_range)
             flux = sparse(ComplexF64.(layout.bem_flux))
@@ -451,6 +572,10 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             admC = _hmat_admissible(imgF, hpad)
             t_C = @elapsed HC = hbuild_c_gpu(o, op, g, todev, root, colroot, cols, (a, b) -> admC(a, b, eta), tol)
             isnothing(mlog) || mlog("H_C_done"; H_C_entries=hstorage(HC), flux_columns=length(cols))
+            # The oracle and its device geometry serve the builds only (flux_operator_mul and
+            # exterior_solve use op, H(A) and H(C)): let them go before the preconditioner's dense block.
+            o = nothing; g = nothing
+            release!(mlog, "H_C")
             t_P = @elapsed base = FmmCoupledSolve(op, rest, B, Qr, Mr, flux, motion; rtol=rtol, maxiter=maxiter,
                 memlog=mlog)
             isnothing(mlog) || mlog("preconditioner_done"; B=length(base.B), S2=length(base.precond.S2))
@@ -473,7 +598,9 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             oncols = falses(dp0.global_dof_count); oncols[colsdof] .= true
             hc_ref[] = (; HC, colsdof, oncols)
             S = HMatCoupledSolve(base, HA, HC, colsdof, NamedTuple[], build, batch, mlog)
+            base_ref[] = base
             isnothing(solves) || push!(solves, S)
+            release!(mlog, "preconditioner")
             S
         end
         # A \ R for the interface radiation replay (`retain_interface_radiation`): GMRES on H(A) alone,
@@ -482,8 +609,11 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
         exterior_solve = R -> begin
             if isnothing(exterior_ref[])
                 An, _ = fmm_near_blocks(op)
-                isnothing(mlog) || mlog("exterior_near_lu_start")
-                exterior_ref[] = (F=lu(An), D=Diagonal(1 ./ max.(vec(sqrt.(sum(abs2, An; dims=2))), floatmin(Float64))))
+                isnothing(mlog) || mlog("exterior_near_lu_start"; reuse=!isnothing(base_ref[]))
+                # The coupled solve's preconditioner already holds lu(An) of the same near-field block
+                # (fmm_near_blocks is deterministic for one operator): reuse it instead of a second copy.
+                F = isnothing(base_ref[]) ? lu(An) : base_ref[].precond.fa
+                exterior_ref[] = (F=F, D=Diagonal(1 ./ max.(vec(sqrt.(sum(abs2, An; dims=2))), floatmin(Float64))))
             end
             F = exterior_ref[].F; D = exterior_ref[].D
             isnothing(mlog) || mlog("exterior_solve_start"; rhs=size(R, 2))
@@ -573,7 +703,7 @@ function hmatrix_external_bem_solver(; device::AbstractString="cpu", options...)
                               solves=solves, exterior_stats=exterior, memlog_buffer=records)
     diagnostics = () -> begin
         # Only a frequency this instance started has records; the closing record carries its wavenumber.
-        isempty(records) || hmat_memlog(records, "frequency_diagnostics"; k=records[end].k)
+        isempty(records) || hmat_memlog(records, "frequency_diagnostics"; device=device, k=records[end].k)
         isempty(solves) && isempty(exterior) && isempty(records) && return nothing
         d = Dict{String,Any}("solver" => "hmatrix")
         if !isempty(solves)
