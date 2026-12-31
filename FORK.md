@@ -17,7 +17,7 @@ except for lower memory use.
 | Dense solve | Float32 split storage + Float64 iterative refinement, GMRES-IR fallback, disk spill | always on |
 | Metal index limit | 64-bit dense indices; lifts the ~32k-node cap ("Int32 dense indices") | always on |
 | Metal buffer limit | Column-panel assembly when A exceeds one Metal buffer or a quarter of the GPU working set; one panel in flight at a time | `BLAB_METAL_COUPLED_PANEL_COLUMNS=auto\|<n>\|off` |
-| LU library | Choose OpenBLAS or Apple Accelerate for the dense LU | `BLAB_DENSE_LU_LIBRARY=blas\|accelerate\|auto` |
+| LU library | Choose OpenBLAS or Apple Accelerate for the dense LU; `metal`: pivoted GPU LU for the Float32 factor of the refined dense solve (port from beat-metal-experimental, #39; kernel follows) | `BLAB_DENSE_LU_LIBRARY=blas\|accelerate\|auto\|metal` |
 | Dense build (Metal) | The dense system takes over A's host memory (restrided in place) instead of copying it: A and the dense system never coexist. Saves 8 n² bytes at the build peak when the dense spill is active (large models) | `BLAB_METAL_COUPLED_ADOPT_A=on\|off` |
 | Threads in containers | "auto" Julia threads and OpenBLAS threads follow the cgroup CPU quota (rented GPU pods) | `OPENBLAS_NUM_THREADS` overrides |
 | Interface radiation | Skip the interface-radiation replay (a second LU per frequency) when the decomposition is not needed | `BLAB_COUPLED_INTERFACE_RADIATION=off` |
