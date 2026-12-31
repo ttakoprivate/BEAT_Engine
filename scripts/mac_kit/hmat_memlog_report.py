@@ -46,7 +46,6 @@ SIZE_KEYS = (
     "baseline_live_GB",
     "live_gain_GB",
     "sync",
-    "pool_reclaim",
     "release_ok",
 )
 
