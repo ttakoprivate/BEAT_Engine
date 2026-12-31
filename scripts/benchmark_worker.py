@@ -31,6 +31,7 @@ import os
 import platform
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -294,7 +295,13 @@ def warmup_frequencies(frequencies, requested=None):
 
 
 def submit(worker, request, path: Path):
-    path.write_text(json.dumps(request))
+    # Created exclusively: a file of another run in this run's request directory (e.g. another
+    # run's --out) is never replaced (PR #46 review).
+    try:
+        with open(path, "x") as file:
+            file.write(json.dumps(request))
+    except FileExistsError:
+        raise SystemExit(f"{path} exists and belongs to another run; choose another --out") from None
     rows, started = [], time.perf_counter()
     for event in worker.submit(path):
         if event["type"] == "result":
@@ -385,6 +392,9 @@ def main():
     worker = EngineWorker(
         julia_executable="julia", solver_script=script, julia_threads=args.threads, julia_project=paths.project
     )
+    # Each result path is reserved as well (O_EXCL placeholder): a run with another --out can still
+    # produce the same name, e.g. --out run.json --repeats 2 and --out run_r1.json (PR #38 review).
+    reserved = reserve_outputs([run_path(args, repeat) for repeat in range(1, args.repeats + 1)], scratch)
     try:
         started = time.perf_counter()
         worker.ensure_started()
@@ -427,7 +437,44 @@ def main():
                 memory.peak_mb,
             )
     finally:
-        worker.terminate()
+        try:
+            worker.terminate()
+        finally:
+            release_unwritten(reserved)
+
+
+def reserve_outputs(paths, scratch):
+    """Create each result path exclusively as an empty placeholder, or stop before any solve.
+
+    write_run replaces a placeholder atomically with the finished run; on a refusal the
+    placeholders made so far and the request directory are removed again.
+    """
+    made = []
+    for path in paths:
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        except OSError as error:
+            # Any failure (taken, no space, no permission) takes back this run's reservations
+            # and its still empty request directory before re-raising (PR #46 review).
+            release_unwritten(made)
+            scratch.rmdir()
+            if isinstance(error, FileExistsError):
+                raise SystemExit(
+                    f"output already exists or is reserved by another run, choose another --out: {path}"
+                ) from None
+            raise
+        made.append(path)
+    return made
+
+
+def release_unwritten(paths):
+    """Remove this run's placeholders that no finished sweep replaced (they stay empty)."""
+    for path in paths:
+        try:
+            if path.stat().st_size == 0:
+                path.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def run_path(args, repeat):
@@ -479,9 +526,16 @@ def write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, befo
         "output_key_version": 2,
     }
     # Atomic: a reader never sees a half-written run, and an interrupted write leaves no file.
-    partial = out.with_name(out.name + ".partial")
-    partial.write_text(json.dumps(record))
-    os.replace(partial, out)
+    # The temporary file is created exclusively under a fresh name, so it can never be another
+    # run's finished result (PR #46 review: '<out>.partial' could be the --out of another run).
+    handle, partial = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".partial", dir=out.parent)
+    try:
+        with os.fdopen(handle, "w") as file:
+            file.write(json.dumps(record))
+        os.replace(partial, out)
+    except BaseException:
+        Path(partial).unlink(missing_ok=True)
+        raise
     totals = {}
     for row in frequencies:
         for key, value in row["timings"].items():
