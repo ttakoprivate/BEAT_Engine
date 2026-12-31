@@ -35,6 +35,11 @@ SIZE_KEYS = (
     "max_iterations",
     "rhs",
     "reuse",
+    "op_GB",
+    "oracle_GB",
+    "geometry_GB",
+    "H_A_GB",
+    "prepared_GB",
 )
 
 

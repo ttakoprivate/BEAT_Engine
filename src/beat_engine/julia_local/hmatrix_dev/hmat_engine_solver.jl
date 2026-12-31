@@ -442,6 +442,10 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
         bem = context.bem_mesh; prepared = context.prepared; k = context.wavenumber
         symmetry = context.symmetry_mode
         p1 = prepared.p1; dp0 = prepared.dp0; rule = prepared.rule
+        # The previous frequency's system was released by the driver, but its garbage is still on the
+        # heap (Julia lebend 12.5 GB at the next frequency_start in the warm-up, issue #47): collect it
+        # before this frequency's builds instead of stacking the new allocations on top of it.
+        hmat_release_memory!("previous_frequency")
         hmat_memlog("frequency_start"; k=k, bem_vertices=length(bem.vertices))
         t_op = @elapsed op = fmm_burton_miller_operator(bem, p1, dp0, k, rule;
             identity_p1_p1=prepared.identity_p1_p1, identity_p1_dp0=prepared.identity_p1_dp0,
@@ -456,6 +460,11 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
         admA = _hmat_admissible(imgV, 0.0)
         t_A = @elapsed (HA, _, _) = hbuild_gpu(o, g, todev, root, (a, b) -> admA(a, b, eta), tol, nB)
         hmat_memlog("H_A_done"; H_A_entries=hstorage(HA))
+        # Which objects hold the live heap right after the H(A) build (issue #47: 13.9 GB live after a
+        # full GC, of which H(A) is about 2 GB). Base.summarysize walks the objects; only with the log on.
+        hmat_memlog_enabled() && hmat_memlog("H_A_sizes"; op_GB=Base.summarysize(op) / 1e9,
+            oracle_GB=Base.summarysize(o) / 1e9, geometry_GB=Base.summarysize(g) / 1e9,
+            H_A_GB=Base.summarysize(HA) / 1e9, prepared_GB=Base.summarysize(prepared) / 1e9)
         hmat_release_memory!("H_A")
         dofof = [el.dp0_dof for el in op.elements]
         # H(C) and its DP0 columns once `factorize` has built them (per frequency, like this closure).
