@@ -7,7 +7,8 @@
 # naplójában vannak ([hmat-mem] sorok).
 # Kimenet: _beat_kit/results/<dátum>-hmat-memlog/. Kapcsolók: MODELS="h245" (h170: órákig fut, swap),
 # F=20000, METAL_TOL (alap 1e-5), VARIANTS="plain gc" (gc: teljes GC minden feljegyzés előtt, csak diagnózis;
-# f32: a peremblokk Z Float32-ben, BLAB_HMAT_BORDER_PRECISION=float32). A bemelegítés feljegyzései is
+# f32: a peremblokk Z Float32-ben, BLAB_HMAT_BORDER_PRECISION=float32; cpu: H(A)/H(C) a CPU-n épül,
+# BLAB_HMATRIX_DEVICE=cpu, lassabb). A bemelegítés feljegyzései is
 # bekerülnek: <futás>.memlog.txt (BLAB_HMAT_MEMLOG_FILE).
 # A modellek adatai (kérés, háló, eredmények) csak ezen a gépen maradnak.
 source "$(dirname "$0")/_common.sh"
@@ -36,9 +37,10 @@ for M in $MODELS; do
   for V in $VARIANTS; do
     GCV=0; [ "$V" = gc ] && GCV=1
     BP=float64; [ "$V" = f32 ] && BP=float32
+    HDEV=metal; [ "$V" = cpu ] && HDEV=cpu
     OUT="$RES/memlog_${V}_${M}_${F}"
     echo "--- $V $M $F Hz $(date +%H:%M)"
-    env BLAB_COUPLED_BEM_SOLVER=hmatrix BLAB_HMATRIX_DEVICE=metal ${METAL_TOL:+BLAB_HMATRIX_TOL=$METAL_TOL} \
+    env BLAB_COUPLED_BEM_SOLVER=hmatrix BLAB_HMATRIX_DEVICE=$HDEV ${METAL_TOL:+BLAB_HMATRIX_TOL=$METAL_TOL} \
       BLAB_HMAT_MEMLOG=1 BLAB_HMAT_MEMLOG_GC=$GCV BLAB_HMAT_BORDER_PRECISION=$BP \
       BLAB_HMAT_MEMLOG_FILE="$OUT.memlog.txt" JULIA_LOAD_PATH="@:$KIT/fmm/env:@stdlib" \
       "${PY[@]}" "$WT/scripts/benchmark_worker.py" --request "$RES/${M}_request.json" --backend cpu \
