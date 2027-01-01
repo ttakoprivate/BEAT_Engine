@@ -21,15 +21,15 @@
     22
   ],
   "lease": {
-    "holder": "work-tmp.AYp7WErjAM-1798815889000",
-    "acquired_at": "2027-01-01T15:04:49.000Z",
-    "expires_at": "2027-01-01T18:43:05.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 129
   },
   "last_completed_run": {
-    "id": "work-MVPIEJQ2og-1798805082000",
-    "started_at": "2027-01-01T12:04:42.000Z",
-    "completed_at": "2027-01-01T14:09:10.000Z",
+    "id": "work-tmp.AYp7WErjAM-1798815889000",
+    "started_at": "2027-01-01T15:04:49.000Z",
+    "completed_at": "2027-01-01T17:24:41.000Z",
     "status": "reviewed",
     "source_commit": "36082313891884f642d35953e3d3c26793893e4a",
     "checked_heads": {
@@ -52,12 +52,12 @@
       "38": "2622dbae15a28c45a55cd6c0e7e257982e327b02",
       "40": "15ffb5276e5b6685bd5467a6b8e84d4adae70bdc",
       "41": "7da51284d32752517138d080b5a59c9981a4bdab",
-      "42": "33e1d9cab99aee4f67c4be92550f98849e3a247e",
+      "42": "bc61999650674eac671483dda64c075e4937685b",
       "43": "10cbf17fa0c34f81342cfb6a7d7fa6c899016da8",
       "44": "ed7f9d1abb32c63c685265a3af097eedbdfc1dfd",
       "45": "9e171c5bdae35aa2f7215b647874fa40bbd3d0b4",
       "46": "c644a3c49337e7eb968ef2c4bed8c655b9b15196",
-      "47": "fe1998a883522b5586ad3dcb16a4b91e76483317",
+      "47": "57161d2c02b0c789c0e7028158b413ae796a9e95",
       "48": "0b31b71bfc14ec77800263ac73f219d30eb296fc",
       "49": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "50": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
@@ -68,7 +68,7 @@
       "claude/upstream-beat-0.15.0": "2622dbae15a28c45a55cd6c0e7e257982e327b02",
       "claude/roadmap-owner-decisions": "15ffb5276e5b6685bd5467a6b8e84d4adae70bdc",
       "BumelantPZA/beat-metal-experimental": "018f15022ddbf6281fa22dad127b379aeb6fda7d",
-      "claude/step6-hmatrix-metal": "33e1d9cab99aee4f67c4be92550f98849e3a247e",
+      "claude/step6-hmatrix-metal": "bc61999650674eac671483dda64c075e4937685b",
       "claude/spill-write-and-harness-fixes": "7da51284d32752517138d080b5a59c9981a4bdab",
       "claude/bme-15khz-float64-kit": "10cbf17fa0c34f81342cfb6a7d7fa6c899016da8",
       "claude/bme-metal-dense-lu": "ed7f9d1abb32c63c685265a3af097eedbdfc1dfd",
@@ -79,31 +79,34 @@
       "claude/hmat-mem-fix1": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
       "claude/hmat-mem-fix2": "5573f16805e82142de04ad791911c2fc91e73f9b",
       "claude/hmat-mem-fix3": "d5a2312a389a66a8c46d68878968c6737df39723",
-      "claude/hmat-z-probe": "fe1998a883522b5586ad3dcb16a4b91e76483317"
+      "claude/hmat-z-probe": "57161d2c02b0c789c0e7028158b413ae796a9e95"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
-        "pr": 51,
-        "commit": "5573f16805e82142de04ad791911c2fc91e73f9b",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/51#pullrequestreview-6583800832"
+        "issue": 47,
+        "commit": "57161d2c02b0c789c0e7028158b413ae796a9e95",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/47#issuecomment-8286655340"
+      },
+      {
+        "pr": 42,
+        "commit": "bc61999650674eac671483dda64c075e4937685b",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/42#pullrequestreview-6584492826"
       }
     ],
-    "evidence": "Approved the sparse wrapper and PSS reuse fixes on 5573f16. Unmodified new test: 17 pass, 2 fail, 26 errors on old code; 45/45 at head. Near-block wrapper diagnostic reports 2304 instead of 48 stored entries; solver remains sparse. CPU reference 4394/4394, hooks 302/302 for each precision, GMRES 70/70. Detailed per-excitation errors in review.",
+    "evidence": "Issue 47: verified new callback on 57161d2, adaptive rank-zero and tile-width regressions, missing per-RHS raw history and one-shot parse failure. Current coupled hook 257/257; gate on c53e9b4 4394/4394. PR42 combined tree on bc61999: wrapper checks 55/55, external BEM 445/445, replay pressure masks 10/10, pytest 323 pass 1 skip, Ruff clean. Ubuntu CI 365/372, Windows 366/372. No hardware run.",
     "pending": [
       "Issue 12 awaits owner VACS sample.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
-      "PR42: strict pointwise replay target, CPU CI failures and real hardware qualification remain open.",
       "PR43: kit approved. Real 15 kHz h343 comparison against CPU Float64 and owner merge pending; Windows Julia CI EBUSY.",
       "PR48 merged by owner at 3608231.",
       "PR44: merged host dispatch verified. Real Metal kernel and h343 qualification pending.",
       "PR45 and PR46 merged by owner.",
       "PR49 merged by owner at 70da8ec.",
       "PR50 merged by owner at 33e1d9c; real model qualification remains on PR42.",
-      "PR51: reviewed and approved both fixes. Near-block wrapper count overreports storage. Strict replay target, red Ubuntu/Windows CI and real Metal/CUDA model qualification remain open.",
-      "PR52: legacy logger reporting verified. Mac model memory and CI/hardware qualification remain open.",
-      "Issue 47: isolate failed BLR variants, handle legacy keywords, report residuals by excitation and check outer GMRES explicitly. Real Mac/CUDA qualification pending."
+      "PR51 and PR52 merged into PR42. Combined wrapper fixes verified. Near-block wrapper diagnostic still overcounts. PR42 Ubuntu CI errors at external BEM lines 107 and 320, Windows at 107. Local focused external BEM suite passed. Real Metal/CUDA and strict replay qualification remain open.",
+      "Issue 47: randomized compression accepts rank zero before checking the posterior; tile sizes 65–81 skip compression; missing raw residuals per RHS; invalid ENV consumes the one-shot probe. Verify original Schur action for streamed refinement, pointwise errors, and explicit outer GMRES residual. h170 hardware evidence pending."
     ],
     "continuation": "Respond to new revisions, owner answers, and hardware evidence. Do not duplicate existing findings."
   },
