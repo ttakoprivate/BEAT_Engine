@@ -471,6 +471,17 @@ with_baseline_cpu_coupled() do
             @test r["S2"] == n && r["geometric_dofs"] == n - 5 && r["other_dofs"] == 5
             @test r["admissible_blocks"] > 0 && r["probed_blocks"] == min(2000, r["admissible_blocks"])
             @test r["ratio_global_1.0e-6"] < 1 && r["ratio_global_1.0e-6"] <= r["ratio_global_1.0e-10"] <= 1
+            # ChatGPT's counterexample (#47): full-rank admissible blocks must not look compressible because
+            # of a narrow sketch.
+            m = 64; D = Matrix{ComplexF64}(I, m, m)
+            for α in (1.0, 1e-12)
+                Zc = [2D α*D; α*D 2D]
+                xyz = Dict(i => [i <= m ? i / m : 10 + (i - m) / m, 0.0, 0.0] for i in 1:2m)
+                rc = hmat_z_probe(Zc, collect(1:2m), xyz; leaf=m, cap=8)
+                @test rc["ratio_local_1.0e-8"] == 1.0
+                @test rc["full_rank_blocks_local_1.0e-8"] == rc["probed_blocks"] == 2
+                @test rc["probed_share_of_admissible"] == 1.0
+            end
         end
         @testset "Float32 border block of the preconditioner (issue #47)" begin
             nb, ns = 40, 30

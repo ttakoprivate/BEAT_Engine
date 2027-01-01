@@ -525,7 +525,9 @@ interface dofs the mean position of the flux columns they couple to in `rest`; d
 standard admissibility `min(diam) <= eta * dist` give the block partition. For at most `maxblocks`
 admissible blocks (largest first) the numerical rank is measured, relative to ||Z||_F (global) and to the
 block's own largest singular value, at 1e-6, 1e-8 and 1e-10; blocks wider than `cap` on both sides use a
-randomized range sketch of `cap` columns (rank reported as >= cap when it saturates). Returns numbers only.
+randomized range sketch that is widened until no rank reaches its width (up to the full SVD). Reports, per
+tolerance and criterion, how many probed blocks are numerically full rank, and the probed share of the
+admissible entries (the rest is extrapolated with the probed ratio). Returns numbers only.
 """
 function hmat_z_probe(Z::AbstractMatrix, S2, coordof::AbstractDict; leaf::Int=64, eta::Float64=1.0,
         maxblocks::Int=2000, cap::Int=512)
@@ -557,21 +559,27 @@ function hmat_z_probe(Z::AbstractMatrix, S2, coordof::AbstractDict; leaf::Int=64
     order = sortperm([length(a.idx) * length(b.idx) for (a, b) in adm]; rev=true)
     probed = order[1:min(maxblocks, length(order))]
     tols = (1e-6, 1e-8, 1e-10)
-    lr_glob = zeros(length(tols)); lr_loc = zeros(length(tols)); probed_entries = 0; saturated = 0
+    lr_glob = zeros(length(tols)); lr_loc = zeros(length(tols)); probed_entries = 0
+    sat_glob = zeros(Int, length(tols)); sat_loc = zeros(Int, length(tols)); widened = 0
     for t in probed
         a, b = adm[t]
         Bk = Z[a.idx, b.idx]
-        p, q = size(Bk)
-        sv = if min(p, q) <= cap
-            svdvals(Bk)
-        else
-            Q = Matrix(qr(Bk * randn(ComplexF64, q, cap)).Q)
-            svdvals(Q' * Bk)
+        p, q = size(Bk); mn = min(p, q)
+        # Sketch adaptively (ChatGPT review on #47): a range sketch of width w can show at most w singular
+        # values, so whenever a rank under any criterion reaches w the sketch is widened (doubled) until the
+        # ranks stay below it or the full SVD is taken. A rank at the final width counts as saturated.
+        w = min(cap, mn); sv = Float64[]
+        while true
+            sv = w >= mn ? svdvals(Bk) : svdvals(Matrix(qr(Bk * randn(ComplexF64, q, w)).Q)' * Bk)
+            w >= mn && break
+            hit = any(count(>(tl * normZ), sv) >= w || count(>(tl * sv[1]), sv) >= w for tl in tols)
+            hit || break
+            w = min(2w, mn); widened += 1
         end
         probed_entries += p * q
         for (k, tl) in enumerate(tols)
             rg = count(>(tl * normZ), sv); rl = count(>(tl * sv[1]), sv)
-            (rg >= cap && min(p, q) > cap) && (saturated += 1)
+            rg >= mn && (sat_glob[k] += 1); rl >= mn && (sat_loc[k] += 1)
             lr_glob[k] += min(rg * (p + q), p * q); lr_loc[k] += min(rl * (p + q), p * q)
         end
     end
@@ -580,9 +588,11 @@ function hmat_z_probe(Z::AbstractMatrix, S2, coordof::AbstractDict; leaf::Int=64
     res = Dict{String,Any}("S2" => m, "geometric_dofs" => ng, "other_dofs" => length(other),
         "dense_GB_CF64" => 16 * m^2 / 1e9, "admissible_blocks" => length(adm),
         "probed_blocks" => length(probed), "admissible_share" => adm_entries / m^2,
-        "inadmissible_entries" => dense_entries + other_entries, "saturated" => saturated,
+        "inadmissible_entries" => dense_entries + other_entries, "widened_sketches" => widened,
+        "probed_share_of_admissible" => adm_entries == 0 ? 0.0 : probed_entries / adm_entries,
         "seconds" => round(time() - t0; digits=1))
     for (k, tl) in enumerate(tols)
+        res["full_rank_blocks_global_$(tl)"] = sat_glob[k]; res["full_rank_blocks_local_$(tl)"] = sat_loc[k]
         for (name, acc) in (("global", lr_glob[k]), ("local", lr_loc[k]))
             est = dense_entries + other_entries + acc * scale
             res["GB_CF64_$(name)_$(tl)"] = round(16 * est / 1e9; digits=3)
