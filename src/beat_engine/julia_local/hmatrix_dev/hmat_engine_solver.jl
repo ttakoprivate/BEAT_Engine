@@ -886,7 +886,8 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
                         t = @elapsed Bz = border_blr(PSS, PSB, PBS, fa, Xs; tile=bp.tile, tol=bp.tol, eta=bp.eta,
                                                      refine=bp.refine)
                         push!(HMAT_BORDER_BLR_STATS, (border_blr_s=t, border_blr_GB=16 * blr_entries(Bz.F) / 1e9,
-                            border_dense_GB=16 * m^2 / 1e9, tiles=length(Bz.F.ranges), bp...))
+                            border_dense_GB=16 * m^2 / 1e9, tiles=length(Bz.F.ranges), tile=bp.tile, tol=bp.tol,
+                            eta=isfinite(bp.eta) ? bp.eta : "inf", refine=bp.refine))   # JSON has no Inf
                         isnothing(mlog) || mlog("border_blr_done"; seconds=round(t; digits=1),
                             GB=16 * blr_entries(Bz.F) / 1e9)
                         Bz
