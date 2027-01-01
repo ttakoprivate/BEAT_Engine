@@ -23,7 +23,7 @@
   "lease": {
     "holder": "work-FNjbArfFkR-1798801037000",
     "acquired_at": "2027-01-01T10:57:17.000Z",
-    "expires_at": "2027-01-01T12:27:17.000Z",
+    "expires_at": "2027-01-01T12:44:58.000Z",
     "fencing_token": 127
   },
   "last_completed_run": {
