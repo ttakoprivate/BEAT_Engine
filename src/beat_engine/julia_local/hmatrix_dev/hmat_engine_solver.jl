@@ -610,7 +610,8 @@ tolerance the factor's storage against dense, the factorization time and the rel
 ||Z x - b|| / ||b|| of its solve for `nrhs` random right-hand sides. Reads Z only; numbers only.
 """
 function hmat_z_blr_probe(Z::AbstractMatrix, S2, coordof::AbstractDict; tile::Int=512, tols=(1e-8, 1e-10),
-        nrhs::Int=4, variants=((512, true, 1e-8), (1024, true, 1e-8), (1024, true, 1e-10), (2048, true, 1e-8)))
+        nrhs::Int=4, variants=((1024, true, 1e-8, Inf), (2048, true, 1e-8, Inf), (1024, true, 1e-8, 3.0),
+            (2048, true, 1e-10, Inf)))
     m = length(S2)
     X = zeros(3, m); far = 0.0
     for (i, d) in enumerate(S2)
@@ -623,16 +624,17 @@ function hmat_z_blr_probe(Z::AbstractMatrix, S2, coordof::AbstractDict; tile::In
     res = Dict{String,Any}()
     # Each variant (tile size, equilibration, tolerance): factor storage, time, relative residual of the
     # solve, and after one step of iterative refinement with Z (a preconditioner only needs contraction).
-    for (tl_size, eq, tl) in variants
+    for v in variants
+        tl_size, eq, tl = v[1], v[2], v[3]; eta = length(v) >= 4 ? v[4] : Inf
         perm, ranges = blr_ordering(X, collect(1:m), tl_size)
-        t = @elapsed F = blr_lu(Z, perm, ranges; tol=tl, equilibrate=eq)
+        t = @elapsed F = blr_lu(Z, perm, ranges; tol=tl, equilibrate=eq, X=X, eta=eta)
         # Residuals raw and in row-equilibrated form (rows of Z can differ by many orders of magnitude;
         # the equilibrated residual is the one comparable with the tolerance).
         rsc = [1 / max(maximum(abs, @view Z[i, :]), floatmin()) for i in 1:m]
         rres(x) = (norm(Z * x - b) / norm(b), norm(rsc .* (Z * x - b)) / norm(rsc .* b))
         x = F \ b; r0, e0 = rres(x)
         x .+= F \ (b - Z * x); r1, e1 = rres(x)
-        key = "blr_t$(tl_size)_$(eq ? "eq" : "raw")_$(tl)"
+        key = "blr_t$(tl_size)_$(eq ? "eq" : "raw")_$(tl)" * (isfinite(eta) ? "_eta$(eta)" : "")
         res[key * "_GB_CF64"] = round(16 * blr_entries(F) / 1e9; digits=3)
         res[key * "_ratio"] = round(blr_entries(F) / m^2; digits=4)
         res[key * "_factor_s"] = round(t; digits=1)

@@ -29,8 +29,34 @@ struct BLRLU
     cs::Vector{Float64}
 end
 
-# Truncated low-rank form of a dense block, or nothing when it does not pay off.
+# Truncated low-rank form of a dense block, or nothing when it does not pay off. Adaptive randomized range
+# finder (cost O(p q r) instead of a full SVD's O(p q min(p,q))): the sketch width doubles until the rank
+# found stays below it and a posterior estimate of ||A - Q Q' A|| (8 probe vectors) is below `abstol`.
 function _blr_compress(A::AbstractMatrix, abstol::Float64)
+    p, q = size(A)
+    kmax = floor(Int, p * q / (p + q))            # at rank >= kmax the dense tile is smaller
+    min(p, q) <= 64 && return _blr_compress_svd(A, abstol)
+    w = 32
+    while w + 8 < kmax
+        Q = Matrix(qr(A * randn(ComplexF64, q, w + 8)).Q)
+        Bm = Q' * A
+        F = svd(Bm)
+        k = count(>(abstol), F.S)
+        if k < w
+            G = randn(ComplexF64, q, 8)
+            E = A * G - Q * (Bm * G)
+            est = maximum(norm(view(E, :, j)) for j in 1:8) * 10 / sqrt(2 / pi)  # ≈ 10x safety on ||E||_2
+            if est <= abstol * max(1.0, sqrt(q) / 8) || k == 0
+                k * (p + q) >= p * q && return nothing
+                return (Q * (F.U[:, 1:k] .* F.S[1:k]'), Matrix(F.V[:, 1:k]))
+            end
+        end
+        w *= 2
+    end
+    return nothing
+end
+
+function _blr_compress_svd(A::AbstractMatrix, abstol::Float64)
     p, q = size(A)
     F = svd(A)
     k = count(>(abstol), F.S)
@@ -70,7 +96,7 @@ end
 Tile Z[perm, perm] by `ranges`, compress off-diagonal tiles at `tol * ||Z||_F` and factor. Reads Z only.
 """
 function blr_lu(Z::AbstractMatrix, perm::Vector{Int}, ranges::Vector{UnitRange{Int}}; tol::Float64=1e-8,
-        equilibrate::Bool=false)
+        equilibrate::Bool=false, X::Union{Nothing,AbstractMatrix}=nothing, eta::Float64=1.0)
     T = length(ranges); m = size(Z, 1)
     # Optional row/column equilibration (max-norm): pivoting stays inside diagonal tiles, so rows of very
     # different scale in one tile can make the tile LU unstable; scaling first is cheap and exact.
@@ -93,24 +119,49 @@ function blr_lu(Z::AbstractMatrix, perm::Vector{Int}, ranges::Vector{UnitRange{I
     end
     scale = sqrt(scale); abstol = tol * scale
     tiles = Matrix{BLRTile}(undef, T, T)
-    for j in 1:T, i in 1:T
+    # With positions X, only geometrically admissible tile pairs (min diam <= eta * dist of the bounding
+    # boxes) are tried for compression; near pairs are kept dense right away (they rarely pay off, and the
+    # failed sketches cost most of the compression time).
+    boxes = isnothing(X) ? nothing : [(vec(minimum(X[:, perm[r]]; dims=2)), vec(maximum(X[:, perm[r]]; dims=2)))
+                                      for r in ranges]
+    near(i, j) = !isnothing(boxes) && begin
+        (la, ha), (lb, hb) = boxes[i], boxes[j]
+        d = sqrt(sum(max.(0.0, max.(la .- hb, lb .- ha)) .^ 2))
+        min(norm(ha - la), norm(hb - lb)) > eta * d
+    end
+    Threads.@threads for ij in [(i, j) for j in 1:T for i in 1:T]
+        i, j = ij
         ri = perm[ranges[i]]; cj = perm[ranges[j]]
         A = Matrix{ComplexF64}(Z[ri, cj]) .* rs[ri] .* transpose(cs[cj])
-        if i == j
+        if i == j || near(i, j)
             tiles[i, j] = BLRTile(A)
         else
             c = _blr_compress(A, abstol)
             tiles[i, j] = isnothing(c) ? BLRTile(A) : BLRTile(nothing, c[1], c[2])
         end
     end
+    # Low-rank updates are accumulated (U/V concatenated) and recompressed only when the accumulated rank
+    # doubles or the tile enters a panel: fewer QR+SVD than recompressing after every Schur step.
+    lastrank = [isnothing(tiles[i, j].dense) ? size(tiles[i, j].U, 2) : 0 for i in 1:T, j in 1:T]
+    settle!(t, i, j) = if isnothing(t.dense) && size(t.U, 2) > lastrank[i, j]
+        t.U, t.V = _blr_recompress(t.U, t.V, abstol); lastrank[i, j] = size(t.U, 2)
+        if length(t.U) + length(t.V) >= size(t.U, 1) * size(t.V, 1)
+            t.dense = t.U * t.V'; t.U = zeros(ComplexF64, 0, 0); t.V = zeros(ComplexF64, 0, 0)
+        end
+    end
     piv = Vector{Vector{Int}}(undef, T)
+    nb = BLAS.get_num_threads(); par = Threads.nthreads() > 1
     for k in 1:T
+        # The diagonal LU is on the critical path: all BLAS threads for it; the tile loops around it run
+        # on Julia threads with single-threaded BLAS (no oversubscription).
+        par && BLAS.set_num_threads(nb)
         F = lu!(tiles[k, k].dense; check=false)
+        par && BLAS.set_num_threads(1)
         piv[k] = F.p
         Lkk = UnitLowerTriangular(F.factors); Ukk = UpperTriangular(F.factors)
         # Row panel: U_kj = L_kk \ P_k A_kj
-        for j in k+1:T
-            t = tiles[k, j]
+        Threads.@threads for j in k+1:T
+            t = tiles[k, j]; settle!(t, k, j)
             if isnothing(t.dense)
                 t.U = Lkk \ t.U[F.p, :]
             else
@@ -118,8 +169,8 @@ function blr_lu(Z::AbstractMatrix, perm::Vector{Int}, ranges::Vector{UnitRange{I
             end
         end
         # Column panel: L_ik = A_ik / U_kk
-        for i in k+1:T
-            t = tiles[i, k]
+        Threads.@threads for i in k+1:T
+            t = tiles[i, k]; settle!(t, i, k)
             if isnothing(t.dense)
                 t.V = (t.V' / Ukk)'
                 t.V = Matrix(t.V)
@@ -146,10 +197,13 @@ function blr_lu(Z::AbstractMatrix, perm::Vector{Int}, ranges::Vector{UnitRange{I
                     t.dense = t.U * t.V' - W
                     c = i == j ? nothing : _blr_compress(t.dense, abstol)
                     if !isnothing(c)
-                        t.dense = nothing; t.U = c[1]; t.V = c[2]
+                        t.dense = nothing; t.U = c[1]; t.V = c[2]; lastrank[i, j] = size(t.U, 2)
                     end
                 else
-                    t.U, t.V = _blr_recompress(hcat(t.U, -W), hcat(t.V, V2), abstol)
+                    t.U = hcat(t.U, -W); t.V = hcat(t.V, V2)
+                    if size(t.U, 2) > max(2 * lastrank[i, j], 32)
+                        t.U, t.V = _blr_recompress(t.U, t.V, abstol); lastrank[i, j] = size(t.U, 2)
+                    end
                     if length(t.U) + length(t.V) >= size(t.U, 1) * size(t.V, 1)
                         t.dense = t.U * t.V'; t.U = zeros(ComplexF64, 0, 0); t.V = zeros(ComplexF64, 0, 0)
                     end
@@ -159,6 +213,7 @@ function blr_lu(Z::AbstractMatrix, perm::Vector{Int}, ranges::Vector{UnitRange{I
             end
         end
     end
+    BLAS.set_num_threads(nb)
     return BLRLU(perm, ranges, tiles, piv, tol, scale, rs, cs)
 end
 
