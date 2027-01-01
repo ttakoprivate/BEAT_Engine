@@ -258,9 +258,13 @@ def test_cli_labels_memory_and_does_not_mix_measurements(tmp_path, monkeypatch, 
 
 def test_system_request_selects_weight_rows_for_the_chosen_frequencies(tmp_path):
     w10, w20 = [{"real": 1.0}], [{"real": 0.5, "imag": 0.2}]
-    captured = {"frequencies_hz": [10000.0, 20000.0], "outputs": [
-        {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": [w10, w20]}},
-        {"id": "p1", "quantity": "polar_pressure"}]}
+    captured = {
+        "frequencies_hz": [10000.0, 20000.0],
+        "outputs": [
+            {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": [w10, w20]}},
+            {"id": "p1", "quantity": "polar_pressure"},
+        ],
+    }
     path = tmp_path / "request.json"
     path.write_text(json.dumps(captured))
 
@@ -281,8 +285,16 @@ def test_weight_rows_keep_sweep_positions_and_prefer_exact_matches(tmp_path):
 
     def request(frequencies, sweep):
         path = tmp_path / "request.json"
-        path.write_text(json.dumps({"frequencies_hz": frequencies, "outputs": [
-            {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": sweep}}]}))
+        path.write_text(
+            json.dumps(
+                {
+                    "frequencies_hz": frequencies,
+                    "outputs": [
+                        {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": sweep}}
+                    ],
+                }
+            )
+        )
         return path
 
     def rows(path, frequencies, indices=None):
@@ -321,8 +333,16 @@ def test_weight_rows_reordered_close_sweep_uses_exact_matching(tmp_path):
     captured_hz = [10000.0, 20000.00001, 20000.0]
     by_frequency = {10000.0: [], 20000.00001: a, 20000.0: b}
     path = tmp_path / "request.json"
-    path.write_text(json.dumps({"frequencies_hz": captured_hz, "outputs": [
-        {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": [[], a, b]}}]}))
+    path.write_text(
+        json.dumps(
+            {
+                "frequencies_hz": captured_hz,
+                "outputs": [
+                    {"id": "far", "quantity": "exterior_pressure", "options": {"excitation_weights_sweep": [[], a, b]}}
+                ],
+            }
+        )
+    )
 
     built = benchmark.system_request(path, "cpu", "float64", [10000.0, 20000.0, 20000.00001])
     assert built["outputs"][0]["options"]["excitation_weights_sweep"] == [[], b, a]
@@ -331,3 +351,269 @@ def test_weight_rows_reordered_close_sweep_uses_exact_matching(tmp_path):
         chosen = list(chosen)
         built = benchmark.system_request(path, "cpu", "float64", chosen)
         assert built["outputs"][0]["options"]["excitation_weights_sweep"] == [by_frequency[f] for f in chosen]
+
+
+class _OldClient:
+    """Worker class of an older checkout: no startup_timeout_s parameter (ChatGPT review on PR #33)."""
+
+    def __init__(self, julia_executable, solver_script, julia_threads=None, julia_project=None):
+        pass
+
+
+class _NewClient:
+    def __init__(self, julia_executable, solver_script, startup_timeout_s=300.0):
+        pass
+
+
+@pytest.mark.parametrize("text", [None, "", "  "])
+def test_startup_timeout_unset_passes_nothing(text):
+    # Unset: every client keeps its own default, also an older one selected with PYTHONPATH.
+    assert benchmark.worker_startup_options(_OldClient, text) == {}
+    assert benchmark.worker_startup_options(_NewClient, text) == {}
+
+
+def test_startup_timeout_set_is_passed_to_new_client():
+    assert benchmark.worker_startup_options(_NewClient, "900") == {"startup_timeout_s": 900.0}
+
+
+def test_startup_timeout_set_with_old_client_is_refused_clearly():
+    with pytest.raises(SystemExit, match="no startup_timeout_s parameter"):
+        benchmark.worker_startup_options(_OldClient, "900")
+
+
+@pytest.mark.parametrize("text", ["1e300", "nan", "inf", "-inf", "0", "-5", "abc"])
+def test_startup_timeout_invalid_values_are_refused(text):
+    with pytest.raises(SystemExit, match="BEAT_WORKER_STARTUP_TIMEOUT_S"):
+        benchmark.worker_startup_options(_NewClient, text)
+
+
+def test_current_engine_worker_accepts_the_option():
+    from beat_engine import EngineWorker
+
+    assert benchmark.worker_startup_options(EngineWorker, "2") == {"startup_timeout_s": 2.0}
+
+
+diag = load_script("mac_kit/step6_hmat_diag")
+
+
+def test_warmup_memory_and_swap_are_recorded(tmp_path):
+    # ChatGPT review on PR #33: the warm-up was not measured, so swap or an overrun there was invisible.
+    with benchmark.PeakMemory(os.getpid()) as memory:
+        pass
+    assert set(memory.swap_mb) == {"start", "peak"}
+    if Path("/proc/meminfo").exists():
+        assert isinstance(memory.swap_mb["peak"], float)
+    args = argparse.Namespace(
+        label="test", backend="cpu", precision="float32", request=None, mesh="test.msh", threads="2", frequencies=[]
+    )
+    warm = {"before_mb": 10.0, "peak_mb": 20.0, "swap_mb": {"start": 0.0, "peak": 5.0}, "frequencies_hz": [2000.0]}
+    out = tmp_path / "run.json"
+    benchmark.write_run(
+        out, args, "test", 0, 0, 1, 1, [], 1.0, 2.0, warmup_memory=warm, sweep_swap_mb={"start": 5.0, "peak": 6.0}
+    )
+    record = json.loads(out.read_text())
+    assert record["warmup_memory"] == warm
+    assert record["sweep_swap_mb"] == {"start": 5.0, "peak": 6.0}
+    assert record["memory_mb"] == {"before_sweep": 1.0, "peak_sweep": 2.0}
+
+
+def test_hmat_diag_says_not_measured_instead_of_zero(tmp_path, capsys):
+    run = {
+        "wall_s": 1.0,
+        "memory_mb": {"before_sweep": None, "peak_sweep": None},
+        "frequencies": [{"freq_hz": 20000.0, "coupled_bem_solver_diagnostics": {"build": {}}}],
+    }
+    path = tmp_path / "unmeasured.json"
+    path.write_text(json.dumps(run))
+    assert diag.main([str(path)]) == 0
+    text = capsys.readouterr().out
+    assert "not measured" in text and "peak 0 MB" not in text
+
+
+class _FakeWorker:
+    """In-process stand-in for EngineWorker: answers each request, fails on chosen submits."""
+
+    fail_on = {}  # submit number (1 = warm-up) -> "failed" | "exit"
+
+    def __init__(self, **kwargs):
+        self._worker_info = {}
+        self._process = SimpleNamespace(pid=os.getpid())
+        self.calls = 0
+
+    def ensure_started(self):
+        pass
+
+    def submit(self, path, status_callback=None):
+        self.calls += 1
+        mode = self.fail_on.get(self.calls)
+        if mode == "exit":
+            raise RuntimeError("worker exited with code 7: distinct stderr text")
+        if mode == "failed":
+            yield {"type": "failed", "error": "solver failed"}
+            return
+        for frequency in json.loads(Path(path).read_text())["frequencies_hz"]:
+            yield {"type": "result", "result": benchmark_result(frequency)}
+        yield {"type": "completed"}
+
+    def terminate(self):
+        pass
+
+
+def _run_main(tmp_path, monkeypatch, fail_on, repeats=2):
+    monkeypatch.setattr(benchmark, "EngineWorker", _FakeWorker)
+    monkeypatch.setattr(_FakeWorker, "fail_on", fail_on)
+    monkeypatch.delenv("BEAT_WORKER_STARTUP_TIMEOUT_S", raising=False)
+    (tmp_path / "fixture.msh").write_text("")
+    out = tmp_path / "run.json"
+    argv = ["benchmark_worker.py", "--mesh", str(tmp_path / "fixture.msh"), "--backend", "cpu"]
+    argv += ["--frequencies", "20000", "--repeats", str(repeats), "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", argv)
+    return out
+
+
+def _status(out):
+    return json.loads(out.with_name(f"{out.stem}.status.json").read_text())
+
+
+def test_warmup_and_finished_sweeps_survive_a_failed_sweep(tmp_path, monkeypatch):
+    # ChatGPT review on PR #42: everything was written only after all sweeps.
+    out = _run_main(tmp_path, monkeypatch, {3: "failed"})  # 1 warm-up, 2 sweep 1, 3 sweep 2
+    with pytest.raises(SystemExit, match="FAILED"):
+        benchmark.main()
+    status = _status(out)
+    assert status["state"] == "failed" and status["failed_phase"] == "sweep 2"
+    assert status["completed_sweeps"] == [1]
+    assert status["warmup_memory"]["frequencies_hz"] == [20000.0, 20000.0]
+    first = json.loads((tmp_path / "run_r1.json").read_text())
+    assert first["repeat_in_worker"] == 1 and first["warmup_memory"] == status["warmup_memory"]
+    assert not (tmp_path / "run_r2.json").exists()
+    assert not list(tmp_path.glob("*.partial"))
+
+
+def test_warmup_is_kept_when_the_first_sweep_fails(tmp_path, monkeypatch):
+    out = _run_main(tmp_path, monkeypatch, {2: "failed"}, repeats=1)
+    with pytest.raises(SystemExit):
+        benchmark.main()
+    status = _status(out)
+    assert status["state"] == "failed" and status["failed_phase"] == "sweep 1"
+    assert status["completed_sweeps"] == [] and "peak_mb" in status["warmup_memory"]
+    assert not out.exists()
+
+
+def test_worker_error_is_not_replaced_by_the_memory_reader(tmp_path, monkeypatch):
+    # The worker's own error stays the raised exception even if its process (and /proc entry) is gone.
+    out = _run_main(tmp_path, monkeypatch, {3: "exit"})
+    monkeypatch.setattr(benchmark.PeakMemory, "_reader", lambda self: _gone)
+    with pytest.raises(RuntimeError, match="code 7: distinct stderr text"):
+        benchmark.main()
+    assert "code 7" in _status(out)["error"]
+
+
+def _gone():
+    raise FileNotFoundError("/proc/<pid>/status")
+
+
+def test_memory_reader_treats_a_vanished_process_as_a_missing_sample(monkeypatch):
+    monkeypatch.setattr(benchmark.PeakMemory, "_reader", lambda self: _gone)
+    with benchmark.PeakMemory(os.getpid()) as memory:
+        assert memory.current_mb() is None
+    assert memory.peak_mb is None
+
+
+def test_completed_run_writes_every_sweep_and_status(tmp_path, monkeypatch):
+    out = _run_main(tmp_path, monkeypatch, {})
+    benchmark.main()
+    status = _status(out)
+    assert status["state"] == "completed" and status["completed_sweeps"] == [1, 2]
+    for repeat in (1, 2):
+        record = json.loads((tmp_path / f"run_r{repeat}.json").read_text())
+        assert record["repeat_in_worker"] == repeat and "sweep_swap_mb" in record
+
+
+class _TeardownTimeout(_FakeWorker):
+    def terminate(self):
+        raise benchmark.subprocess.TimeoutExpired(["julia", "--worker"], 2.0)
+
+
+def test_teardown_failure_after_finished_sweeps_is_recorded(tmp_path, monkeypatch):
+    # ChatGPT review on PR #42: a teardown timeout left the status at "sweeping" without an error.
+    out = _run_main(tmp_path, monkeypatch, {})
+    monkeypatch.setattr(benchmark, "EngineWorker", _TeardownTimeout)
+    with pytest.raises(benchmark.subprocess.TimeoutExpired):
+        benchmark.main()
+    status = _status(out)
+    assert status["state"] == "failed" and status["failed_phase"] == "teardown"
+    assert status["completed_sweeps"] == [1, 2] and status["teardown"] == "failed"
+    assert "TimeoutExpired" in status["error"] and status["error"] == status["teardown_error"]
+    assert (tmp_path / "run_r1.json").exists() and (tmp_path / "run_r2.json").exists()
+
+
+def test_teardown_failure_after_a_sweep_failure_keeps_the_primary_error(tmp_path, monkeypatch):
+    out = _run_main(tmp_path, monkeypatch, {3: "exit"})
+    monkeypatch.setattr(benchmark, "EngineWorker", _TeardownTimeout)
+    with pytest.raises(RuntimeError, match="code 7"):
+        benchmark.main()
+    status = _status(out)
+    assert status["state"] == "failed" and status["failed_phase"] == "sweep 2"
+    assert "code 7" in status["error"] and "TimeoutExpired" in status["teardown_error"]
+    assert status["teardown"] == "failed" and status["completed_sweeps"] == [1]
+
+
+def test_clean_teardown_is_recorded(tmp_path, monkeypatch):
+    out = _run_main(tmp_path, monkeypatch, {})
+    benchmark.main()
+    assert _status(out)["teardown"] == "done"
+
+
+class _MemlogWorker(_FakeWorker):
+    """Answers like the H-matrix solver with BLAB_HMAT_MEMLOG=1: [hmat-mem] lines on the worker's stderr
+    (handed to the status callback, as EngineWorker._collect_stderr does) and memlog records per row."""
+
+    def submit(self, path, status_callback=None):
+        self.calls += 1
+        for frequency in json.loads(Path(path).read_text())["frequencies_hz"]:
+            records = []
+            for phase, fp in (("frequency_start", 100.0 * self.calls), ("precond_Z_factored", 100.0 * self.calls + 50)):
+                records.append({"phase": phase, "t": 1.0, "footprint_mb": fp, "rss_mb": fp, "julia_live_mb": 1.0})
+                if status_callback is not None:
+                    status_callback(f"[hmat-mem] {phase} footprint={fp}MB rss={fp}MB julia_live=1.0MB")
+                    status_callback("BEAT Engine status line that is not repeated")
+            result = benchmark_result(frequency)
+            result["diagnostics"] = {"coupled_bem_solver_diagnostics": {"solver": "hmatrix", "memlog": records}}
+            yield {"type": "result", "result": result}
+        yield {"type": "completed"}
+
+
+def test_warmup_memlog_reaches_the_run_json_and_the_report(tmp_path, monkeypatch, capsys):
+    # ChatGPT review on PR #49: the warm-up's [hmat-mem] lines stayed inside EngineWorker and its rows were
+    # dropped, so kit 76 had no warm-up phases. Now: records in warmup_memory.solver_memlog, lines on stderr.
+    out = _run_main(tmp_path, monkeypatch, {}, repeats=1)
+    monkeypatch.setattr(benchmark, "EngineWorker", _MemlogWorker)
+    benchmark.main()
+    log = tmp_path / "worker.log"
+    log.write_text(capsys.readouterr().err)
+    lines = [x for x in log.read_text().splitlines() if x.startswith("[hmat-mem]")]
+    assert len(lines) == 6  # 2 warm-up solves + 1 sweep solve, 2 phases each
+    assert "not repeated" not in log.read_text()
+    run = json.loads(out.read_text())
+    warm = run["warmup_memory"]["solver_memlog"]
+    assert [w["freq_hz"] for w in warm] == [20000.0, 20000.0]
+    assert [r["footprint_mb"] for r in warm[0]["memlog"]] == [100.0, 150.0]
+    assert _status(out)["warmup_memory"]["solver_memlog"] == warm
+    import subprocess
+
+    report = Path(__file__).resolve().parents[1] / "scripts" / "mac_kit" / "hmat_memlog_report.py"
+    text = subprocess.run(
+        [sys.executable, str(report), str(out), "--log", str(log)], capture_output=True, text=True, check=True
+    ).stdout
+    assert "6 [hmat-mem] lines" in text
+    assert "warm-up solve 1, 20000.0 Hz" in text and "warm-up solve 2, 20000.0 Hz" in text
+    assert "sweep 20000.0 Hz" in text and "largest recorded footprint: 250 MB" in text
+
+
+def test_benchmark_worker_passes_a_status_callback_to_the_real_client():
+    import inspect
+
+    from beat_engine import EngineWorker
+
+    assert "status_callback" in inspect.signature(EngineWorker.submit).parameters

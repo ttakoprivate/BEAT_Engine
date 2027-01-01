@@ -29,14 +29,76 @@ end
 
 @testset "hmatrix settings from the environment" begin
     o = hmatrix_options_from_env(Dict{String,String}())
-    @test o == (tol=1e-6, eta=1.0, leaf=48, rtol=1e-9, maxiter=300)
+    @test o == (tol=1e-6, eta=1.0, leaf=48, rtol=1e-9, maxiter=300, batch=8, device="cpu")
+    o = hmatrix_options_from_env(Dict("BLAB_HMATRIX_DEVICE" => " Metal "))
+    @test o.device == "metal" && o.tol == 1e-5
+    @test hmatrix_options_from_env(Dict("BLAB_HMATRIX_DEVICE" => "cuda64")).tol == 1e-6
+    @test hmatrix_options_from_env(Dict("BLAB_HMATRIX_DEVICE" => "metal", "BLAB_HMATRIX_TOL" => "1e-5")).tol == 1e-5
+    @test hmatrix_options_from_env(Dict("BLAB_HMATRIX_BATCH" => "3")).batch == 3
+    @test_throws ArgumentError hmatrix_options_from_env(Dict("BLAB_HMATRIX_DEVICE" => "rocm"))
+    @test hmatrix_device_kernel("cpu") == (; entry_type=Float64, todev=identity)
+    isnothing(_HMAT_METAL) && @test_throws ErrorException hmatrix_device_kernel("metal")
+    isnothing(_HMAT_CUDA) && @test_throws ErrorException hmatrix_device_kernel("cuda")
     o = hmatrix_options_from_env(Dict("BLAB_HMATRIX_TOL" => "1e-8", "BLAB_HMATRIX_LEAF" => "32", "BLAB_HMATRIX_RTOL" => " 1e-12 "))
     @test o.tol == 1e-8 && o.leaf == 32 && o.rtol == 1e-12 && o.eta == 1.0 && o.maxiter == 300
     for (name, value) in (("BLAB_HMATRIX_TOL", "0"), ("BLAB_HMATRIX_TOL", "abc"), ("BLAB_HMATRIX_ETA", "-1"),
-                          ("BLAB_HMATRIX_LEAF", "1.5"), ("BLAB_HMATRIX_MAXITER", "0"), ("BLAB_HMATRIX_RTOL", "Inf"))
+                          ("BLAB_HMATRIX_LEAF", "1.5"), ("BLAB_HMATRIX_MAXITER", "0"), ("BLAB_HMATRIX_RTOL", "Inf"),
+                          ("BLAB_HMATRIX_BATCH", "0"))
         @test_throws ArgumentError hmatrix_options_from_env(Dict(name => value))
     end
     @test haskey(BeatEngineCoupledCondensed._EXTERNAL_BEM_SOLVERS, "hmatrix")
+end
+
+# PR #52 review on c0dc099 / 9fa30e9: stand-in device packages that count their calls.
+module StandInCuda
+const syncs = Ref(0); const reclaims = Ref(0); const queries = Ref(0)
+synchronize() = (syncs[] += 1; nothing)
+reclaim() = (reclaims[] += 1; nothing)
+used_memory() = (queries[] += 1; 20 * 2^20)
+cached_memory() = (queries[] += 1; 24 * 2^20)
+end
+module FailingMetal
+const reclaims = Ref(0)
+synchronize() = error("forced device wait failure")
+reclaim() = (reclaims[] += 1; nothing)
+struct Dev; currentAllocatedSize::Int; end
+device() = Dev(3 * 2^20)
+end
+module MetalWithoutReclaim
+synchronize() = nothing
+end
+@testset "release status: a failed device wait is never reported as done (PR #52)" begin
+    withenv("BLAB_HMAT_RELEASE" => nothing, "BLAB_HMAT_MEMLOG" => "1", "BLAB_HMAT_MEMLOG_GC" => nothing,
+            "BLAB_HMAT_MEMLOG_FILE" => nothing) do
+        buf = NamedTuple[]
+        mlog(dev, pkg) = (phase; extra...) -> hmat_memlog(buf, phase; device=dev, device_pkg=pkg, extra...)
+        st = @test_logs (:warn, r"sync failed: .*forced device wait failure") match_mode=:any begin
+            hmat_release_memory!(mlog("metal", FailingMetal), "probe"; device="metal", pkg=FailingMetal)
+        end
+        @test st.gc == "full" && st.release_ok == false && st.pool_reclaim == "done"
+        r = only(buf)
+        @test r.phase == "released_after_probe" && r.release_ok == false
+        @test startswith(r.sync, "failed: ") && occursin("forced device wait failure", r.sync)
+        @test r.pool_reclaim == "done" && FailingMetal.reclaims[] == 1
+        @test r.device_allocated_status == "ok" && r.device_allocated_mb == 3.0
+        # A missing optional pool function is not a driver error.
+        @test hmat_release_memory!(nothing, "probe"; device="metal", pkg=MetalWithoutReclaim) ==
+              (gc="full", sync="done", pool_reclaim="not_supported", release_ok=true)
+        # Device package not loaded, and the CPU instance handed GPU packages: nothing is touched.
+        @test hmat_release_memory!(nothing, "probe"; device="metal", pkg=nothing) ==
+              (gc="full", sync="not_applicable", pool_reclaim="not_applicable", release_ok=true)
+        for pkg in (StandInCuda, FailingMetal)
+            @test hmat_release_memory!(nothing, "probe"; device="cpu", pkg=pkg) ==
+                  (gc="full", sync="not_applicable", pool_reclaim="not_applicable", release_ok=true)
+        end
+        @test StandInCuda.syncs[] == 0 && StandInCuda.reclaims[] == 0 && StandInCuda.queries[] == 0
+        @test FailingMetal.reclaims[] == 1
+    end
+    withenv("BLAB_HMAT_RELEASE" => "0") do
+        @test hmat_release_memory!(nothing, "probe"; device="cuda", pkg=StandInCuda) ==
+              (gc="off", sync="off", pool_reclaim="off", release_ok=true)
+    end
+    @test StandInCuda.syncs[] == 0
 end
 
 @testset "BLAB_COUPLED_BEM_SOLVER=hmatrix through the JSON driver" begin
@@ -95,6 +157,55 @@ end
             println("  hmatrix switch tol 1e-8 leaf 8 $(d["freq_hz"]) Hz $(qd["id"]): max complex relative error $(rel)")
             @test rel < 1e-6
         end
+    end
+end
+# PR #52 review on 9fa30e9: the hook keeps its docstring next to the `_hmat_build_A` helper, and every
+# memory record of a solve (phase callbacks of the build, preconditioner and GMRES included) uses the
+# counters of the instance's device only. Probe registrations with a stand-in package, through the driver.
+@testset "hook docstring and per-instance device counters through the JSON driver (PR #52)" begin
+    @test haskey(Base.Docs.meta(@__MODULE__), Base.Docs.Binding(@__MODULE__, :hmatrix_bem_solver))
+    @test occursin("Returns a `bem_solver`", string(@doc hmatrix_bem_solver))
+    request = request64()
+    probe(device) = () -> begin
+        buf = NamedTuple[]
+        (; bem_solver=hmatrix_bem_solver(; device=device, device_pkg=StandInCuda, memlog_buffer=buf),
+           diagnostics=() -> (d = Dict{String,Any}("memlog" => [Dict{String,Any}(String(k) => v for (k, v) in pairs(r)) for r in buf]);
+                               empty!(buf); d))
+    end
+    BeatEngineCoupledCondensed.register_external_bem_solver!("hmatrix_cpu_probe", probe("cpu"))
+    BeatEngineCoupledCondensed.register_external_bem_solver!("hmatrix_cuda_probe", probe("cuda"))
+    try
+        withenv(coupled_workload_environment(; mumps=false, defaults=:cpu)..., "BLAB_HMAT_MEMLOG" => "1",
+                "BLAB_HMAT_MEMLOG_GC" => nothing, "BLAB_HMAT_MEMLOG_FILE" => nothing, "BLAB_HMAT_RELEASE" => nothing) do
+            s0, r0, q0 = StandInCuda.syncs[], StandInCuda.reclaims[], StandInCuda.queries[]
+            records_of(name) = begin
+                out = withenv(() -> solve_coupled_workload(request), "BLAB_COUPLED_BEM_SOLVER" => name)
+                @test out.outcome.solved_count == length(request["frequencies_hz"])
+                reduce(vcat, [r["diagnostics"]["coupled_bem_solver_diagnostics"]["memlog"] for r in out.results])
+            end
+            cpu = records_of("hmatrix_cpu_probe")
+            phases = Set(r["phase"] for r in cpu)
+            @test all(p -> p in phases, ("released_after_previous_frequency", "frequency_start", "H_A_done",
+                                         "H_A_sizes", "released_after_H_A", "factorize_start",
+                                         "coupled_border_blocks_done", "preconditioner_done", "gmres_chunk_start",
+                                         "gmres_chunk_done"))
+            @test all(r -> r["device_backend"] == "cpu" && r["device_allocated_mb"] === nothing &&
+                           r["device_allocated_status"] == "not_applicable", cpu)
+            @test all(r -> r["sync"] == "not_applicable" && r["release_ok"], filter(r -> startswith(r["phase"], "released_after_"), cpu))
+            @test (StandInCuda.syncs[], StandInCuda.reclaims[], StandInCuda.queries[]) == (s0, r0, q0)
+            # Positive control: a cuda instance waits, reclaims and reads its (stand-in) counters in every
+            # record, GMRES chunks included.
+            cuda = records_of("hmatrix_cuda_probe")
+            @test !isempty(cuda) && all(r -> r["device_backend"] == "cuda" && r["device_allocated_mb"] == 20.0 &&
+                                             r["device_reserved_mb"] == 24.0, cuda)
+            @test any(r -> startswith(r["phase"], "gmres_chunk"), cuda)
+            @test all(r -> r["sync"] == "done" && r["pool_reclaim"] == "done" && r["release_ok"],
+                      filter(r -> startswith(r["phase"], "released_after_"), cuda))
+            @test StandInCuda.syncs[] > s0 && StandInCuda.reclaims[] > r0 && StandInCuda.queries[] > q0
+        end
+    finally
+        BeatEngineCoupledCondensed.unregister_external_bem_solver!("hmatrix_cpu_probe")
+        BeatEngineCoupledCondensed.unregister_external_bem_solver!("hmatrix_cuda_probe")
     end
 end
 # Codex P1 on f42c620: the real worker entry coupled_solver.jl (source driver, BLAB_BEAT_ENGINE_BUNDLE=0)

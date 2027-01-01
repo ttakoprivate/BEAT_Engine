@@ -4,6 +4,7 @@ import importlib.util
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -31,12 +32,28 @@ CURRENT = [0.2 + 0.1j, -0.4j]
 
 
 METHOD = {"metric": "phys_footprint", "scope": "worker_process", "peak_kind": "sampled_within_sweep"}
-REQUEST = {"excitation_port_ids": ["e1", "e2"],
-           "outputs": [{"id": "p1", "quantity": "polar_pressure"}, {"id": "c1", "quantity": "voice_coil_current"}]}
+REQUEST = {
+    "excitation_port_ids": ["e1", "e2"],
+    "outputs": [{"id": "p1", "quantity": "polar_pressure"}, {"id": "c1", "quantity": "voice_coil_current"}],
+}
 
 
-def run(tmp, name, f, polar=POLAR, current=CURRENT, precision="float64", solver=None, peak=1000.0,
-        backend="cpu", commit="af4db57", current_shape=(2,), polar_shape=(2, 4), effective=None, extra=None):
+def run(
+    tmp,
+    name,
+    f,
+    polar=POLAR,
+    current=CURRENT,
+    precision="float64",
+    solver=None,
+    peak=1000.0,
+    backend="cpu",
+    commit="af4db57",
+    current_shape=(2,),
+    polar_shape=(2, 4),
+    effective=None,
+    extra=None,
+):
     # effective: (bem_backend, precision) in the row diagnostics; default as requested, () omits them.
     effective = (backend, precision) if effective is None else effective
     diag = dict(zip(("bem_backend", "precision"), effective))
@@ -64,8 +81,12 @@ def run(tmp, name, f, polar=POLAR, current=CURRENT, precision="float64", solver=
 def full(tmp, freqs=(10000.0, 20000.0), dense32=None, ref64=None, **hmat):
     for f in freqs:
         run(tmp, "ref64", f, **{"solver": "dense", "peak": 10000.0, **(ref64 or {})})
-        run(tmp, "dense32", f, **{"precision": "float32", "solver": "dense", "peak": 6000.0, "backend": "metal",
-                                  **(dense32 or {})})
+        run(
+            tmp,
+            "dense32",
+            f,
+            **{"precision": "float32", "solver": "dense", "peak": 6000.0, "backend": "metal", **(dense32 or {})},
+        )
         run(tmp, "hmat", f, **{"solver": "hmatrix", "peak": 1800.0, **hmat})
 
 
@@ -175,8 +196,16 @@ def test_all_three_runs_share_frequency_commit_case_backend_and_precision(tmp_pa
     full(tmp_path, dense32={"backend": "cpu", "precision": "float64", "solver": "hmatrix"})
     assert code(tmp_path, *OK) == 1
     full(tmp_path)
-    run(tmp_path, "dense32", 10000.0, precision="float32", solver="dense", peak=6000.0, backend="metal",
-        commit="0000000")
+    run(
+        tmp_path,
+        "dense32",
+        10000.0,
+        precision="float32",
+        solver="dense",
+        peak=6000.0,
+        backend="metal",
+        commit="0000000",
+    )
     assert code(tmp_path, *OK) == 1
     full(tmp_path)
     path = run(tmp_path, "dense32", 10000.0, precision="float32", solver="dense", peak=6000.0, backend="metal")
@@ -223,18 +252,24 @@ def test_coil_current_with_several_transducers(tmp_path):
     assert code(tmp_path, *OK) == 1
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
+# The Mac kit scripts are POSIX shell for macOS; on Windows runners `bash` can be the WSL launcher
+# without a distribution, so the runner tail is exercised on Linux and macOS only.
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("bash") is None, reason="POSIX bash for the Mac kit not available"
+)
 @pytest.mark.parametrize("failed, bound, expected", [(0, True, 0), (0, False, 2), (1, True, 1)])
 def test_runner_passes_the_summary_exit_code(tmp_path, failed, bound, expected):
     full(tmp_path)
     (tmp_path / "h343_request.json").write_text(json.dumps(REQUEST))
-    script = (ROOT / "scripts" / "mac_kit" / "73_step6_hmatrix_h343.sh").read_text()
-    tail = script[script.index('echo "--- összegzés'):]
+    script = (ROOT / "scripts" / "mac_kit" / "73_step6_hmatrix_h343.sh").read_text(encoding="utf-8")
+    tail = script[script.index('echo "--- összegzés') :]
     wt = tmp_path / "wt"
     (wt / "scripts").mkdir(parents=True)
     shutil.copytree(ROOT / "scripts" / "mac_kit", wt / "scripts" / "mac_kit")
-    prelude = (f'git() {{ :; }}\nRES="{tmp_path}"; WT="{wt}"; B=/nonexistent; SHA=af4db57; FAILED={failed}\n'
-               f'FREQS="10000 20000"; cd "$RES"\n')
+    prelude = (
+        f'git() {{ :; }}\nRES="{tmp_path}"; WT="{wt}"; B=/nonexistent; SHA=af4db57; FAILED={failed}\n'
+        f'FREQS="10000 20000"; cd "$RES"\n'
+    )
     env = {"PATH": "/usr/bin:/bin", "ZERO_ABS": "polar_pressure=1e-6"}
     if bound:
         env["COMPLEX_BOUND"] = "1e-3"
@@ -265,8 +300,12 @@ def exterior(tmp, options, values, shape, ref_values=None, ref_shape=None, outpu
 
 
 def exterior_request(options, output_id="far"):
-    return {**REQUEST, "frequencies_hz": [10000.0, 20000.0], "outputs": REQUEST["outputs"] + [
-        {"id": output_id, "quantity": "exterior_pressure", "options": {"points_m": POINTS, **options}}]}
+    return {
+        **REQUEST,
+        "frequencies_hz": [10000.0, 20000.0],
+        "outputs": REQUEST["outputs"]
+        + [{"id": output_id, "quantity": "exterior_pressure", "options": {"points_m": POINTS, **options}}],
+    }
 
 
 def test_exterior_pressure_checks_excitation_and_observation_axes(tmp_path):
@@ -302,16 +341,20 @@ def test_weight_sweep_shape_is_taken_per_frequency(tmp_path):
 def test_weight_row_prefers_exact_frequency_and_refuses_ambiguous_rows(tmp_path):
     name = "exterior_pressure:far"
     weights = [{"real": 1.0}, {"real": 0.0}]
-    near = {**exterior_request({"excitation_weights_sweep": [[], weights, []]}),
-            "frequencies_hz": [10000.0, 20000.00001, 20000.0]}
+    near = {
+        **exterior_request({"excitation_weights_sweep": [[], weights, []]}),
+        "frequencies_hz": [10000.0, 20000.00001, 20000.0],
+    }
     unweighted, weighted = {name: (FIELD, (2, 3))}, {name: ([0.3, 0.3, 0.3], (3,))}
     full(tmp_path, freqs=(10000.0, 20000.0), ref64={"extra": unweighted}, extra=unweighted)
     assert code(tmp_path, *OK, request=near) == 0  # 20000 Hz is the exact third position: [excitation, observation]
     full(tmp_path, freqs=(20000.0,), ref64={"extra": weighted}, extra=weighted)
     assert code(tmp_path, *OK, request=near) == 1  # the close neighbour's weighted row is not the driver's
     other = [{"real": 0.0}, {"real": 1.0}]
-    repeated = {**exterior_request({"excitation_weights_sweep": [[], weights, other]}),
-                "frequencies_hz": [10000.0, 20000.0, 20000.0]}
+    repeated = {
+        **exterior_request({"excitation_weights_sweep": [[], weights, other]}),
+        "frequencies_hz": [10000.0, 20000.0, 20000.0],
+    }
     assert code(tmp_path, *OK, request=repeated) == 1  # two different rows for 20000 Hz: never accepted
 
 

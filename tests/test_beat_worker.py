@@ -157,6 +157,14 @@ def test_terminate_interrupts_never_ready_startup(never_ready_script, entry):
         thread.join(timeout=5)
 
 
+@pytest.mark.parametrize("seconds", [0.0, -1.0, float("nan"), float("inf"), 1e300])
+def test_startup_timeout_must_be_finite_and_within_timer_range(never_ready_script, seconds):
+    # 1e300 passed `<= 0` and then made threading.Timer fail with OverflowError in its thread, so the
+    # start-up limit silently did not apply; nan gave an immediate, misleading "timed out" (PR #33 review).
+    with pytest.raises(ValueError, match="startup_timeout_s must be finite"):
+        WorkerProcess(**options(never_ready_script, startup_timeout_s=seconds))
+
+
 @pytest.mark.parametrize("entry", ["ensure_started", "submit"])
 def test_never_ready_startup_times_out(never_ready_script, entry):
     worker = WorkerProcess(**options(never_ready_script, startup_timeout_s=0.1))

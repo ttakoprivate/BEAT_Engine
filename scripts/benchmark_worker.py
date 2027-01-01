@@ -23,8 +23,10 @@ import argparse
 import array
 import base64
 import ctypes
+import inspect
 import json
 import math
+import os
 import platform
 import subprocess
 import sys
@@ -80,6 +82,49 @@ def windows_working_set_reader(pid):
     return read
 
 
+def swap_used_reader():
+    """Callable returning the machine's used swap in bytes (macOS vm.swapusage, Linux /proc/meminfo), or None."""
+    if sys.platform == "darwin":
+        try:
+            libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        except OSError:
+            return lambda: None
+
+        class XswUsage(ctypes.Structure):
+            _fields_ = [
+                ("total", ctypes.c_uint64),
+                ("avail", ctypes.c_uint64),
+                ("used", ctypes.c_uint64),
+                ("pagesize", ctypes.c_uint32),
+                ("encrypted", ctypes.c_bool),
+            ]
+
+        buf = XswUsage()
+        size = ctypes.c_size_t(ctypes.sizeof(buf))
+
+        def read_darwin():
+            size.value = ctypes.sizeof(buf)
+            ok = libc.sysctlbyname(b"vm.swapusage", ctypes.byref(buf), ctypes.byref(size), None, 0) == 0
+            return int(buf.used) if ok else None
+
+        return read_darwin
+    meminfo = Path("/proc/meminfo")
+    if meminfo.exists():
+
+        def read_linux():
+            values = {}
+            for line in meminfo.read_text().splitlines():
+                key, _, rest = line.partition(":")
+                if key in ("SwapTotal", "SwapFree"):
+                    values[key] = int(rest.split()[0]) * 1024
+            if len(values) != 2:
+                return None
+            return values["SwapTotal"] - values["SwapFree"]
+
+        return read_linux
+    return lambda: None
+
+
 class PeakMemory:
     """Peak memory of one process, polled from a thread.
 
@@ -91,6 +136,8 @@ class PeakMemory:
     def __init__(self, pid: int, interval_s: float = MEMORY_POLL_INTERVAL_S):
         self.pid, self.interval_s, self.peak = pid, interval_s, None
         self._read = self._reader()
+        self._read_swap = swap_used_reader()
+        self.swap_start = self.swap_peak = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
 
@@ -117,18 +164,40 @@ class PeakMemory:
             return read
         return lambda: None
 
+    def _read_safely(self):
+        # The worker may have exited (a failed sweep): a missing process is a missing sample, never an
+        # exception that would replace the worker's own error (ChatGPT review on PR #42).
+        try:
+            return self._read()
+        except (OSError, ValueError):
+            return None
+
     def current_mb(self) -> float | None:
-        value = self._read()
+        value = self._read_safely()
         return None if value is None else value / 2**20
 
     @property
     def peak_mb(self) -> float | None:
         return None if self.peak is None else self.peak / 2**20
 
+    @property
+    def swap_mb(self) -> dict:
+        """Machine-wide used swap at the start of the phase and its sampled peak (MB; None = not measured)."""
+        mb = lambda v: None if v is None else v / 2**20  # noqa: E731
+        return {"start": mb(self.swap_start), "peak": mb(self.swap_peak)}
+
     def _sample(self):
-        value = self._read()
+        value = self._read_safely()
         if value is not None:
             self.peak = value if self.peak is None else max(self.peak, value)
+        try:
+            swap = self._read_swap()
+        except (OSError, ValueError):
+            swap = None
+        if swap is not None:
+            if self.swap_start is None:
+                self.swap_start = swap
+            self.swap_peak = swap if self.swap_peak is None else max(self.swap_peak, swap)
 
     def _loop(self):
         while not self._stop.is_set():
@@ -286,15 +355,75 @@ def outputs_of(result, *, requested_frequency=None, frequency_index=0) -> dict:
     return packed
 
 
+def forward_solver_line(text):
+    """Status callback: the solver's [hmat-mem] phase lines go to this script's stderr (issue #47).
+
+    EngineWorker keeps the worker's stderr internally; without this the redirected benchmark log has
+    none of them. Other status lines are not repeated, so the log stays as before."""
+    if text.startswith("[hmat-mem]"):
+        print(text, file=sys.stderr, flush=True)
+
+
+def solver_memlog(rows):
+    """The H-matrix per-phase memory records of each returned row, with its frequency (issue #47)."""
+    out = []
+    for result in rows:
+        diag = (result.get("diagnostics") or {}).get("coupled_bem_solver_diagnostics")
+        records = diag.get("memlog") if isinstance(diag, dict) else None
+        if records:
+            out.append({"freq_hz": float(result["freq_hz"]), "memlog": records})
+    return out
+
+
 def submit(worker, request, path: Path):
     path.write_text(json.dumps(request))
     rows, started = [], time.perf_counter()
-    for event in worker.submit(path):
+    for event in worker.submit(path, status_callback=forward_solver_line):
         if event["type"] == "result":
             rows.append(event["result"])
         elif event["type"] == "failed":
             raise SystemExit(f"FAILED {path.name}: {event.get('error')}")
     return time.perf_counter() - started, rows
+
+
+STARTUP_TIMEOUT_ENV = "BEAT_WORKER_STARTUP_TIMEOUT_S"
+
+
+def parse_startup_timeout(text):
+    """Seconds from BEAT_WORKER_STARTUP_TIMEOUT_S: finite and 0 < s <= threading.TIMEOUT_MAX."""
+    try:
+        seconds = float(text)
+    except (TypeError, ValueError):
+        raise SystemExit(f"{STARTUP_TIMEOUT_ENV}={text!r} is not a number of seconds.") from None
+    if not (math.isfinite(seconds) and 0 < seconds <= threading.TIMEOUT_MAX):
+        raise SystemExit(
+            f"{STARTUP_TIMEOUT_ENV}={text!r} must be finite and in (0, {threading.TIMEOUT_MAX:g}] seconds."
+        )
+    return seconds
+
+
+def worker_startup_options(worker_class, text):
+    """Keyword arguments for the worker's start-up limit.
+
+    BEAT_WORKER_STARTUP_TIMEOUT_S unset: nothing is passed, so every client (also an older checkout
+    selected with PYTHONPATH) keeps its own default. Set: the value is validated and passed; a client
+    without the `startup_timeout_s` parameter is refused with a clear message. A first start that loads
+    and compiles optional packages (e.g. CUDA.jl for BLAB_HMATRIX_DEVICE=cuda) can need longer than the
+    default.
+    """
+    if text is None or text.strip() == "":
+        return {}
+    seconds = parse_startup_timeout(text)
+    try:
+        accepts = "startup_timeout_s" in inspect.signature(worker_class).parameters
+    except (TypeError, ValueError):
+        accepts = False
+    if not accepts:
+        raise SystemExit(
+            f"{STARTUP_TIMEOUT_ENV} is set, but the beat_engine client in use ({worker_class.__module__}) "
+            "has no startup_timeout_s parameter. Unset the variable or use a newer checkout."
+        )
+    return {"startup_timeout_s": seconds}
 
 
 def main():
@@ -339,8 +468,15 @@ def main():
     scratch = args.out.with_suffix(".requests")
     scratch.mkdir(parents=True, exist_ok=True)
     worker = EngineWorker(
-        julia_executable="julia", solver_script=script, julia_threads=args.threads, julia_project=paths.project
+        julia_executable="julia",
+        solver_script=script,
+        julia_threads=args.threads,
+        julia_project=paths.project,
+        **worker_startup_options(EngineWorker, os.environ.get(STARTUP_TIMEOUT_ENV)),
     )
+    status = {"state": "starting", "completed_sweeps": [], "repeats": args.repeats, "commit": commit}
+    write_status(args, status)
+    phase = "startup"
     try:
         started = time.perf_counter()
         worker.ensure_started()
@@ -352,23 +488,137 @@ def main():
         freqs = list(args.frequencies)
         picks = [len(freqs) // 4, 3 * len(freqs) // 4]
         warm = None if positions is None else [positions[k] for k in picks]
-        warmup_s, _ = submit(worker, build([freqs[k] for k in picks], warm), scratch / "warmup.json")
-        sweeps = []
-        for repeat in range(args.repeats):
+        # The warm-up is measured separately from the sweep (process footprint and machine swap), so a
+        # warm-up that already exhausts memory is visible and not hidden behind the sweep's numbers.
+        phase = "warmup"
+        warm_memory = PeakMemory(worker._process.pid)
+        warm_before_mb = warm_memory.current_mb()
+        with warm_memory:
+            warmup_s, warm_rows = submit(worker, build([freqs[k] for k in picks], warm), scratch / "warmup.json")
+        warmup_memory = {
+            "before_mb": warm_before_mb,
+            "peak_mb": warm_memory.peak_mb,
+            "swap_mb": warm_memory.swap_mb,
+            "frequencies_hz": [float(freqs[k]) for k in picks],
+        }
+        # The solver's own per-phase records of the warm-up (BLAB_HMAT_MEMLOG=1), one entry per warm-up
+        # solve in order; the sweep's records stay with each frequency of the run.
+        warm_memlog = solver_memlog(warm_rows)
+        if warm_memlog:
+            warmup_memory["solver_memlog"] = warm_memlog
+        # Saved right after the phase: a failure in a later sweep keeps the warm-up diagnosis.
+        status.update(state="warmup_done", startup_s=startup_s, warmup_s=warmup_s, warmup_memory=warmup_memory)
+        write_status(args, status)
+        for repeat in range(1, args.repeats + 1):
+            phase = f"sweep {repeat}"
             memory = PeakMemory(worker._process.pid)
             before_mb = memory.current_mb()
             with memory:
-                wall_s, rows = submit(worker, build(freqs, positions), scratch / f"sweep_{repeat + 1}.json")
-            sweeps.append((wall_s, rows, before_mb, memory.peak_mb))
-    finally:
+                wall_s, rows = submit(worker, build(freqs, positions), scratch / f"sweep_{repeat}.json")
+            # Saved before the next sweep and before the worker is stopped, so a later failure or a
+            # teardown timeout keeps every finished sweep (as in PR #41).
+            write_run(
+                run_path(args, repeat),
+                args,
+                commit,
+                startup_s,
+                warmup_s,
+                repeat,
+                wall_s,
+                rows,
+                before_mb,
+                memory.peak_mb,
+                warmup_memory=warmup_memory,
+                sweep_swap_mb=memory.swap_mb,
+            )
+            status["completed_sweeps"].append(repeat)
+            status["state"] = "sweeping"
+            write_status(args, status)
+    except BaseException as exc:
+        # The run stays recognisably incomplete: failed phase and error next to the finished sweeps.
+        status.update(state="failed", failed_phase=phase, error=f"{type(exc).__name__}: {exc}")
+        try:
+            write_status(args, status)
+        except OSError:
+            pass
+        # Teardown is its own phase; a teardown failure is recorded separately and never replaces the
+        # primary error, which is what propagates (ChatGPT review on PR #42).
+        teardown(worker, args, status, primary_failed=True)
+        raise
+    teardown(worker, args, status, primary_failed=False)
+    status["state"] = "completed"
+    write_status(args, status)
+
+
+def teardown(worker, args, status, primary_failed):
+    """Stop the worker as phase "teardown"; record a failure there in the status file.
+
+    After a primary failure the teardown error is kept as `teardown_error` next to the primary
+    `error` and swallowed, so the primary error propagates. Without one the run is marked failed in
+    phase "teardown" (finished sweeps stay listed) and the teardown error propagates.
+    """
+    status["teardown"] = "running"
+    try:
+        write_status(args, status)  # a teardown that hangs or is killed shows as such
+    except OSError:
+        pass
+    try:
         worker.terminate()
+    except BaseException as exc:
+        status["teardown"] = "failed"
+        status["teardown_error"] = f"{type(exc).__name__}: {exc}"
+        if not primary_failed:
+            status.update(state="failed", failed_phase="teardown", error=status["teardown_error"])
+        try:
+            write_status(args, status)
+        except OSError:
+            pass
+        if not primary_failed:
+            raise
+        return
+    status["teardown"] = "done"
+    if primary_failed:
+        try:
+            write_status(args, status)
+        except OSError:
+            pass
 
-    for repeat, (wall_s, rows, before_mb, peak_mb) in enumerate(sweeps, start=1):
-        out = args.out if args.repeats == 1 else args.out.with_name(f"{args.out.stem}_r{repeat}.json")
-        write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, before_mb, peak_mb)
+
+def run_path(args, repeat):
+    """Result JSON of sweep `repeat`: --out itself for one sweep, <out>_r<i>.json otherwise."""
+    return args.out if args.repeats == 1 else args.out.with_name(f"{args.out.stem}_r{repeat}.json")
 
 
-def write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, before_mb, peak_mb):
+def status_path(args):
+    """Run status next to the results: state, failed phase, finished sweeps, warm-up diagnosis."""
+    return args.out.with_name(f"{args.out.stem}.status.json")
+
+
+def write_json_atomic(path: Path, record):
+    """A reader never sees a half-written file, and an interrupted write leaves the old one."""
+    partial = path.with_name(path.name + ".partial")
+    partial.write_text(json.dumps(record))
+    os.replace(partial, path)
+
+
+def write_status(args, status):
+    write_json_atomic(status_path(args), status)
+
+
+def write_run(
+    out,
+    args,
+    commit,
+    startup_s,
+    warmup_s,
+    repeat,
+    wall_s,
+    rows,
+    before_mb,
+    peak_mb,
+    warmup_memory=None,
+    sweep_swap_mb=None,
+):
     frequencies, outputs = [], {}
     for index, (result, requested_frequency) in enumerate(zip(rows, args.frequencies, strict=True)):
         diagnostics = result.get("diagnostics") or {}
@@ -381,6 +631,10 @@ def write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, befo
                 "diagnostics": {k: v for k, v in diagnostics.items() if isinstance(v, (int, float, str, bool))},
             }
         )
+        # The external BEM solver's own report (H-matrix build seconds, storage, GMRES iterations) is a
+        # small nested dict; keep it as-is so step-6 runs show where the H-matrix time goes.
+        if isinstance(diagnostics.get("coupled_bem_solver_diagnostics"), dict):
+            frequencies[-1]["coupled_bem_solver_diagnostics"] = diagnostics["coupled_bem_solver_diagnostics"]
         outputs.update(outputs_of(result, requested_frequency=requested_frequency, frequency_index=index))
     record = {
         "label": args.label,
@@ -395,6 +649,9 @@ def write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, befo
         "repeat_in_worker": repeat,
         "wall_s": wall_s,
         "memory_mb": {"before_sweep": before_mb, "peak_sweep": peak_mb},
+        # Warm-up phase (process footprint, machine swap) and the sweep's machine swap; None = not measured.
+        "warmup_memory": warmup_memory,
+        "sweep_swap_mb": sweep_swap_mb,
         "memory_measurement": {
             "metric": {"win32": "working_set", "linux": "resident_set", "darwin": "phys_footprint"}.get(
                 sys.platform, "unavailable"
@@ -408,7 +665,7 @@ def write_run(out, args, commit, startup_s, warmup_s, repeat, wall_s, rows, befo
         "outputs": outputs,
         "output_key_version": 2,
     }
-    out.write_text(json.dumps(record))
+    write_json_atomic(out, record)
     totals = {}
     for row in frequencies:
         for key, value in row["timings"].items():
