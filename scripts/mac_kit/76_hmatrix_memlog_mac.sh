@@ -52,7 +52,7 @@ for M in $MODELS; do
       BLAB_HMAT_MEMLOG_FILE="$OUT.memlog.txt" JULIA_LOAD_PATH="@:$KIT/fmm/env:@stdlib" \
       "${PY[@]}" "$WT/scripts/benchmark_worker.py" --request "$RES/${M}_request.json" --backend cpu \
       --precision float64 --frequencies "$F" --threads "$CORES" --label "hmat-memlog $V $HDEV tol=$TOL $M" \
-      --out "$OUT.json" >"$OUT.log" 2>&1 || { echo "HIBA $V $M (lásd log)"; FAILED=1; }
+      --warmup-frequencies "${WARMUP:-2}" --out "$OUT.json" >"$OUT.log" 2>&1 || { echo "HIBA $V $M (lásd log)"; FAILED=1; }
     tail -1 "$OUT.log"
     [ -f "$OUT.json" ] && "${PY[@]}" "$WT/scripts/mac_kit/hmat_memlog_report.py" "$OUT.json" --log "$OUT.memlog.txt" \
       | tee "$OUT.txt"
