@@ -23,7 +23,7 @@
   "lease": {
     "holder": "work-MVPIEJQ2og-1798805082000",
     "acquired_at": "2027-01-01T12:04:42.000Z",
-    "expires_at": "2027-01-01T15:07:49.000Z",
+    "expires_at": "2027-01-01T15:23:21.000Z",
     "fencing_token": 128
   },
   "last_completed_run": {
