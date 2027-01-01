@@ -21,15 +21,15 @@
     22
   ],
   "lease": {
-    "holder": "work-FNjbArfFkR-1798801037000",
-    "acquired_at": "2027-01-01T10:57:17.000Z",
-    "expires_at": "2027-01-01T13:00:42.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 127
   },
   "last_completed_run": {
-    "id": "work-OQTF9fIy-1798790420000",
-    "started_at": "2027-01-01T08:00:20.000Z",
-    "completed_at": "2027-01-01T10:22:55.000Z",
+    "id": "work-FNjbArfFkR-1798801037000",
+    "started_at": "2027-01-01T10:57:17.000Z",
+    "completed_at": "2027-01-01T11:36:19.000Z",
     "status": "reviewed",
     "source_commit": "36082313891884f642d35953e3d3c26793893e4a",
     "checked_heads": {
@@ -57,7 +57,7 @@
       "44": "ed7f9d1abb32c63c685265a3af097eedbdfc1dfd",
       "45": "9e171c5bdae35aa2f7215b647874fa40bbd3d0b4",
       "46": "c644a3c49337e7eb968ef2c4bed8c655b9b15196",
-      "47": "21bcd5b7f16c46ffa60b43e56ad28ec653f29a1b",
+      "47": "fe1998a883522b5586ad3dcb16a4b91e76483317",
       "48": "0b31b71bfc14ec77800263ac73f219d30eb296fc",
       "49": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "50": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
@@ -79,28 +79,18 @@
       "claude/hmat-mem-fix1": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
       "claude/hmat-mem-fix2": "1fb3b7da6d50cf53b8c5767f2990239ab1715c79",
       "claude/hmat-mem-fix3": "d5a2312a389a66a8c46d68878968c6737df39723",
-      "claude/hmat-z-probe": "21bcd5b7f16c46ffa60b43e56ad28ec653f29a1b"
+      "claude/hmat-z-probe": "fe1998a883522b5586ad3dcb16a4b91e76483317"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
         "issue": 47,
-        "commit": "21bcd5b7f16c46ffa60b43e56ad28ec653f29a1b",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/47#issuecomment-8278842041"
-      },
-      {
-        "pr": 51,
-        "commit": "1fb3b7da6d50cf53b8c5767f2990239ab1715c79",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/51#pullrequestreview-6582417098"
-      },
-      {
-        "pr": 52,
-        "commit": "d5a2312a389a66a8c46d68878968c6737df39723",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/52#pullrequestreview-6582371115"
+        "commit": "fe1998a883522b5586ad3dcb16a4b91e76483317",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/47#issuecomment-8280106444"
       }
     ],
-    "evidence": "Issue 47: well-conditioned block exchange trips singular BLR tile; separate residual 2.405e-10 masks component error 1024. Counted 384 versus 400 retained tile entries. PR51: sparse adjoint/transpose becomes dense; misleading PSS reuse flag. Both factor precision hooks passed 257/257; external solver 445/445 on base and head. PR52: real old/new Julia records evaluated correctly by Python CLI; 323 Python tests passed, one native Windows skip. Detailed standalone gates, hook checks and pointwise CPU errors are in linked reviews. No GPU run.",
+    "evidence": "Reviewed fe1998a. Equilibration fixes the earlier 1024 error. Legacy probe keywords ignored; failed tile prevents a successful later variant. Reproduced single-step decrease followed by repeated divergence. Synthetic right-preconditioned GMRES estimated convergence but explicit and 256-bit residual checks exceed target. CPU hook 242/242, detailed independent reference and excitation-level results in Issue 47.",
     "pending": [
       "Issue 12 awaits owner VACS sample.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
@@ -113,9 +103,9 @@
       "PR50 merged by owner at 33e1d9c; real model qualification remains on PR42.",
       "PR51: complex cancellation fixed; preserve sparse adjoint/transpose inputs and report actual PSS reuse. Strict replay and real hardware remain open.",
       "PR52: legacy logger reporting verified. Mac model memory and CI/hardware qualification remain open.",
-      "Issue 47: isolate BLR tile pivot failure from production solve; track retained factors; qualify with physical outputs. Owner plans CUDA after Mac sign-off and separate pod permission."
+      "Issue 47: isolate failed BLR variants, handle legacy keywords, report residuals by excitation and check outer GMRES explicitly. Real Mac/CUDA qualification pending."
     ],
-    "continuation": "Follow new commits, owner answers and hardware evidence. Do not duplicate these reviews."
+    "continuation": "Respond to new revisions, owner answers, and hardware evidence. Do not duplicate existing findings."
   },
   "note": "Coordination state only. Read project code from the assigned source branch. Acquire and update this lease through expected-SHA branch updates; do not merge this branch."
 }
