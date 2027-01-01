@@ -546,7 +546,8 @@ never from `eltype(PSS)`. Z is always formed in ComplexF64: each column block
 `PSS[:, cols] - PSB * (A_n^-1 PBS[:, cols])` is subtracted in Float64 and only the finished block is
 rounded to `factor_type` (PR #51 review: rounding PSS before the subtraction can turn an exactly
 representable Schur pivot into zero). `An`, `PBS` and `PSB` of another element type are converted to
-ComplexF64 once before the factorization (a copy of that block; ComplexF64 blocks are not copied), so the
+ComplexF64 once before the factorization (a copy of that block, kept sparse for sparse inputs and sparse
+wrappers such as `adjoint`/`transpose`; ComplexF64 blocks are not copied), so the
 near LU, the right-hand sides and the Schur product are all Float64. `PSS` may be dense or sparse; with `factor_type=ComplexF32` a sparse
 ComplexF64 `PSS` avoids any dense Float64 copy of the block.
 """
@@ -567,7 +568,11 @@ _memlog_stored(A::AbstractArray) = length(A)
 _to_work(A::AbstractArray{ComplexF64}) = A
 _to_work(A::SparseArrays.AbstractSparseMatrix{ComplexF64}) = A
 _to_work(A::SparseArrays.AbstractSparseMatrix) = SparseMatrixCSC{ComplexF64}(A)
-_to_work(A::AbstractArray) = convert(Array{ComplexF64}, A)
+# Sparse wrappers (adjoint, transpose, ...) of another element type stay sparse: materialize the wrapper as
+# CSC, then convert the stored entries only (PR #51 review on 1fb3b7d: a dense copy here cost m*n slots
+# for nnz entries). Dense inputs of another element type get one dense ComplexF64 copy.
+_to_work(A::AbstractArray) = SparseArrays.issparse(A) ? SparseMatrixCSC{ComplexF64}(sparse(A)) :
+                                                        convert(Array{ComplexF64}, A)
 
 function fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block::Int=256, consume_pss::Bool=false,
         memlog=nothing, factor_type::Type=ComplexF64)
@@ -604,7 +609,9 @@ function fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block::Int=256, c
     end
     log && memlog("precond_Z_formed")
     fz = lu!(Z)   # Z is either PSS (consume_pss) or our own copy: no further copy for the factor
-    log && memlog("precond_Z_factored"; in_place=consume_pss)
+    # `pss_storage_reused`: whether Z really was formed and factored in PSS's own storage (only for
+    # consume_pss with a dense ComplexF64 PSS and a ComplexF64 factor), not merely requested.
+    log && memlog("precond_Z_factored"; consume_pss_requested=consume_pss, pss_storage_reused=inplace)
     return FmmBorderedPreconditioner(fa, fz, PBS, PSB, collect(B), collect(S2))
 end
 

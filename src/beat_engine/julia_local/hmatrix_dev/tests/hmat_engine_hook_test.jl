@@ -530,6 +530,46 @@ with_baseline_cpu_coupled() do
             Q = BeatEngineFmm.fmm_bordered_preconditioner(a64, b64, b64, ComplexF64[1 + 2u;;], [1], [2])
             @test Q.PBS === b64 && Q.PSB === b64
         end
+        @testset "sparse wrappers stay sparse, in-place log reports the real reuse (PR #51 review on 1fb3b7d)" begin
+            # ChatGPT's case: adjoint/transpose of a sparse ComplexF32 diagonal block. Before the fix the working
+            # copy was a dense 48x48 matrix (2304 slots for 48 entries).
+            nb = 48
+            D = spdiagm(0 => [ComplexF32(1 + 0.25j, 1 - 0.125j) for j in 1:nb])
+            An = spdiagm(0 => [ComplexF64(2 + j / 8, 0.5) for j in 1:nb])
+            PSB = spdiagm(0 => [ComplexF64(0.5, 0.25j / nb) for j in 1:nb])
+            PSS = Matrix{ComplexF64}(spdiagm(0 => [ComplexF64(3 + j / 16, -0.75) for j in 1:nb]))
+            for (name, op) in (("adjoint", adjoint), ("transpose", transpose))
+                W = op(D)
+                Q = BeatEngineFmm.fmm_bordered_preconditioner(An, W, PSB, copy(PSS), 1:nb, nb+1:2nb)
+                @test Q.PBS isa SparseMatrixCSC{ComplexF64}
+                @test nnz(Q.PBS) == nb
+                @test Q.PBS == ComplexF64.(Matrix(W))          # conj/transpose kept, not just the pattern
+                # Whole solution against a separately factored dense ComplexF64 matrix of the same system.
+                M = [Matrix(An) ComplexF64.(Matrix(W)); Matrix(PSB) PSS]
+                r = M * ComplexF64.(collect(1:2nb) .+ 0.5im)
+                x = Q \ r
+                xref = lu(M) \ r
+                @test maximum(abs.(x .- xref) ./ abs.(xref)) < 1e-12
+            end
+            # ComplexF64 sparse wrappers are still used as they are.
+            W64 = adjoint(SparseMatrixCSC{ComplexF64}(D))
+            @test BeatEngineFmm.fmm_bordered_preconditioner(An, W64, PSB, copy(PSS), 1:nb, nb+1:2nb).PBS === W64
+            # Log: pss_storage_reused is true only where Z really shares PSS's storage.
+            one1 = sparse(ComplexF64[1;;])
+            for factor_type in (ComplexF64, ComplexF32), pss in (ComplexF64[3;;], sparse(ComplexF64[3;;]),
+                                                                  ComplexF32[3;;]), consume in (false, true)
+                seen = NamedTuple[]
+                logger = (phase; extra...) -> push!(seen, (; phase, extra...))
+                p0 = copy(pss)
+                BeatEngineFmm.fmm_bordered_preconditioner(one1, one1, one1, p0, [1], [2]; consume_pss=consume,
+                                                          factor_type=factor_type, memlog=logger)
+                rec = only(filter(x -> x.phase == "precond_Z_factored", seen))
+                expected = consume && factor_type === ComplexF64 && pss isa Matrix{ComplexF64}
+                @test rec.consume_pss_requested == consume
+                @test rec.pss_storage_reused == expected
+                @test (p0 != pss) == expected                  # PSS overwritten exactly when reused
+            end
+        end
         @testset "Float32 systems are rejected" begin
             hook = hmatrix_bem_solver()
             @test_throws ErrorException hook((bem_mesh=bem, prepared=nothing, wavenumber=1.0, singular_order=1,
