@@ -647,6 +647,7 @@ end
 
 hmat_z_probe_enabled() = get(ENV, "BLAB_HMAT_Z_PROBE", "0") in ("1", "true", "yes")
 const HMAT_Z_PROBE = Dict{String,Any}[]
+const HMAT_Z_BLR_DONE = Ref(false)
 
 function _hmat_build_A(bem, p1, dp0, k, rule, op, symmetry, entry_type, todev, leaf, eta, tol)
     o = FastOracle(bem, p1, dp0, k, rule, op, symmetry)
@@ -806,8 +807,13 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
                 end
                 zprobe = (Z, S2) -> begin
                     r = hmat_z_probe(Z, S2, coordof; leaf=leaf, eta=eta)
-                    get(ENV, "BLAB_HMAT_Z_BLR_PROBE", "0") in ("1", "true", "yes") &&
+                    # The BLR variants are expensive (minutes each): once per process, i.e. in the first
+                    # warm-up frequency, unless BLAB_HMAT_Z_BLR_PROBE=all.
+                    blr = get(ENV, "BLAB_HMAT_Z_BLR_PROBE", "0")
+                    if blr == "all" || (blr in ("1", "true", "yes") && !HMAT_Z_BLR_DONE[])
+                        HMAT_Z_BLR_DONE[] = true
                         merge!(r, hmat_z_blr_probe(Z, S2, coordof))
+                    end
                     push!(HMAT_Z_PROBE, r)
                     isnothing(mlog) || mlog("z_probe"; (Symbol(k) => v for (k, v) in r)...)
                     println(stderr, "[hmat-zprobe] ", r)
