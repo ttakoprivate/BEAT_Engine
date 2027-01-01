@@ -859,7 +859,13 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
                     blr = get(ENV, "BLAB_HMAT_Z_BLR_PROBE", "0")
                     if blr == "all" || (blr in ("1", "true", "yes") && !HMAT_Z_BLR_DONE[])
                         HMAT_Z_BLR_DONE[] = true
-                        merge!(r, hmat_z_blr_probe(Z, S2, coordof))
+                        # BLAB_HMAT_Z_BLR_VARIANTS="tile:tol:eta,..." (eta "inf" = no near-tile skip)
+                        spec = get(ENV, "BLAB_HMAT_Z_BLR_VARIANTS", "")
+                        vs = isempty(spec) ? nothing : Tuple((parse(Int, f[1]), true, parse(Float64, f[2]),
+                            lowercase(f[3]) == "inf" ? Inf : parse(Float64, f[3]))
+                            for f in (split(v, ":") for v in split(spec, ",")))
+                        merge!(r, isnothing(vs) ? hmat_z_blr_probe(Z, S2, coordof) :
+                                  hmat_z_blr_probe(Z, S2, coordof; variants=vs))
                     end
                     push!(HMAT_Z_PROBE, r)
                     isnothing(mlog) || mlog("z_probe"; (Symbol(k) => v for (k, v) in r)...)
