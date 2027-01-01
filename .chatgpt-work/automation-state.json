@@ -23,7 +23,7 @@
   "lease": {
     "holder": "work-cOCSRUFpDe-1798826660000",
     "acquired_at": "2027-01-01T18:04:20.000Z",
-    "expires_at": "2027-01-01T19:50:03.000Z",
+    "expires_at": "2027-01-01T20:06:14.000Z",
     "fencing_token": 130
   },
   "last_completed_run": {
