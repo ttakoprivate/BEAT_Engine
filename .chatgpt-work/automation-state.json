@@ -21,15 +21,15 @@
     22
   ],
   "lease": {
-    "holder": "work-cOCSRUFpDe-1798826660000",
-    "acquired_at": "2027-01-01T18:04:20.000Z",
-    "expires_at": "2027-01-01T21:43:27.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 130
   },
   "last_completed_run": {
-    "id": "work-tmp.AYp7WErjAM-1798815889000",
-    "started_at": "2027-01-01T15:04:49.000Z",
-    "completed_at": "2027-01-01T17:24:41.000Z",
+    "id": "work-cOCSRUFpDe-1798826660000",
+    "started_at": "2027-01-01T18:04:20.000Z",
+    "completed_at": "2027-01-01T20:23:23.000Z",
     "status": "reviewed",
     "source_commit": "36082313891884f642d35953e3d3c26793893e4a",
     "checked_heads": {
@@ -57,12 +57,13 @@
       "44": "ed7f9d1abb32c63c685265a3af097eedbdfc1dfd",
       "45": "9e171c5bdae35aa2f7215b647874fa40bbd3d0b4",
       "46": "c644a3c49337e7eb968ef2c4bed8c655b9b15196",
-      "47": "57161d2c02b0c789c0e7028158b413ae796a9e95",
+      "47": "58e1c16165ac1ea5c7b7a1e6eadd3b055d767bf9",
       "48": "0b31b71bfc14ec77800263ac73f219d30eb296fc",
       "49": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "50": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
       "51": "5573f16805e82142de04ad791911c2fc91e73f9b",
       "52": "d5a2312a389a66a8c46d68878968c6737df39723",
+      "53": "66571d8a322b87fd951db26ad95b399bea70eebe",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "36082313891884f642d35953e3d3c26793893e4a",
       "claude/upstream-beat-0.15.0": "2622dbae15a28c45a55cd6c0e7e257982e327b02",
@@ -79,23 +80,29 @@
       "claude/hmat-mem-fix1": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
       "claude/hmat-mem-fix2": "5573f16805e82142de04ad791911c2fc91e73f9b",
       "claude/hmat-mem-fix3": "d5a2312a389a66a8c46d68878968c6737df39723",
-      "claude/hmat-z-probe": "57161d2c02b0c789c0e7028158b413ae796a9e95"
+      "claude/hmat-z-probe": "58e1c16165ac1ea5c7b7a1e6eadd3b055d767bf9",
+      "claude/hmat-border-blr": "66571d8a322b87fd951db26ad95b399bea70eebe"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
-        "issue": 47,
-        "commit": "57161d2c02b0c789c0e7028158b413ae796a9e95",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/47#issuecomment-8286655340"
+        "pr": 53,
+        "commit": "4f1fb3598a0379af1fa6506ea1f66b7e9eaf70ee",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/53#pullrequestreview-6585605405"
       },
       {
-        "pr": 42,
-        "commit": "bc61999650674eac671483dda64c075e4937685b",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/42#pullrequestreview-6584492826"
+        "issue": 47,
+        "commit": "58e1c16165ac1ea5c7b7a1e6eadd3b055d767bf9",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/47#issuecomment-8290087995"
+      },
+      {
+        "pr": 53,
+        "commit": "66571d8a322b87fd951db26ad95b399bea70eebe",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/53#pullrequestreview-6585854385"
       }
     ],
-    "evidence": "Issue 47: verified new callback on 57161d2, adaptive rank-zero and tile-width regressions, missing per-RHS raw history and one-shot parse failure. Current coupled hook 257/257; gate on c53e9b4 4394/4394. PR42 combined tree on bc61999: wrapper checks 55/55, external BEM 445/445, replay pressure masks 10/10, pytest 323 pass 1 skip, Ruff clean. Ubuntu CI 365/372, Windows 366/372. No hardware run.",
+    "evidence": "PR53: 1404b29 JSON failure reproduced, 4f1fb35 fix confirmed (36/36 driver, 24/24 numerical controls); coupled hook 263/263, replay zeros 6/6 and standalone gate 4394/4394 on 1404b29. PR53 on 66571d8: Kit 76 default CLI fails before startup on 927ccd3, exit 2. New runner warmup 4/4, full pytest 322 pass/1 skip, Ruff clean, timing/border checks 32/32. Issue47 on 58e1c16: all four fixes verified, standalone gate 4394/4394, 23+40 focused checks passed; separate GEMV mismatched two tolerances versus GEMM on ill-conditioned control. No hardware qualification.",
     "pending": [
       "Issue 12 awaits owner VACS sample.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
@@ -106,7 +113,8 @@
       "PR49 merged by owner at 70da8ec.",
       "PR50 merged by owner at 33e1d9c; real model qualification remains on PR42.",
       "PR51 and PR52 merged into PR42. Combined wrapper fixes verified. Near-block wrapper diagnostic still overcounts. PR42 Ubuntu CI errors at external BEM lines 107 and 320, Windows at 107. Local focused external BEM suite passed. Real Metal/CUDA and strict replay qualification remain open.",
-      "Issue 47: randomized compression accepts rank zero before checking the posterior; tile sizes 65–81 skip compression; missing raw residuals per RHS; invalid ENV consumes the one-shot probe. Verify original Schur action for streamed refinement, pointwise errors, and explicit outer GMRES residual. h170 hardware evidence pending."
+      "Issue 47: four prior findings verified fixed on 58e1c16. Physical h245/h170 results, per-excitation accuracy and interleaved benchmarks remain open.",
+      "PR53: Kit 76 default branch rejects --warmup-frequencies (66571d8). Fix the default path before use. Default JSON fix verified on 4f1fb35. Vector refinement, oversized tiles, per-instance diagnostics and invalid eta remain open. PR53 does not include 58e1c16. Strict replay and real hardware qualification remain open."
     ],
     "continuation": "Respond to new revisions, owner answers, and hardware evidence. Do not duplicate existing findings."
   },
