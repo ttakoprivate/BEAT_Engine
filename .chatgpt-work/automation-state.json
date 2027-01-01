@@ -21,17 +21,17 @@
     22
   ],
   "lease": {
-    "holder": "work-OQTF9fIy-1798790420000",
-    "acquired_at": "2027-01-01T08:00:20.000Z",
-    "expires_at": "2027-01-01T11:42:25.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 126
   },
   "last_completed_run": {
-    "id": "work-Cwi4FGcv-1798740003000",
-    "started_at": "2026-12-31T18:00:03.000Z",
-    "completed_at": "2026-12-31T20:03:57.000Z",
+    "id": "work-OQTF9fIy-1798790420000",
+    "started_at": "2027-01-01T08:00:20.000Z",
+    "completed_at": "2027-01-01T10:22:55.000Z",
     "status": "reviewed",
-    "source_commit": "8818e531cf824c95e72aacee14a478e7188936c1",
+    "source_commit": "36082313891884f642d35953e3d3c26793893e4a",
     "checked_heads": {
       "9": "38b479790938aba16d7aa3ad602fa9c03ee30e9d",
       "14": "b2b756da7076cab3b32a63c822ec91af36a7e6ce",
@@ -57,11 +57,12 @@
       "44": "ed7f9d1abb32c63c685265a3af097eedbdfc1dfd",
       "45": "9e171c5bdae35aa2f7215b647874fa40bbd3d0b4",
       "46": "c644a3c49337e7eb968ef2c4bed8c655b9b15196",
+      "47": "21bcd5b7f16c46ffa60b43e56ad28ec653f29a1b",
       "48": "0b31b71bfc14ec77800263ac73f219d30eb296fc",
       "49": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "50": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
-      "51": "3b2a2d1aec3cde40e8f215c1f80c6d0cdff09645",
-      "52": "d8ce1aef0cab7b14a092536780e7f07d2dc2569d",
+      "51": "1fb3b7da6d50cf53b8c5767f2990239ab1715c79",
+      "52": "d5a2312a389a66a8c46d68878968c6737df39723",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "36082313891884f642d35953e3d3c26793893e4a",
       "claude/upstream-beat-0.15.0": "2622dbae15a28c45a55cd6c0e7e257982e327b02",
@@ -76,25 +77,30 @@
       "claude/roadmap-28-12-decisions": "0b31b71bfc14ec77800263ac73f219d30eb296fc",
       "claude/hmat-memlog": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "claude/hmat-mem-fix1": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
-      "claude/hmat-mem-fix2": "3b2a2d1aec3cde40e8f215c1f80c6d0cdff09645",
-      "claude/hmat-mem-fix3": "d8ce1aef0cab7b14a092536780e7f07d2dc2569d",
-      "claude/hmat-z-probe": "44c26939038a8e03809d1fb9ca116c68443b61b4"
+      "claude/hmat-mem-fix2": "1fb3b7da6d50cf53b8c5767f2990239ab1715c79",
+      "claude/hmat-mem-fix3": "d5a2312a389a66a8c46d68878968c6737df39723",
+      "claude/hmat-z-probe": "21bcd5b7f16c46ffa60b43e56ad28ec653f29a1b"
     },
     "source_changes": false,
     "tests_rerun": true,
     "actions": [
       {
         "issue": 47,
-        "commit": "44c26939038a8e03809d1fb9ca116c68443b61b4",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/47#issuecomment-8263130041"
+        "commit": "21bcd5b7f16c46ffa60b43e56ad28ec653f29a1b",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/47#issuecomment-8278842041"
       },
       {
         "pr": 51,
-        "commit": "3b2a2d1aec3cde40e8f215c1f80c6d0cdff09645",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/51#pullrequestreview-6578293940"
+        "commit": "1fb3b7da6d50cf53b8c5767f2990239ab1715c79",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/51#pullrequestreview-6582417098"
+      },
+      {
+        "pr": 52,
+        "commit": "d5a2312a389a66a8c46d68878968c6737df39723",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/52#pullrequestreview-6582371115"
       }
     ],
-    "evidence": "Issue 47, 44c2693: reproduced rank-cap undercount (0.625 vs 1.0), sample bias (0.1797 vs 0.875) and cross-instance diagnostics; 32 rank, 16 attribution + 4 metric, 18 row/column and 9 replay-zero checks. Hook 224+4 and reference 4394 passed. PR51, 3b2a2d1: both previous Schur counterexamples fixed, new dense all-F32 product loses exact -2^-46 pivot in either factor precision (18 checks). Controlled FMA reproduces both reported GMRES residuals, 11/11; x86 GMRES 64/64. Hook 235+4 per F64/F32 mode, reference 4394; full pointwise errors reported separately. Final checks exit 0. See linked reviews for initial terminated runs and corrected test expectations. CPU only, no source changes or hardware qualification.",
+    "evidence": "Issue 47: well-conditioned block exchange trips singular BLR tile; separate residual 2.405e-10 masks component error 1024. Counted 384 versus 400 retained tile entries. PR51: sparse adjoint/transpose becomes dense; misleading PSS reuse flag. Both factor precision hooks passed 257/257; external solver 445/445 on base and head. PR52: real old/new Julia records evaluated correctly by Python CLI; 323 Python tests passed, one native Windows skip. Detailed standalone gates, hook checks and pointwise CPU errors are in linked reviews. No GPU run.",
     "pending": [
       "Issue 12 awaits owner VACS sample.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
@@ -105,11 +111,11 @@
       "PR45 and PR46 merged by owner.",
       "PR49 merged by owner at 70da8ec.",
       "PR50 merged by owner at 33e1d9c; real model qualification remains on PR42.",
-      "PR51: both prior pivot cases fixed. Public API with dense ComplexF32 A/B/C still rounds the product too early. Split and real hardware qualification remain pending.",
-      "PR52: hook doc and current release/backend diagnostics repaired; older device_status logs still misreported by Python CLI. Mac memory cause unresolved.",
-      "Issue 47 probe: rank cap and sampling uncertainty need to be reported separately. See the latest review of 44c2693."
+      "PR51: complex cancellation fixed; preserve sparse adjoint/transpose inputs and report actual PSS reuse. Strict replay and real hardware remain open.",
+      "PR52: legacy logger reporting verified. Mac model memory and CI/hardware qualification remain open.",
+      "Issue 47: isolate BLR tile pivot failure from production solve; track retained factors; qualify with physical outputs. Owner plans CUDA after Mac sign-off and separate pod permission."
     ],
-    "continuation": "Respond to new changes or owner evidence; do not repeat already reported findings."
+    "continuation": "Follow new commits, owner answers and hardware evidence. Do not duplicate these reviews."
   },
   "note": "Coordination state only. Read project code from the assigned source branch. Acquire and update this lease through expected-SHA branch updates; do not merge this branch."
 }
