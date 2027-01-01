@@ -2731,19 +2731,23 @@ function build_condensed_coupled_system(
     end
     interface_elimination_s = 0.0
     elimination = nothing
+    # Sparse operator blocks go into the external-BEM (CSC) assembly as they are: densifying them
+    # first only to be made sparse again by `_SparseBlockAssembly` costs |Q|·|B| dense entries for
+    # the BEM trace alone (issue #47). The dense paths keep `Matrix`, unchanged.
+    densify = isnothing(external_bem) ? Matrix : identity
     # The Schur complement takes the slot the full FEM block occupies in the monolithic
     # formulation, and the interface coupling is restricted to Γ.
     if interface_elimination == :none
         coupled[gamma_range, gamma_range] = condensation.schur
         coupled[gamma_range, flux_range] =
-            -Complex{T}.(Matrix(interface_operators.fem_load[gamma_fem_vertices, :]))
+            -Complex{T}.(densify(interface_operators.fem_load[gamma_fem_vertices, :]))
         coupled[flux_range, gamma_range] =
-            Complex{T}.(Matrix(interface_operators.fem_trace[:, gamma_fem_vertices]))
+            Complex{T}.(densify(interface_operators.fem_trace[:, gamma_fem_vertices]))
         if isnothing(external_bem)
             coupled[bem_range, bem_range] = bem_lhs
             coupled[bem_range, flux_range] = bem_interface_block
         end
-        coupled[flux_range, bem_range] = -Complex{T}.(Matrix(interface_operators.bem_trace))
+        coupled[flux_range, bem_range] = -Complex{T}.(densify(interface_operators.bem_trace))
     end
     if transducer_count > 0 && transducer_condensation
         if interface_elimination == :none
@@ -2774,7 +2778,7 @@ function build_condensed_coupled_system(
     if transducer_count > 0
         isnothing(external_bem) && (coupled[bem_range, mechanical_range] = bem_motion_block)
         coupled[mechanical_range, bem_range] =
-            Complex{T}.(transpose(Matrix(resolved_transducer_operators.bem_force)))
+            Complex{T}.(transpose(densify(resolved_transducer_operators.bem_force)))
         coupled[mechanical_range, electrical_range] =
             -Matrix(Diagonal(Complex{T}.(force_factor)))
         coupled[electrical_range, mechanical_range] = Matrix(Diagonal(Complex{T}.(force_factor)))

@@ -540,6 +540,16 @@ complement Z = P_SS - P_SB A_n^-1 P_BS is dense |S2| x |S2|, A_n^-1 P_BS is form
 Memory: 16 |S2|^2 bytes (|S2| = 8k -> 1 GB, 16k -> 4 GB) for the factor. With `consume_pss=true` and a
 dense ComplexF64 `PSS`, Z is formed in PSS's own storage and factored in place (PSS is overwritten):
 one dense |S2| x |S2| block instead of three (PSS, its copy Z, and the copy `lu` makes).
+
+`factor_type` (default ComplexF64) is the precision of Z and its LU factor and is chosen explicitly,
+never from `eltype(PSS)`. Z is always formed in ComplexF64: each column block
+`PSS[:, cols] - PSB * (A_n^-1 PBS[:, cols])` is subtracted in Float64 and only the finished block is
+rounded to `factor_type` (PR #51 review: rounding PSS before the subtraction can turn an exactly
+representable Schur pivot into zero). `An`, `PBS` and `PSB` of another element type are converted to
+ComplexF64 once before the factorization (a copy of that block, kept sparse for sparse inputs and sparse
+wrappers such as `adjoint`/`transpose`; ComplexF64 blocks are not copied), so the
+near LU, the right-hand sides and the Schur product are all Float64. `PSS` may be dense or sparse; with `factor_type=ComplexF32` a sparse
+ComplexF64 `PSS` avoids any dense Float64 copy of the block.
 """
 struct FmmBorderedPreconditioner{FA,FZ,TBS,TSB}
     fa::FA
@@ -554,32 +564,65 @@ end
 _memlog_stored(A::SparseArrays.AbstractSparseArray) = nnz(A)
 _memlog_stored(A::AbstractArray) = length(A)
 
+# ComplexF64 working copy of a coupling block, or the block itself when it already is ComplexF64.
+_to_work(A::AbstractArray{ComplexF64}) = A
+_to_work(A::SparseArrays.AbstractSparseMatrix{ComplexF64}) = A
+_to_work(A::SparseArrays.AbstractSparseMatrix) = SparseMatrixCSC{ComplexF64}(A)
+# Sparse wrappers (adjoint, transpose, ...) of another element type stay sparse: materialize the wrapper as
+# CSC, then convert the stored entries only (PR #51 review on 1fb3b7d: a dense copy here cost m*n slots
+# for nnz entries). Dense inputs of another element type get one dense ComplexF64 copy.
+_to_work(A::AbstractArray) = SparseArrays.issparse(A) ? SparseMatrixCSC{ComplexF64}(sparse(A)) :
+                                                        convert(Array{ComplexF64}, A)
+
 function fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block::Int=256, consume_pss::Bool=false,
-        memlog=nothing)
+        memlog=nothing, factor_type::Type=ComplexF64)
+    factor_type in (ComplexF64, ComplexF32) ||
+        throw(ArgumentError("factor_type must be ComplexF64 or ComplexF32 (got $factor_type)."))
+    ZT = factor_type
     # Diagnostic arguments are evaluated only when a logger is given (dense and sparse inputs alike).
     log = !isnothing(memlog)
     log && memlog("precond_near_lu_start"; near_order=size(An, 1), near_nnz=_memlog_stored(An))
+    # Working precision is ComplexF64 for every input (PR #51 review on 3b2a2d1): An, PBS and PSB of
+    # another element type (e.g. dense ComplexF32 in a direct call) are converted once, before the
+    # factorization, the right-hand sides and the Schur product. ComplexF64 inputs are used as they are
+    # (no copy); the regular coupled path always passes ComplexF64 blocks.
+    An = _to_work(An); PBS = _to_work(PBS); PSB = _to_work(PSB)
     fa = lu(An)
     m = length(S2)
     log && memlog("precond_near_lu_done"; S2=m)
-    Z = consume_pss && PSS isa Matrix{ComplexF64} ? PSS : Matrix{ComplexF64}(PSS)
+    size(PSS) == (m, m) || throw(DimensionMismatch("PSS is $(size(PSS)), expected ($m, $m)."))
+    # In place only when PSS already is a ComplexF64 matrix of the requested precision; every other
+    # case gets its own Z, filled block by block from the Float64 differences.
+    inplace = consume_pss && ZT === ComplexF64 && PSS isa Matrix{ComplexF64}
+    Z = inplace ? PSS : Matrix{ZT}(undef, m, m)
     log && memlog("precond_Z_allocated"; Z_eltype=string(eltype(Z)), Z_GB=sizeof(Z) / 1e9)
     for c0 in 1:block:m
         cols = c0:min(c0 + block - 1, m)
-        rhs = Matrix(PBS[:, cols])
-        iszero(rhs) && continue
-        Z[:, cols] .-= PSB * (fa \ rhs)
+        rhs = Matrix{ComplexF64}(PBS[:, cols])
+        if inplace
+            iszero(rhs) || (Z[:, cols] .-= PSB * (fa \ rhs))
+        else
+            blk = Matrix{ComplexF64}(PSS[:, cols])           # Float64, also for a ComplexF32 PSS
+            iszero(rhs) || (blk .-= PSB * (fa \ rhs))
+            Z[:, cols] .= blk                                # round only the finished Schur block
+        end
     end
     log && memlog("precond_Z_formed")
-    fz = consume_pss ? lu!(Z) : lu(Z)
-    log && memlog("precond_Z_factored"; in_place=consume_pss)
+    fz = lu!(Z)   # Z is either PSS (consume_pss) or our own copy: no further copy for the factor
+    # `pss_storage_reused`: whether Z really was formed and factored in PSS's own storage (only for
+    # consume_pss with a dense ComplexF64 PSS and a ComplexF64 factor), not merely requested.
+    log && memlog("precond_Z_factored"; consume_pss_requested=consume_pss, pss_storage_reused=inplace)
     return FmmBorderedPreconditioner(fa, fz, PBS, PSB, collect(B), collect(S2))
 end
+
+# fz \ X in fz's own precision (a ComplexF32 factor of Z applied to ComplexF64 data would otherwise be
+# promoted, i.e. copied to ComplexF64, on every call); the result is ComplexF64 again.
+_border_ldiv(fz, X) = eltype(fz) === ComplexF64 ? fz \ X : ComplexF64.(fz \ convert(Array{eltype(fz)}, X))
 
 function Base.:\(P::FmmBorderedPreconditioner, r::AbstractVector)
     rB = r[P.B]; rS = r[P.S2]
     y = P.fa \ rB
-    xS = P.fz \ (rS - P.PSB * y)
+    xS = _border_ldiv(P.fz, rS - P.PSB * y)
     xB = y - P.fa \ (P.PBS * xS)
     out = similar(r, ComplexF64)
     out[P.B] = xB; out[P.S2] = xS
@@ -626,13 +669,13 @@ Base.size(S::FmmCoupledSolve, d::Integer) = size(S.rest, d)
 Base.size(S::FmmCoupledSolve) = size(S.rest)
 
 # rest[S, S] as a dense matrix, read straight from the CSC columns (no sparse intermediate of the block).
-function _dense_submatrix(A::SparseMatrixCSC{T}, S::AbstractVector{<:Integer}) where {T}
+function _dense_submatrix(A::SparseMatrixCSC{T}, S::AbstractVector{<:Integer}, ::Type{E}=T) where {T,E}
     m = length(S)
     where_ = zeros(Int, size(A, 1))
     for (i, r) in enumerate(S)
         where_[r] = i
     end
-    Z = zeros(T, m, m)
+    Z = zeros(E, m, m)
     rv = rowvals(A); nz = nonzeros(A)
     for (j, c) in enumerate(S)
         for p in nzrange(A, c)
@@ -644,7 +687,7 @@ function _dense_submatrix(A::SparseMatrixCSC{T}, S::AbstractVector{<:Integer}) w
 end
 
 function FmmCoupledSolve(op::FmmBurtonMillerOperator, rest::AbstractMatrix, B, Q, M, flux, motion_flux;
-        rtol::Float64=1e-8, maxiter::Int=500, memlog=nothing)
+        rtol::Float64=1e-8, maxiter::Int=500, memlog=nothing, border_type::Type=ComplexF64)
     n = size(rest, 1)
     B = collect(B); Q = collect(Q); M = collect(M)
     # No copy when the caller already hands a ComplexF64 CSC (the H-matrix hook does): `rest` is the
@@ -658,11 +701,15 @@ function FmmCoupledSolve(op::FmmBurtonMillerOperator, rest::AbstractMatrix, B, Q
     PBS = spzeros(ComplexF64, length(B), length(S2))
     isempty(Q) || (PBS[:, [pos[j] for j in Q]] = -(Rn * flux))
     isempty(M) || (PBS[:, [pos[j] for j in M]] = -(Rn * motion_flux))
-    PSB = rest[S2, B]; PSS = _dense_submatrix(rest, S2)
+    PSB = rest[S2, B]
+    # ComplexF64: dense copy formed and factored in place. ComplexF32: the preconditioner reads the sparse
+    # ComplexF64 block column by column and rounds only the finished Schur complement.
+    PSS = border_type === ComplexF64 ? _dense_submatrix(rest, S2) : rest[S2, S2]
     isnothing(memlog) || memlog("coupled_border_blocks_done"; B=length(B), S2=length(S2), Q=length(Q), M=length(M),
         PBS_nnz=_memlog_stored(PBS), PSB_nnz=_memlog_stored(PSB))
     # PSS is a fresh copy used only here: the preconditioner forms and factors Z in its storage.
-    precond = fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; consume_pss=true, memlog=memlog)
+    precond = fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; consume_pss=true, memlog=memlog,
+        factor_type=border_type)
     PSS = nothing
     # row norms of the near system (what the preconditioner sees)
     row_scale = zeros(n)

@@ -13,7 +13,7 @@ include(joinpath(JL_ROOT, "tests", "coupled_condensed_test_setup.jl"))
 include(joinpath(JL_ROOT, "src", "BeatEngineInterfaceRadiation.jl")); using .BeatEngineInterfaceRadiation
 include(joinpath(JL_ROOT, "src", "BeatEngineFmm.jl")); using .BeatEngineFmm
 include(joinpath(JL_ROOT, "hmatrix_dev", "hmat_engine_solver.jl"))
-using Test, SparseArrays
+using Test, SparseArrays, LinearAlgebra
 import JSON
 
 # Pointwise complex relative error over nonzero reference entries; exact reference zeros separately
@@ -456,6 +456,118 @@ with_baseline_cpu_coupled() do
             A = sprand(ComplexF64, 60, 60, 0.2)
             for S in ([3, 7, 1, 59, 20], collect(10:40), Int[])
                 @test BeatEngineFmm._dense_submatrix(A, S) == Matrix(A[S, S])
+            end
+        end
+        @testset "Float32 border block of the preconditioner (issue #47)" begin
+            nb, ns = 40, 30
+            An = sparse(10.0I, nb, nb) + sprand(ComplexF64, nb, nb, 0.1)
+            PBS = sprand(ComplexF64, nb, ns, 0.2); PSB = sprand(ComplexF64, ns, nb, 0.2)
+            PSS = Matrix(sparse(5.0I, ns, ns) + sprand(ComplexF64, ns, ns, 0.3))
+            B = collect(1:nb); S2 = collect(nb+1:nb+ns)
+            P64 = BeatEngineFmm.fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2)
+            P32 = BeatEngineFmm.fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; factor_type=ComplexF32)
+            @test eltype(P32.fz) == ComplexF32
+            # A sparse ComplexF64 PSS (what FmmCoupledSolve hands over for Float32) gives the same factor.
+            P32s = BeatEngineFmm.fmm_bordered_preconditioner(An, PBS, PSB, sparse(PSS), B, S2; factor_type=ComplexF32)
+            @test P32s.fz.factors == P32.fz.factors
+            # The element type of PSS no longer chooses the precision (PR #51 review).
+            @test eltype(BeatEngineFmm.fmm_bordered_preconditioner(An, PBS, PSB, ComplexF32.(PSS), B, S2).fz) == ComplexF64
+            @test_throws ArgumentError BeatEngineFmm.fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2;
+                                                                                  factor_type=ComplexF16)
+            r = randn(ComplexF64, nb + ns); R = randn(ComplexF64, nb + ns, 3)
+            @test norm(P32 \ r - P64 \ r) <= 1e-5 * norm(P64 \ r)
+            @test norm(_hmat_precond_ldiv(P32, R) - _hmat_precond_ldiv(P64, R)) <= 1e-5 * norm(_hmat_precond_ldiv(P64, R))
+            @test eltype(P32 \ r) == ComplexF64
+            withenv("BLAB_HMAT_BORDER_PRECISION" => "float32") do
+                @test hmat_border_type() == ComplexF32
+            end
+            withenv("BLAB_HMAT_BORDER_PRECISION" => nothing) do
+                @test hmat_border_type() == ComplexF64
+            end
+            withenv("BLAB_HMAT_BORDER_PRECISION" => "half") do
+                @test_throws ErrorException hmat_border_type()
+            end
+        end
+        @testset "factor precision explicit, Float32 rounding after the subtraction (PR #51 review)" begin
+            δ = 2.0^-26
+            I2 = sparse(ComplexF64(1)I, 2, 2)
+            # Case 1: ComplexF32 PSS, default precision. Z = [1 1; 1 1+δ] has determinant δ, exact in Float64.
+            P = BeatEngineFmm.fmm_bordered_preconditioner(I2, I2, sparse(ComplexF64[0 -1; -1 -δ]),
+                                                          ComplexF32.(Matrix(I2)), [1, 2], [3, 4])
+            @test eltype(P.fz) == ComplexF64
+            @test P \ ComplexF64[0, 0, 0, δ] == ComplexF64[1, -1, -1, 1]
+            # Case 2: Float32 factor; the Schur pivot (1 + δ) - 1 = δ is exact in Float32 when the difference
+            # is formed in Float64 first. Rounding PSS before the subtraction gave a zero pivot.
+            one1 = sparse(ComplexF64[1;;])
+            for factor_type in (ComplexF64, ComplexF32), pss in (ComplexF64[1 + δ;;], sparse(ComplexF64[1 + δ;;]))
+                Q = BeatEngineFmm.fmm_bordered_preconditioner(one1, one1, one1, copy(pss), [1], [2];
+                                                              factor_type=factor_type)
+                @test eltype(Q.fz) == factor_type
+                @test Q \ ComplexF64[0, δ] == ComplexF64[-1, 1]
+            end
+            # consume_pss with a Float32 factor leaves the ComplexF64 PSS untouched (no in-place reuse).
+            pss = ComplexF64[1 + δ;;]
+            BeatEngineFmm.fmm_bordered_preconditioner(one1, one1, one1, pss, [1], [2]; consume_pss=true,
+                                                      factor_type=ComplexF32)
+            @test pss == ComplexF64[1 + δ;;]
+            # Case 3 (PR #51 review on 3b2a2d1): dense ComplexF32 An, PBS, PSB, PSS, all exact in Float32.
+            # The Schur pivot (1 + 2u) - (1 + u)^2 = -2^-46 is lost when the near LU, the right-hand side or
+            # the Schur product stay in Float32 (SingularException); in Float64 it is exact.
+            u = 2.0^-23
+            a32 = ComplexF32[1;;]; b32 = ComplexF32[1 + u;;]; d32 = ComplexF32[1 + 2u;;]
+            # Exact solution for the right-hand side [0, -2^-46] (by hand: x2 = -2^-46 / pivot = 1,
+            # x1 = -(1 + u) x2). A pivoted LU of the full 2x2 matrix is not exact here.
+            ref = ComplexF64[-(1 + u), 1]
+            @test ComplexF64[1 1+u; 1+u 1+2u] * ref == ComplexF64[0, -2.0^-46]
+            for factor_type in (ComplexF64, ComplexF32), an in (a32, sparse(a32)), consume in (false, true)
+                Q = BeatEngineFmm.fmm_bordered_preconditioner(an, b32, copy(b32), copy(d32), [1], [2];
+                                                              factor_type=factor_type, consume_pss=consume)
+                @test eltype(Q.fz) == factor_type
+                @test Q \ ComplexF64[0, -2.0^-46] == ref
+            end
+            # ComplexF64 blocks are used as they are (no working copy).
+            a64 = sparse(ComplexF64[1;;]); b64 = ComplexF64[1 + u;;]
+            Q = BeatEngineFmm.fmm_bordered_preconditioner(a64, b64, b64, ComplexF64[1 + 2u;;], [1], [2])
+            @test Q.PBS === b64 && Q.PSB === b64
+        end
+        @testset "sparse wrappers stay sparse, in-place log reports the real reuse (PR #51 review on 1fb3b7d)" begin
+            # ChatGPT's case: adjoint/transpose of a sparse ComplexF32 diagonal block. Before the fix the working
+            # copy was a dense 48x48 matrix (2304 slots for 48 entries).
+            nb = 48
+            D = spdiagm(0 => [ComplexF32(1 + 0.25j, 1 - 0.125j) for j in 1:nb])
+            An = spdiagm(0 => [ComplexF64(2 + j / 8, 0.5) for j in 1:nb])
+            PSB = spdiagm(0 => [ComplexF64(0.5, 0.25j / nb) for j in 1:nb])
+            PSS = Matrix{ComplexF64}(spdiagm(0 => [ComplexF64(3 + j / 16, -0.75) for j in 1:nb]))
+            for (name, op) in (("adjoint", adjoint), ("transpose", transpose))
+                W = op(D)
+                Q = BeatEngineFmm.fmm_bordered_preconditioner(An, W, PSB, copy(PSS), 1:nb, nb+1:2nb)
+                @test Q.PBS isa SparseMatrixCSC{ComplexF64}
+                @test nnz(Q.PBS) == nb
+                @test Q.PBS == ComplexF64.(Matrix(W))          # conj/transpose kept, not just the pattern
+                # Whole solution against a separately factored dense ComplexF64 matrix of the same system.
+                M = [Matrix(An) ComplexF64.(Matrix(W)); Matrix(PSB) PSS]
+                r = M * ComplexF64.(collect(1:2nb) .+ 0.5im)
+                x = Q \ r
+                xref = lu(M) \ r
+                @test maximum(abs.(x .- xref) ./ abs.(xref)) < 1e-12
+            end
+            # ComplexF64 sparse wrappers are still used as they are.
+            W64 = adjoint(SparseMatrixCSC{ComplexF64}(D))
+            @test BeatEngineFmm.fmm_bordered_preconditioner(An, W64, PSB, copy(PSS), 1:nb, nb+1:2nb).PBS === W64
+            # Log: pss_storage_reused is true only where Z really shares PSS's storage.
+            one1 = sparse(ComplexF64[1;;])
+            for factor_type in (ComplexF64, ComplexF32), pss in (ComplexF64[3;;], sparse(ComplexF64[3;;]),
+                                                                  ComplexF32[3;;]), consume in (false, true)
+                seen = NamedTuple[]
+                logger = (phase; extra...) -> push!(seen, (; phase, extra...))
+                p0 = copy(pss)
+                BeatEngineFmm.fmm_bordered_preconditioner(one1, one1, one1, p0, [1], [2]; consume_pss=consume,
+                                                          factor_type=factor_type, memlog=logger)
+                rec = only(filter(x -> x.phase == "precond_Z_factored", seen))
+                expected = consume && factor_type === ComplexF64 && pss isa Matrix{ComplexF64}
+                @test rec.consume_pss_requested == consume
+                @test rec.pss_storage_reused == expected
+                @test (p0 != pss) == expected                  # PSS overwritten exactly when reused
             end
         end
         @testset "Float32 systems are rejected" begin

@@ -161,6 +161,23 @@ function hmat_release_memory!(mlog, phase::AbstractString; device::AbstractStrin
     return status
 end
 
+"""
+    hmat_border_type()
+
+Precision of the bordered preconditioner's dense |S2| x |S2| block Z (`BLAB_HMAT_BORDER_PRECISION`:
+`float64`, the default, or `float32`). Z is only the preconditioner: GMRES still works on the exact
+operator to `rtol`, so float32 can cost iterations, not accuracy; it halves the largest dense block.
+Measured on a real 20 kHz model (h245, |S2| = 16 506, issue #47): with float32 GMRES does not converge
+(scaled residuals > 1 after 300 iterations, the solve stops with FmmNotConvergedError); Z is too
+ill-conditioned for a ComplexF32 LU there. Experimental, keep float64.
+"""
+function hmat_border_type()
+    v = lowercase(get(ENV, "BLAB_HMAT_BORDER_PRECISION", "float64"))
+    v in ("float64", "f64") && return ComplexF64
+    v in ("float32", "f32") && return ComplexF32
+    error("BLAB_HMAT_BORDER_PRECISION must be float64 or float32 (got $(repr(v))).")
+end
+
 # `buffer`: the instance's record vector, or `nothing` (stderr line only). Call sites with costly extras
 # guard them with `hmat_memlog_enabled()` so nothing is evaluated while the log is off.
 # `device`/`device_pkg`: the instance's device (see `_hmat_device_memory`).
@@ -174,6 +191,12 @@ function hmat_memlog(buffer::Union{Nothing,AbstractVector}, phase::AbstractStrin
            julia_live_mb=mb(Base.gc_live_bytes()), maxrss_mb=mb(Sys.maxrss()),
            _hmat_device_memory(device, device_pkg)..., extra...)
     isnothing(buffer) || push!(buffer, rec)
+    # BLAB_HMAT_MEMLOG_FILE: every record also as one line in that file (warm-up included).
+    file = get(ENV, "BLAB_HMAT_MEMLOG_FILE", "")
+    isempty(file) || open(io -> println(io, "[hmat-mem] ", phase, " footprint=", rec.footprint_mb, "MB rss=",
+        rec.rss_mb, "MB julia_live=", rec.julia_live_mb, "MB device=", rec.device_backend, ":",
+        something(rec.device_allocated_mb, "n/a"), "MB ", isempty(extra) ? "" : string(NamedTuple(extra))),
+        file, "a")
     println(stderr, "[hmat-mem] ", phase, " footprint=", rec.footprint_mb, "MB rss=", rec.rss_mb,
             "MB julia_live=", rec.julia_live_mb, "MB device=", rec.device_backend, ":",
             something(rec.device_allocated_mb, rec.device_allocated_status),
@@ -316,7 +339,7 @@ end
 function _hmat_precond_ldiv(P, R::AbstractMatrix)
     rB = R[P.B, :]; rS = R[P.S2, :]
     Y = P.fa \ rB
-    XS = P.fz \ (rS .- P.PSB * Y)
+    XS = BeatEngineFmm._border_ldiv(P.fz, rS .- P.PSB * Y)
     XB = Y .- P.fa \ (P.PBS * XS)
     out = zeros(ComplexF64, size(R))
     out[P.B, :] = XB; out[P.S2, :] = XS
@@ -577,7 +600,7 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             o = nothing; g = nothing
             release!(mlog, "H_C")
             t_P = @elapsed base = FmmCoupledSolve(op, rest, B, Qr, Mr, flux, motion; rtol=rtol, maxiter=maxiter,
-                memlog=mlog)
+                memlog=mlog, border_type=hmat_border_type())
             isnothing(mlog) || mlog("preconditioner_done"; B=length(base.B), S2=length(base.precond.S2))
             build = (operator_s=t_op, build_A_s=t_A, build_C_s=t_C, preconditioner_s=t_P,
                      storage_A=hstorage(HA) / nB^2, storage_C=hstorage(HC) / (nB * length(cols)),
@@ -591,7 +614,9 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
                      # workspace not included; `nothing` if not available). None of these is a process
                      # peak: that is `memory_mb` of the benchmark run.
                      border_order=length(base.precond.S2), H_A_GB=16 * hstorage(HA) / 1e9,
-                     H_C_GB=16 * hstorage(HC) / 1e9, precond_dense_GB=16 * length(base.precond.S2)^2 / 1e9,
+                     H_C_GB=16 * hstorage(HC) / 1e9,
+                     precond_dense_GB=sizeof(eltype(base.precond.fz)) * length(base.precond.S2)^2 / 1e9,
+                     border_precision=string(eltype(base.precond.fz)),
                      rest_nnz=nnz(base.rest), rest_csc_GB=_hmat_csc_bytes(base.rest) / 1e9,
                      border_csc_GB=(_hmat_csc_bytes(base.precond.PBS) + _hmat_csc_bytes(base.precond.PSB)) / 1e9,
                      near_lu_GB=_hmat_umfpack_gb(base.precond.fa))
