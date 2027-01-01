@@ -545,7 +545,9 @@ one dense |S2| x |S2| block instead of three (PSS, its copy Z, and the copy `lu`
 never from `eltype(PSS)`. Z is always formed in ComplexF64: each column block
 `PSS[:, cols] - PSB * (A_n^-1 PBS[:, cols])` is subtracted in Float64 and only the finished block is
 rounded to `factor_type` (PR #51 review: rounding PSS before the subtraction can turn an exactly
-representable Schur pivot into zero). `PSS` may be dense or sparse; with `factor_type=ComplexF32` a sparse
+representable Schur pivot into zero). `An`, `PBS` and `PSB` of another element type are converted to
+ComplexF64 once before the factorization (a copy of that block; ComplexF64 blocks are not copied), so the
+near LU, the right-hand sides and the Schur product are all Float64. `PSS` may be dense or sparse; with `factor_type=ComplexF32` a sparse
 ComplexF64 `PSS` avoids any dense Float64 copy of the block.
 """
 struct FmmBorderedPreconditioner{FA,FZ,TBS,TSB}
@@ -561,6 +563,12 @@ end
 _memlog_stored(A::SparseArrays.AbstractSparseArray) = nnz(A)
 _memlog_stored(A::AbstractArray) = length(A)
 
+# ComplexF64 working copy of a coupling block, or the block itself when it already is ComplexF64.
+_to_work(A::AbstractArray{ComplexF64}) = A
+_to_work(A::SparseArrays.AbstractSparseMatrix{ComplexF64}) = A
+_to_work(A::SparseArrays.AbstractSparseMatrix) = SparseMatrixCSC{ComplexF64}(A)
+_to_work(A::AbstractArray) = convert(Array{ComplexF64}, A)
+
 function fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block::Int=256, consume_pss::Bool=false,
         memlog=nothing, factor_type::Type=ComplexF64)
     factor_type in (ComplexF64, ComplexF32) ||
@@ -569,6 +577,11 @@ function fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block::Int=256, c
     # Diagnostic arguments are evaluated only when a logger is given (dense and sparse inputs alike).
     log = !isnothing(memlog)
     log && memlog("precond_near_lu_start"; near_order=size(An, 1), near_nnz=_memlog_stored(An))
+    # Working precision is ComplexF64 for every input (PR #51 review on 3b2a2d1): An, PBS and PSB of
+    # another element type (e.g. dense ComplexF32 in a direct call) are converted once, before the
+    # factorization, the right-hand sides and the Schur product. ComplexF64 inputs are used as they are
+    # (no copy); the regular coupled path always passes ComplexF64 blocks.
+    An = _to_work(An); PBS = _to_work(PBS); PSB = _to_work(PSB)
     fa = lu(An)
     m = length(S2)
     log && memlog("precond_near_lu_done"; S2=m)
@@ -580,7 +593,7 @@ function fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block::Int=256, c
     log && memlog("precond_Z_allocated"; Z_eltype=string(eltype(Z)), Z_GB=sizeof(Z) / 1e9)
     for c0 in 1:block:m
         cols = c0:min(c0 + block - 1, m)
-        rhs = Matrix(PBS[:, cols])
+        rhs = Matrix{ComplexF64}(PBS[:, cols])
         if inplace
             iszero(rhs) || (Z[:, cols] .-= PSB * (fa \ rhs))
         else

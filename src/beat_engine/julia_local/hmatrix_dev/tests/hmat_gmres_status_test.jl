@@ -22,6 +22,18 @@ end
 
 true_residual(A, X, B, c) = norm(B[:, c] - A * X[:, c]) / norm(B[:, c])
 
+# Forward-error bound of one floating-point evaluation of the relative residual ||b - A x|| / ||b||:
+# |fl(b - A x) - (b - A x)| <= gamma_(n+1) (|b| + |A| |x|) componentwise (complex products: factor 2).
+# The solver's residual and `true_residual` are two such evaluations (block GEMM in the solver, GEMV
+# here; FMA or not depends on the platform kernel), so they may differ by twice this bound. With
+# A nearly singular and |x| ~ 1e10 the bound exceeds the residual itself (PR #51 review: 1.9073e-6 on
+# x86_64 vs 1.9154e-6 with FMA on aarch64 for maxiter=2), so a fixed relative tolerance is not a
+# property of the solver there.
+function residual_rounding(A, X, B, c)
+    n = size(A, 2); x = X[:, c]; b = B[:, c]
+    2 * 2 * (n + 1) * eps(Float64) * norm(abs.(b) .+ abs.(A) * abs.(x)) / norm(b)
+end
+
 @testset "batched GMRES: solved only from the explicit residual" begin
     # The reproduction from the review: Krylov space exhausted after 2 iterations (breakdown / estimate
     # below rtol) while the true residual was 1.9e-6 > 1e-9 and the column was reported solved.
@@ -32,7 +44,11 @@ true_residual(A, X, B, c) = norm(B[:, c] - A * X[:, c]) / norm(B[:, c])
         @test s[2].solved && s[2].iterations == 0 && iszero(X[:, 2])        # zero column
         for c in (1, 3)
             r = true_residual(A, X, B, c)
-            @test isapprox(s[c].residual, r; rtol=1e-6, atol=1e-13)
+            # Reported residual = true residual up to the rounding of evaluating it (see above).
+            @test abs(s[c].residual - r) <= max(1e-6 * r, 1e-13, residual_rounding(A, X, B, c))
+            # The status must also hold for the independently evaluated residual, so a wide rounding
+            # bound above cannot hide a column reported solved with a true residual above rtol.
+            @test !s[c].solved || r <= 1e-9
             @test s[c].iterations <= maxiter
             @test !s[c].solved || (isfinite(s[c].residual) && s[c].residual <= 1e-9)
         end

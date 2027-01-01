@@ -510,6 +510,25 @@ with_baseline_cpu_coupled() do
             BeatEngineFmm.fmm_bordered_preconditioner(one1, one1, one1, pss, [1], [2]; consume_pss=true,
                                                       factor_type=ComplexF32)
             @test pss == ComplexF64[1 + δ;;]
+            # Case 3 (PR #51 review on 3b2a2d1): dense ComplexF32 An, PBS, PSB, PSS, all exact in Float32.
+            # The Schur pivot (1 + 2u) - (1 + u)^2 = -2^-46 is lost when the near LU, the right-hand side or
+            # the Schur product stay in Float32 (SingularException); in Float64 it is exact.
+            u = 2.0^-23
+            a32 = ComplexF32[1;;]; b32 = ComplexF32[1 + u;;]; d32 = ComplexF32[1 + 2u;;]
+            # Exact solution for the right-hand side [0, -2^-46] (by hand: x2 = -2^-46 / pivot = 1,
+            # x1 = -(1 + u) x2). A pivoted LU of the full 2x2 matrix is not exact here.
+            ref = ComplexF64[-(1 + u), 1]
+            @test ComplexF64[1 1+u; 1+u 1+2u] * ref == ComplexF64[0, -2.0^-46]
+            for factor_type in (ComplexF64, ComplexF32), an in (a32, sparse(a32)), consume in (false, true)
+                Q = BeatEngineFmm.fmm_bordered_preconditioner(an, b32, copy(b32), copy(d32), [1], [2];
+                                                              factor_type=factor_type, consume_pss=consume)
+                @test eltype(Q.fz) == factor_type
+                @test Q \ ComplexF64[0, -2.0^-46] == ref
+            end
+            # ComplexF64 blocks are used as they are (no working copy).
+            a64 = sparse(ComplexF64[1;;]); b64 = ComplexF64[1 + u;;]
+            Q = BeatEngineFmm.fmm_bordered_preconditioner(a64, b64, b64, ComplexF64[1 + 2u;;], [1], [2])
+            @test Q.PBS === b64 && Q.PSB === b64
         end
         @testset "Float32 systems are rejected" begin
             hook = hmatrix_bem_solver()
