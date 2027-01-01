@@ -130,7 +130,8 @@ compressed at `tol * scale` (`scale` ~ ||diag(rs) Z diag(cs)||_F); the full matr
 """
 function blr_lu_panels(panel, m::Int, perm::Vector{Int}, ranges::Vector{UnitRange{Int}}, rs::Vector{Float64},
         cs::Vector{Float64}, scale::Float64; tol::Float64=1e-8, X::Union{Nothing,AbstractMatrix}=nothing,
-        eta::Float64=1.0)
+        eta::Float64=1.0, timings::Union{Nothing,Dict{String,Float64}}=nothing)
+    t_tiles = time()
     T = length(ranges)
     abstol = tol * scale
     tiles = Matrix{BLRTile}(undef, T, T)
@@ -158,6 +159,8 @@ function blr_lu_panels(panel, m::Int, perm::Vector{Int}, ranges::Vector{UnitRang
         end
         Pj = nothing
     end
+    isnothing(timings) || (timings["tiles_s"] = time() - t_tiles)
+    t_factor = time()
     # Low-rank updates are accumulated (U/V concatenated) and recompressed only when the accumulated rank
     # doubles or the tile enters a panel: fewer QR+SVD than recompressing after every Schur step.
     lastrank = [isnothing(tiles[i, j].dense) ? size(tiles[i, j].U, 2) : 0 for i in 1:T, j in 1:T]
@@ -232,6 +235,7 @@ function blr_lu_panels(panel, m::Int, perm::Vector{Int}, ranges::Vector{UnitRang
         end
     end
     BLAS.set_num_threads(nb)
+    isnothing(timings) || (timings["factor_s"] = time() - t_factor)
     return BLRLU(perm, ranges, tiles, piv, tol, scale, rs, cs)
 end
 
@@ -299,14 +303,21 @@ function border_blr(PSS, PSB, PBS, fa, X::AbstractMatrix; tile::Int=1024, tol::F
     m = size(PSS, 1)
     zmul(Y) = PSS * Y - PSB * (fa \ Matrix(PBS * Y))
     ztmul(Y) = transpose(PSS) * Y - transpose(PBS) * (transpose(fa) \ Matrix(transpose(PSB) * Y))
+    tm = Dict{String,Float64}()
+    t0 = time()
     G = randn(ComplexF64, m, probes)
     rn = vec(sqrt.(sum(abs2, zmul(G); dims=2) ./ probes))
     rs = [x > 0 ? 1 / x : 1.0 for x in rn]
     cn = vec(sqrt.(sum(abs2, ztmul(rs .* randn(ComplexF64, m, probes)); dims=2) ./ probes))
     cs = [x > 0 ? 1 / x : 1.0 for x in cn]
     scale = norm(rs .* zmul(cs .* G)) / sqrt(probes)
+    tm["scaling_s"] = time() - t0
     perm, ranges = blr_ordering(X, collect(1:m), tile)
-    panel(cols) = Matrix{ComplexF64}(PSS[:, cols]) - PSB * (fa \ Matrix(PBS[:, cols]))
-    F = blr_lu_panels(panel, m, perm, ranges, rs, cs, scale; tol=tol, X=X, eta=eta)
-    return BorderBLR(F, PSS, PSB, PBS, fa, refine)
+    tpanel = Ref(0.0)
+    panel(cols) = (t1 = time(); P = Matrix{ComplexF64}(PSS[:, cols]) - PSB * (fa \ Matrix(PBS[:, cols]));
+                   tpanel[] += time() - t1; P)
+    F = blr_lu_panels(panel, m, perm, ranges, rs, cs, scale; tol=tol, X=X, eta=eta, timings=tm)
+    tm["panels_s"] = tpanel[]
+    tm["compress_s"] = tm["tiles_s"] - tpanel[]
+    return BorderBLR(F, PSS, PSB, PBS, fa, refine), tm
 end

@@ -558,7 +558,8 @@ with_baseline_cpu_coupled() do
             fa = lu(An)
             Zd = Matrix(PSS) - PSB * (fa \ Matrix(PBS))
             X = reduce(hcat, P)
-            Bz = border_blr(PSS, PSB, PBS, fa, X; tile=64, tol=1e-10, refine=1)
+            Bz, tm = border_blr(PSS, PSB, PBS, fa, X; tile=64, tol=1e-10, refine=1)
+            @test all(haskey(tm, k) for k in ("scaling_s", "panels_s", "compress_s", "factor_s"))
             r = randn(ComplexF64, ns, 3)
             @test norm(Bz \ r - Zd \ r) <= 1e-8 * norm(Zd \ r)
             @test eltype(Bz) == ComplexF64 && blr_entries(Bz.F) <= ns^2
