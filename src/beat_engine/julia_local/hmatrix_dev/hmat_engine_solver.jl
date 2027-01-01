@@ -610,7 +610,7 @@ tolerance the factor's storage against dense, the factorization time and the rel
 ||Z x - b|| / ||b|| of its solve for `nrhs` random right-hand sides. Reads Z only; numbers only.
 """
 function hmat_z_blr_probe(Z::AbstractMatrix, S2, coordof::AbstractDict; tile::Int=512, tols=(1e-8, 1e-10),
-        nrhs::Int=4)
+        nrhs::Int=4, variants=((512, true, 1e-8), (1024, true, 1e-8), (1024, true, 1e-10), (2048, true, 1e-8)))
     m = length(S2)
     X = zeros(3, m); far = 0.0
     for (i, d) in enumerate(S2)
@@ -619,16 +619,27 @@ function hmat_z_blr_probe(Z::AbstractMatrix, S2, coordof::AbstractDict; tile::In
     for (i, d) in enumerate(S2)          # dofs without a position: far away, one tile of their own
         haskey(coordof, d) || (X[:, i] .= 10 * (far + 1))
     end
-    perm, ranges = blr_ordering(X, collect(1:m), tile)
     b = randn(ComplexF64, m, nrhs)
-    res = Dict{String,Any}("blr_tile" => tile, "blr_tiles" => length(ranges))
-    for tl in tols
-        t = @elapsed F = blr_lu(Z, perm, ranges; tol=tl)
-        x = F \ b
-        res["blr_GB_CF64_$(tl)"] = round(16 * blr_entries(F) / 1e9; digits=3)
-        res["blr_ratio_$(tl)"] = round(blr_entries(F) / m^2; digits=4)
-        res["blr_factor_s_$(tl)"] = round(t; digits=1)
-        res["blr_rel_residual_$(tl)"] = norm(Z * x - b) / norm(b)
+    res = Dict{String,Any}()
+    # Each variant (tile size, equilibration, tolerance): factor storage, time, relative residual of the
+    # solve, and after one step of iterative refinement with Z (a preconditioner only needs contraction).
+    for (tl_size, eq, tl) in variants
+        perm, ranges = blr_ordering(X, collect(1:m), tl_size)
+        t = @elapsed F = blr_lu(Z, perm, ranges; tol=tl, equilibrate=eq)
+        # Residuals raw and in row-equilibrated form (rows of Z can differ by many orders of magnitude;
+        # the equilibrated residual is the one comparable with the tolerance).
+        rsc = [1 / max(maximum(abs, @view Z[i, :]), floatmin()) for i in 1:m]
+        rres(x) = (norm(Z * x - b) / norm(b), norm(rsc .* (Z * x - b)) / norm(rsc .* b))
+        x = F \ b; r0, e0 = rres(x)
+        x .+= F \ (b - Z * x); r1, e1 = rres(x)
+        key = "blr_t$(tl_size)_$(eq ? "eq" : "raw")_$(tl)"
+        res[key * "_GB_CF64"] = round(16 * blr_entries(F) / 1e9; digits=3)
+        res[key * "_ratio"] = round(blr_entries(F) / m^2; digits=4)
+        res[key * "_factor_s"] = round(t; digits=1)
+        res[key * "_rel_residual"] = r0
+        res[key * "_rel_residual_refined"] = r1
+        res[key * "_eq_residual"] = e0
+        res[key * "_eq_residual_refined"] = e1
         F = nothing; GC.gc()
     end
     return res

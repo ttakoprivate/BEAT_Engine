@@ -496,8 +496,15 @@ with_baseline_cpu_coupled() do
                 @test norm(F \ b - x) <= 1e3 * tl * norm(x)
                 @test blr_entries(F) <= n^2
             end
-            r = hmat_z_blr_probe(Z, collect(1:n), Dict(i => P[i] for i in 1:n - 3); tile=96, nrhs=2)
-            @test r["blr_rel_residual_1.0e-10"] < 1e-7 && r["blr_ratio_1.0e-8"] <= 1
+            # Badly row-scaled copy: equilibration must keep the tile-pivoted LU accurate.
+            Dr = [10.0^(6 * sin(i)) for i in 1:n]
+            Zs = Dr .* Z; bs = Dr .* b
+            Fe = blr_lu(Zs, perm, ranges; tol=1e-10, equilibrate=true)
+            @test norm(Fe \ bs - x) <= 1e-6 * norm(x)
+            r = hmat_z_blr_probe(Zs, collect(1:n), Dict(i => P[i] for i in 1:n - 3); nrhs=2,
+                variants=((96, true, 1e-10), (96, false, 1e-8)))
+            @test r["blr_t96_eq_1.0e-10_eq_residual_refined"] < 1e-8
+            @test r["blr_t96_eq_1.0e-10_ratio"] <= 1 && haskey(r, "blr_t96_raw_1.0e-8_rel_residual")
         end
         @testset "Float32 border block of the preconditioner (issue #47)" begin
             nb, ns = 40, 30

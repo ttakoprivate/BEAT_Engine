@@ -25,6 +25,8 @@ struct BLRLU
     piv::Vector{Vector{Int}}           # pivots of the diagonal tiles (local)
     tol::Float64
     scale::Float64
+    rs::Vector{Float64}                # row scaling (equilibration), Z_eq = diag(rs) Z diag(cs)
+    cs::Vector{Float64}
 end
 
 # Truncated low-rank form of a dense block, or nothing when it does not pay off.
@@ -67,12 +69,33 @@ end
 
 Tile Z[perm, perm] by `ranges`, compress off-diagonal tiles at `tol * ||Z||_F` and factor. Reads Z only.
 """
-function blr_lu(Z::AbstractMatrix, perm::Vector{Int}, ranges::Vector{UnitRange{Int}}; tol::Float64=1e-8)
-    T = length(ranges)
-    scale = sqrt(sum(abs2, Z)); abstol = tol * scale
+function blr_lu(Z::AbstractMatrix, perm::Vector{Int}, ranges::Vector{UnitRange{Int}}; tol::Float64=1e-8,
+        equilibrate::Bool=false)
+    T = length(ranges); m = size(Z, 1)
+    # Optional row/column equilibration (max-norm): pivoting stays inside diagonal tiles, so rows of very
+    # different scale in one tile can make the tile LU unstable; scaling first is cheap and exact.
+    rs = ones(m); cs = ones(m)
+    if equilibrate
+        for i in 1:m
+            mx = maximum(abs, @view Z[i, :]); rs[i] = mx > 0 ? 1 / mx : 1.0
+        end
+        for j in 1:m
+            mx = 0.0
+            for i in 1:m
+                mx = max(mx, rs[i] * abs(Z[i, j]))
+            end
+            cs[j] = mx > 0 ? 1 / mx : 1.0
+        end
+    end
+    scale = 0.0
+    for j in 1:m, i in 1:m
+        scale += abs2(rs[i] * Z[i, j] * cs[j])
+    end
+    scale = sqrt(scale); abstol = tol * scale
     tiles = Matrix{BLRTile}(undef, T, T)
     for j in 1:T, i in 1:T
-        A = Matrix{ComplexF64}(Z[perm[ranges[i]], perm[ranges[j]]])
+        ri = perm[ranges[i]]; cj = perm[ranges[j]]
+        A = Matrix{ComplexF64}(Z[ri, cj]) .* rs[ri] .* transpose(cs[cj])
         if i == j
             tiles[i, j] = BLRTile(A)
         else
@@ -136,7 +159,7 @@ function blr_lu(Z::AbstractMatrix, perm::Vector{Int}, ranges::Vector{UnitRange{I
             end
         end
     end
-    return BLRLU(perm, ranges, tiles, piv, tol, scale)
+    return BLRLU(perm, ranges, tiles, piv, tol, scale, rs, cs)
 end
 
 blr_entries(F::BLRLU) = sum(tile_entries, F.tiles)
@@ -145,7 +168,7 @@ _tile_mul(t::BLRTile, x) = isnothing(t.dense) ? t.U * (t.V' * x) : t.dense * x
 
 function LinearAlgebra.ldiv!(F::BLRLU, B::AbstractVecOrMat)
     T = length(F.ranges)
-    Y = B[F.perm, :]
+    Y = (F.rs .* B)[F.perm, :]
     for k in 1:T                                  # forward: L y = P b
         rk = F.ranges[k]
         Y[rk, :] = Y[rk, :][F.piv[k], :]
@@ -162,6 +185,7 @@ function LinearAlgebra.ldiv!(F::BLRLU, B::AbstractVecOrMat)
         Y[rk, :] = UpperTriangular(F.tiles[k, k].dense) \ Y[rk, :]
     end
     B[F.perm, :] = Y
+    B .*= F.cs
     return B
 end
 Base.:\(F::BLRLU, B::AbstractVecOrMat) = ldiv!(F, Matrix{ComplexF64}(B isa AbstractVector ? reshape(B, :, 1) : B)) |>
