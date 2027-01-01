@@ -21,15 +21,15 @@
     22
   ],
   "lease": {
-    "holder": "work-MVPIEJQ2og-1798805082000",
-    "acquired_at": "2027-01-01T12:04:42.000Z",
-    "expires_at": "2027-01-01T15:38:24.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 128
   },
   "last_completed_run": {
-    "id": "work-FNjbArfFkR-1798801037000",
-    "started_at": "2027-01-01T10:57:17.000Z",
-    "completed_at": "2027-01-01T11:36:19.000Z",
+    "id": "work-MVPIEJQ2og-1798805082000",
+    "started_at": "2027-01-01T12:04:42.000Z",
+    "completed_at": "2027-01-01T14:09:10.000Z",
     "status": "reviewed",
     "source_commit": "36082313891884f642d35953e3d3c26793893e4a",
     "checked_heads": {
@@ -61,7 +61,7 @@
       "48": "0b31b71bfc14ec77800263ac73f219d30eb296fc",
       "49": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "50": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
-      "51": "1fb3b7da6d50cf53b8c5767f2990239ab1715c79",
+      "51": "5573f16805e82142de04ad791911c2fc91e73f9b",
       "52": "d5a2312a389a66a8c46d68878968c6737df39723",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "36082313891884f642d35953e3d3c26793893e4a",
@@ -77,7 +77,7 @@
       "claude/roadmap-28-12-decisions": "0b31b71bfc14ec77800263ac73f219d30eb296fc",
       "claude/hmat-memlog": "927ccd3b6cbca4eef19dc3233613061a761a9398",
       "claude/hmat-mem-fix1": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
-      "claude/hmat-mem-fix2": "1fb3b7da6d50cf53b8c5767f2990239ab1715c79",
+      "claude/hmat-mem-fix2": "5573f16805e82142de04ad791911c2fc91e73f9b",
       "claude/hmat-mem-fix3": "d5a2312a389a66a8c46d68878968c6737df39723",
       "claude/hmat-z-probe": "fe1998a883522b5586ad3dcb16a4b91e76483317"
     },
@@ -85,12 +85,12 @@
     "tests_rerun": true,
     "actions": [
       {
-        "issue": 47,
-        "commit": "fe1998a883522b5586ad3dcb16a4b91e76483317",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/issues/47#issuecomment-8280106444"
+        "pr": 51,
+        "commit": "5573f16805e82142de04ad791911c2fc91e73f9b",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/51#pullrequestreview-6583800832"
       }
     ],
-    "evidence": "Reviewed fe1998a. Equilibration fixes the earlier 1024 error. Legacy probe keywords ignored; failed tile prevents a successful later variant. Reproduced single-step decrease followed by repeated divergence. Synthetic right-preconditioned GMRES estimated convergence but explicit and 256-bit residual checks exceed target. CPU hook 242/242, detailed independent reference and excitation-level results in Issue 47.",
+    "evidence": "Approved the sparse wrapper and PSS reuse fixes on 5573f16. Unmodified new test: 17 pass, 2 fail, 26 errors on old code; 45/45 at head. Near-block wrapper diagnostic reports 2304 instead of 48 stored entries; solver remains sparse. CPU reference 4394/4394, hooks 302/302 for each precision, GMRES 70/70. Detailed per-excitation errors in review.",
     "pending": [
       "Issue 12 awaits owner VACS sample.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
@@ -101,7 +101,7 @@
       "PR45 and PR46 merged by owner.",
       "PR49 merged by owner at 70da8ec.",
       "PR50 merged by owner at 33e1d9c; real model qualification remains on PR42.",
-      "PR51: complex cancellation fixed; preserve sparse adjoint/transpose inputs and report actual PSS reuse. Strict replay and real hardware remain open.",
+      "PR51: reviewed and approved both fixes. Near-block wrapper count overreports storage. Strict replay target, red Ubuntu/Windows CI and real Metal/CUDA model qualification remain open.",
       "PR52: legacy logger reporting verified. Mac model memory and CI/hardware qualification remain open.",
       "Issue 47: isolate failed BLR variants, handle legacy keywords, report residuals by excitation and check outer GMRES explicitly. Real Mac/CUDA qualification pending."
     ],
