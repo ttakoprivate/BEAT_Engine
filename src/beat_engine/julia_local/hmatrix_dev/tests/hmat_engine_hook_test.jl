@@ -483,6 +483,22 @@ with_baseline_cpu_coupled() do
                 @test rc["probed_share_of_admissible"] == 1.0
             end
         end
+        @testset "block low-rank LU of Z (issue #47)" begin
+            n = 700
+            P = [[cos(2pi * i / n), sin(2pi * i / n), 0.1 * i / n] for i in 1:n]
+            Z = [i == j ? 3.0 + 0im : exp(im * 4 * norm(P[i] - P[j])) / (20 * norm(P[i] - P[j])) for i in 1:n, j in 1:n]
+            X = reduce(hcat, P)
+            perm, ranges = blr_ordering(X, collect(1:n), 96)
+            @test sort(perm) == 1:n && length(ranges) > 3
+            b = randn(ComplexF64, n, 2); x = lu(Z) \ b
+            for tl in (1e-6, 1e-10)
+                F = blr_lu(Z, perm, ranges; tol=tl)
+                @test norm(F \ b - x) <= 1e3 * tl * norm(x)
+                @test blr_entries(F) <= n^2
+            end
+            r = hmat_z_blr_probe(Z, collect(1:n), Dict(i => P[i] for i in 1:n - 3); tile=96, nrhs=2)
+            @test r["blr_rel_residual_1.0e-10"] < 1e-7 && r["blr_ratio_1.0e-8"] <= 1
+        end
         @testset "Float32 border block of the preconditioner (issue #47)" begin
             nb, ns = 40, 30
             An = sparse(10.0I, nb, nb) + sprand(ComplexF64, nb, nb, 0.1)

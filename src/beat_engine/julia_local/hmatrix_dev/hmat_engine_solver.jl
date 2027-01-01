@@ -15,6 +15,7 @@ isdefined(@__MODULE__, :BC) || (const BC = BeatEngineCore)  # alias used by hmat
 isdefined(@__MODULE__, :HMat) || include(joinpath(@__DIR__, "hmat_core.jl"))
 isdefined(@__MODULE__, :FastOracle) || include(joinpath(@__DIR__, "hmat_fast.jl"))
 isdefined(@__MODULE__, :KAGeom) || include(joinpath(@__DIR__, "hmat_ka.jl"))
+isdefined(@__MODULE__, :BLRLU) || include(joinpath(@__DIR__, "hmat_blr.jl"))
 isdefined(@__MODULE__, :hbuild_c_gpu) || include(joinpath(@__DIR__, "hmat_c.jl"))
 
 
@@ -601,6 +602,38 @@ function hmat_z_probe(Z::AbstractMatrix, S2, coordof::AbstractDict; leaf::Int=64
     end
     return res
 end
+"""
+    hmat_z_blr_probe(Z, S2, coordof; tile=512, tols=(1e-8, 1e-10), nrhs=4)
+
+Block low-rank LU of Z (hmat_blr.jl) as a feasibility probe (`BLAB_HMAT_Z_BLR_PROBE=1`, issue #47): per
+tolerance the factor's storage against dense, the factorization time and the relative residual
+||Z x - b|| / ||b|| of its solve for `nrhs` random right-hand sides. Reads Z only; numbers only.
+"""
+function hmat_z_blr_probe(Z::AbstractMatrix, S2, coordof::AbstractDict; tile::Int=512, tols=(1e-8, 1e-10),
+        nrhs::Int=4)
+    m = length(S2)
+    X = zeros(3, m); far = 0.0
+    for (i, d) in enumerate(S2)
+        haskey(coordof, d) && (X[:, i] .= coordof[d]; far = max(far, maximum(abs, coordof[d])))
+    end
+    for (i, d) in enumerate(S2)          # dofs without a position: far away, one tile of their own
+        haskey(coordof, d) || (X[:, i] .= 10 * (far + 1))
+    end
+    perm, ranges = blr_ordering(X, collect(1:m), tile)
+    b = randn(ComplexF64, m, nrhs)
+    res = Dict{String,Any}("blr_tile" => tile, "blr_tiles" => length(ranges))
+    for tl in tols
+        t = @elapsed F = blr_lu(Z, perm, ranges; tol=tl)
+        x = F \ b
+        res["blr_GB_CF64_$(tl)"] = round(16 * blr_entries(F) / 1e9; digits=3)
+        res["blr_ratio_$(tl)"] = round(blr_entries(F) / m^2; digits=4)
+        res["blr_factor_s_$(tl)"] = round(t; digits=1)
+        res["blr_rel_residual_$(tl)"] = norm(Z * x - b) / norm(b)
+        F = nothing; GC.gc()
+    end
+    return res
+end
+
 hmat_z_probe_enabled() = get(ENV, "BLAB_HMAT_Z_PROBE", "0") in ("1", "true", "yes")
 const HMAT_Z_PROBE = Dict{String,Any}[]
 
@@ -762,6 +795,8 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
                 end
                 zprobe = (Z, S2) -> begin
                     r = hmat_z_probe(Z, S2, coordof; leaf=leaf, eta=eta)
+                    get(ENV, "BLAB_HMAT_Z_BLR_PROBE", "0") in ("1", "true", "yes") &&
+                        merge!(r, hmat_z_blr_probe(Z, S2, coordof))
                     push!(HMAT_Z_PROBE, r)
                     isnothing(mlog) || mlog("z_probe"; (Symbol(k) => v for (k, v) in r)...)
                     println(stderr, "[hmat-zprobe] ", r)
