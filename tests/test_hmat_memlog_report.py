@@ -134,3 +134,28 @@ def test_release_status_is_reported(tmp_path):
     assert "gc=full pool_reclaim=failed: boom" in _row(out, "released_after_H_C")
     assert "gc=off pool_reclaim=off" in _row(out, "released_after_preconditioner")
     assert "query/action failed: pool_reclaim=failed: boom" in out
+
+
+def test_older_logger_device_status_is_read(tmp_path):
+    # PR #52 review on d8ce1ae: the 2bd6218 logger wrote `device_status` and the placeholder
+    # device_allocated_mb=0.0 for the CPU path, a missing package and a failed query. Only a real
+    # measurement ("ok") may print 0.
+    memlog = [
+        _rec("old_cpu", 1.0, 100.0, device_allocated_mb=0.0, device_status="not_applicable"),
+        _rec("old_unavailable", 2.0, 100.0, device_allocated_mb=0.0, device_status="unavailable"),
+        _rec("old_failed", 3.0, 100.0, device_allocated_mb=0.0, device_status="failed: forced"),
+        _rec("old_zero", 4.0, 100.0, device_allocated_mb=0.0, device_status="ok"),
+        _rec("old_measured", 5.0, 100.0, device_allocated_mb=12.0, device_status="ok"),
+    ]
+    out = _report(tmp_path, memlog)
+    used = {
+        p: _row(out, p).split()[-3] for p in ("old_cpu", "old_unavailable", "old_failed", "old_zero", "old_measured")
+    }
+    assert used == {
+        "old_cpu": "n/a",
+        "old_unavailable": "unavail",
+        "old_failed": "failed",
+        "old_zero": "0",
+        "old_measured": "12",
+    }
+    assert "query/action failed: device_status=failed: forced" in out

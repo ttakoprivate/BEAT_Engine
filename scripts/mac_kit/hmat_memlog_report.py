@@ -65,11 +65,16 @@ def cell(value, width, fmt=".0f"):
 
 def device_cell(r, kind, width=8):
     """Device counter: the number when measured; 'absent' for a record without the key (older commit),
-    'n/a' for the CPU path, 'unavail' / 'failed' when the query gave no value. Never 0 for a missing value."""
+    'n/a' for the CPU path, 'unavail' / 'failed' when the query gave no value. Never 0 for a missing value.
+    Records of the 2bd6218 logger carry only `device_status` (allocated counter); it is read the same way."""
     key = f"device_{kind}_mb"
     if key not in r:
         return f"{'absent':>{width}s}"
     status = r.get(f"device_{kind}_status")
+    if status is None and kind == "allocated":
+        # Logger of 2bd6218 (PR #52 review on d8ce1ae): one `device_status` for the allocated counter and
+        # the placeholder device_allocated_mb=0.0 whenever the query gave no value; the status decides.
+        status = r.get("device_status")
     value = r.get(key)
     if value is not None and status in (None, "ok"):
         return f"{value:{width}.0f}"
@@ -125,7 +130,7 @@ def print_table(title, records):
         {
             f"{k}={r[k]}"
             for r in records
-            for k in ("device_allocated_status", "device_reserved_status", "pool_reclaim")
+            for k in ("device_allocated_status", "device_reserved_status", "device_status", "pool_reclaim")
             if isinstance(r.get(k), str) and r[k].startswith("failed")
         }
     )
