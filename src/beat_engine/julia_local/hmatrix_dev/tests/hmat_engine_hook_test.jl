@@ -346,11 +346,11 @@ with_baseline_cpu_coupled() do
             seen = NamedTuple[]
             logger = (phase; extra...) -> push!(seen, (; phase, extra...))
             withenv("BLAB_HMAT_RELEASE" => nothing) do
-                @test hmat_release_memory!(logger, "H_A") == (gc="full", pool_reclaim="not_applicable")
+                @test hmat_release_memory!(logger, "H_A") == (gc="full", sync="not_applicable", pool_reclaim="not_applicable", release_ok=true)
             end
             withenv("BLAB_HMAT_RELEASE" => "0") do
-                @test hmat_release_memory!(logger, "H_C") == (gc="off", pool_reclaim="off")
-                @test hmat_release_memory!(nothing, "H_C") == (gc="off", pool_reclaim="off")  # log off: no record
+                @test hmat_release_memory!(logger, "H_C") == (gc="off", sync="off", pool_reclaim="off", release_ok=true)
+                @test hmat_release_memory!(nothing, "H_C") == (gc="off", sync="off", pool_reclaim="off", release_ok=true)  # log off: no record
             end
             @test [(x.phase, x.gc, x.pool_reclaim) for x in seen] ==
                   [("released_after_H_A", "full", "not_applicable"), ("released_after_H_C", "off", "off")]
@@ -382,9 +382,11 @@ with_baseline_cpu_coupled() do
             m = _hmat_device_memory("metal", nothing)    # GPU device without its package: unavailable, not 0
             @test m.device_backend == "metal" && m.device_allocated_mb === nothing && m.device_allocated_status == "unavailable"
             withenv("BLAB_HMAT_RELEASE" => nothing) do
-                @test hmat_release_memory!(nothing, "H_A"; device="cpu", pkg=fake) == (gc="full", pool_reclaim="not_applicable")
+                @test hmat_release_memory!(nothing, "H_A"; device="cpu", pkg=fake) ==
+                      (gc="full", sync="not_applicable", pool_reclaim="not_applicable", release_ok=true)
                 @test fake.reclaims[] == 0
-                @test hmat_release_memory!(nothing, "H_A"; device="cuda", pkg=fake) == (gc="full", pool_reclaim="done")
+                @test hmat_release_memory!(nothing, "H_A"; device="cuda", pkg=fake) ==
+                      (gc="full", sync="not_supported", pool_reclaim="done", release_ok=true)  # no synchronize in the stand-in
                 @test fake.reclaims[] == 1
             end
             # Whole hook on the 700 Hz fixture with the log on: the CPU instance never queries or reclaims
@@ -405,13 +407,14 @@ with_baseline_cpu_coupled() do
             @test all(r -> r.device_backend == "cpu" && r.device_allocated_mb === nothing && r.device_reserved_mb === nothing &&
                            r.device_allocated_status == "not_applicable" && r.device_reserved_status == "not_applicable", buf)
             released = [r for r in buf if startswith(r.phase, "released_after_")]
-            @test [r.phase for r in released] == ["released_after_H_A", "released_after_H_C", "released_after_preconditioner"]
-            @test all(r -> r.pool_reclaim == "not_applicable", released)
+            @test [r.phase for r in released] == ["released_after_previous_frequency", "released_after_H_A", "released_after_H_C",
+                                                  "released_after_preconditioner"]
+            @test all(r -> r.pool_reclaim == "not_applicable" && r.sync == "not_applicable" && r.release_ok, released)
             @test calls == 0
             buf, calls = records_of("cuda")
             @test all(r -> r.device_backend == "cuda" && r.device_allocated_mb == 2.0 && r.device_reserved_mb == 9.0, buf)
             @test all(r -> r.pool_reclaim == "done", [r for r in buf if startswith(r.phase, "released_after_")])
-            @test calls == 3
+            @test calls == 4
         end
         @testset "bordered preconditioner keeps dense inputs, with and without the log (PR #49 review)" begin
             # ChatGPT's case: dense 1x1 blocks, Schur value 2 - 1 * (1/2) * 1 = 1.5.
@@ -446,7 +449,7 @@ with_baseline_cpu_coupled() do
             end
             # The aborted instance keeps only its latest frequency, every record tagged with it.
             d = withenv(() -> first_solver.diagnostics(), "BLAB_HMAT_MEMLOG" => "1", "BLAB_HMAT_MEMLOG_GC" => nothing)
-            @test [r["phase"] for r in d["memlog"]] == ["frequency_start", "frequency_diagnostics"]
+            @test [r["phase"] for r in d["memlog"]] == ["released_after_previous_frequency", "frequency_start", "frequency_diagnostics"]
             @test all(r -> r["k"] == 50.0, d["memlog"])
             withenv("BLAB_HMAT_MEMLOG" => nothing) do
                 @test first_solver.diagnostics() === nothing   # handed out once, then forgotten

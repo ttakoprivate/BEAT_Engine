@@ -6,12 +6,20 @@
 # a bemelegítésé (2 × ugyanaz a frekvencia) a warmup_memory.solver_memlog alá; a táblázat: hmat_memlog_report.py.
 # A worker naplója ([hmat-mem] sorok) egy félbeszakadt megoldás fázisait is mutatja.
 # Kimenet: _beat_kit/results/<dátum>-hmat-memlog/. Kapcsolók: MODELS="h245" (h170: órákig fut, swap),
-# F=20000, METAL_TOL (alap 1e-5), VARIANTS="plain gc" (gc: teljes GC minden feljegyzés előtt, csak diagnózis;
-# f32: a peremblokk Z Float32-ben, BLAB_HMAT_BORDER_PRECISION=float32). A bemelegítés feljegyzései is
+# F=20000, METAL_TOL (alap 1e-5; MINDEN változat ezt kapja BLAB_HMATRIX_TOL-ként, a cpu is, így a Metal–CPU
+# összevetésben azonos a tolerancia; a bejegyzések pontossága eltér: Metal Float32, CPU Float64 kernel),
+# VARIANTS="plain gc" (csak plain|gc|f32|cpu, más értékkel a szkript az első futás előtt leáll) (gc: teljes GC minden feljegyzés előtt, csak diagnózis;
+# f32: a peremblokk Z Float32-ben, BLAB_HMAT_BORDER_PRECISION=float32; cpu: H(A)/H(C) a CPU-n épül,
+# BLAB_HMATRIX_DEVICE=cpu, lassabb). A bemelegítés feljegyzései is
 # bekerülnek: <futás>.memlog.txt (BLAB_HMAT_MEMLOG_FILE).
 # A modellek adatai (kérés, háló, eredmények) csak ezen a gépen maradnak.
 source "$(dirname "$0")/_common.sh"
 MODELS="${MODELS:-h245}"; F="${F:-20000}"; VARIANTS="${VARIANTS:-plain gc}"
+# Közös tolerancia minden változatnak (a megoldó alapértéke eszközönként más: Metal 1e-5, CPU 1e-6).
+TOL="${METAL_TOL:-1e-5}"
+for V in $VARIANTS; do
+  case "$V" in plain|gc|f32|cpu) ;; *) die "ismeretlen változat: '$V' (plain|gc|f32|cpu)";; esac
+done
 FAILED=0
 BRANCH="${BRANCH:-claude/hmat-memlog}"
 B="$FORK/BEAT_Engine"
@@ -20,7 +28,7 @@ git -C "$B" fetch https://github.com/ttakoprivate/BEAT_Engine.git "$BRANCH" || d
 rm -rf "$WT"; git -C "$B" worktree prune; git -C "$B" worktree add --detach "$WT" FETCH_HEAD || die "worktree"
 SHA=$(git -C "$WT" rev-parse --short HEAD)
 RES="$KIT/results/$(date +%Y%m%d-%H%M)-hmat-memlog"; mkdir -p "$RES"; cd "$RES"
-echo "commit $SHA" | tee meta.txt
+echo "commit $SHA tol $TOL variants $VARIANTS" | tee meta.txt
 [ -d "$KIT/fmm/env" ] || die "hiányzik a H-mátrix csomagkörnyezet: $KIT/fmm/env"
 CORES=$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || sysctl -n hw.physicalcpu)
 export PATH="$(dirname "$JULIA"):$PATH"
@@ -36,13 +44,14 @@ for M in $MODELS; do
   for V in $VARIANTS; do
     GCV=0; [ "$V" = gc ] && GCV=1
     BP=float64; [ "$V" = f32 ] && BP=float32
+    HDEV=metal; [ "$V" = cpu ] && HDEV=cpu
     OUT="$RES/memlog_${V}_${M}_${F}"
     echo "--- $V $M $F Hz $(date +%H:%M)"
-    env BLAB_COUPLED_BEM_SOLVER=hmatrix BLAB_HMATRIX_DEVICE=metal ${METAL_TOL:+BLAB_HMATRIX_TOL=$METAL_TOL} \
+    env BLAB_COUPLED_BEM_SOLVER=hmatrix BLAB_HMATRIX_DEVICE=$HDEV BLAB_HMATRIX_TOL="$TOL" \
       BLAB_HMAT_MEMLOG=1 BLAB_HMAT_MEMLOG_GC=$GCV BLAB_HMAT_BORDER_PRECISION=$BP \
       BLAB_HMAT_MEMLOG_FILE="$OUT.memlog.txt" JULIA_LOAD_PATH="@:$KIT/fmm/env:@stdlib" \
       "${PY[@]}" "$WT/scripts/benchmark_worker.py" --request "$RES/${M}_request.json" --backend cpu \
-      --precision float64 --frequencies "$F" --threads "$CORES" --label "hmat-memlog $V $M" \
+      --precision float64 --frequencies "$F" --threads "$CORES" --label "hmat-memlog $V $HDEV tol=$TOL $M" \
       --out "$OUT.json" >"$OUT.log" 2>&1 || { echo "HIBA $V $M (lásd log)"; FAILED=1; }
     tail -1 "$OUT.log"
     [ -f "$OUT.json" ] && "${PY[@]}" "$WT/scripts/mac_kit/hmat_memlog_report.py" "$OUT.json" --log "$OUT.memlog.txt" \

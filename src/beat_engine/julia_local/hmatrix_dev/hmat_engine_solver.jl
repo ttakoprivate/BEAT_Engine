@@ -124,38 +124,51 @@ function _hmat_device_memory(device::AbstractString="cpu", pkg=_hmat_device_pkg(
     end
 end
 
-# Pool reclaim of the device in use: "done", "not_supported" (the package has no `reclaim`, e.g.
-# Metal.jl 1.11.1), "failed: <error>", or "not_applicable" on the CPU path.
-function _hmat_pool_reclaim!(pkg)
+# One optional function of the instance's device package for the release (`:reclaim`, `:synchronize`):
+# "done", "not_supported" (the package has no such function, e.g. `reclaim` in Metal.jl 1.11.1),
+# "failed: <error>" (a driver error), or "not_applicable" without a package. Latest world: the package
+# may be loaded after this file.
+function _hmat_device_call!(pkg, name::Symbol)
     isnothing(pkg) && return "not_applicable"
-    isdefined(pkg, :reclaim) || return "not_supported"
+    isdefined(pkg, name) || return "not_supported"
     try
-        Base.invokelatest(getfield(pkg, :reclaim))   # latest world: the package may be loaded after this file
+        Base.invokelatest(getfield(pkg, name))
         return "done"
     catch err
         return "failed: " * _hmat_short_error(err)
     end
 end
+_hmat_pool_reclaim!(pkg) = _hmat_device_call!(pkg, :reclaim)
 
 """
     hmat_release_memory!(mlog, phase; device="cpu", pkg=_hmat_device_pkg(device))
 
 Return the garbage of a build phase now instead of at some later collection: a full GC (it also runs
 the finalizers of dead device arrays and UMFPACK factors, whose memory Julia's heap does not count, so
-its own heuristics would wait too long) and, on a GPU device, the driver pool's reclaim. The pool is
-that of the instance's `device`; on `device="cpu"` no pool is touched, whatever package is loaded. Switch off with
-`BLAB_HMAT_RELEASE=0`; it moves memory only, never a result. The record `released_after_<phase>` (with
-the log on) states what ran: `gc` = "full" or "off", `pool_reclaim` = "done", "not_supported",
-"failed: ...", "not_applicable" (CPU) or "off". Returns that pair.
+its own heuristics would wait too long) and, on a GPU device, a wait for the device queue before the GC
+and the driver pool's reclaim after it. Queue and pool are those of the instance's `device`; on
+`device="cpu"` no device is touched, whatever package is loaded. Switch off with `BLAB_HMAT_RELEASE=0`;
+it moves memory only, never a result. The record `released_after_<phase>` (with the log on) states what
+ran: `gc` = "full" or "off"; `sync` and `pool_reclaim` = "done", "not_supported" (the package lacks the
+optional function, e.g. `reclaim` in Metal.jl 1.11.1), "failed: ...", "not_applicable" (CPU) or "off";
+`release_ok` is `false` when either failed, so a phase whose queue wait failed is never read as "queue
+drained" (PR #52 review). A failure is also reported as a warning; the solve goes on. Returns that tuple.
 """
 function hmat_release_memory!(mlog, phase::AbstractString; device::AbstractString="cpu",
                               pkg=_hmat_device_pkg(device))
     if get(ENV, "BLAB_HMAT_RELEASE", "1") in ("0", "false", "no")
-        status = (gc="off", pool_reclaim="off")
+        status = (gc="off", sync="off", pool_reclaim="off", release_ok=true)
     else
+        gpu = _hmat_device_backend(device) != "cpu"
+        # Finish this instance's device queue first: pending command buffers keep the host arrays of their
+        # kernel arguments rooted, so a GC before the queue drains could not free them (issue #47).
+        sync = gpu ? _hmat_device_call!(pkg, :synchronize) : "not_applicable"
         GC.gc(true)
-        status = (gc="full", pool_reclaim=_hmat_device_backend(device) == "cpu" ? "not_applicable" :
-                                          _hmat_pool_reclaim!(pkg))
+        GC.gc(true)                          # finalizers released by the first pass free their memory
+        reclaim = gpu ? _hmat_pool_reclaim!(pkg) : "not_applicable"
+        ok = !startswith(sync, "failed") && !startswith(reclaim, "failed")
+        ok || @warn "H-matrix memory release after $phase on $device: sync $sync, pool reclaim $reclaim"
+        status = (gc="full", sync=sync, pool_reclaim=reclaim, release_ok=ok)
     end
     isnothing(mlog) || mlog("released_after_" * phase; status...)
     return status
@@ -500,6 +513,19 @@ function Base.:\(S::HMatCoupledSolve, rhs::AbstractVecOrMat)
     return rhs isa AbstractVector ? vec(X) : X
 end
 
+# H(A) of one frequency: oracle, device geometry, cluster tree and the build (see the call site).
+function _hmat_build_A(bem, p1, dp0, k, rule, op, symmetry, entry_type, todev, leaf, eta, tol)
+    o = FastOracle(bem, p1, dp0, k, rule, op, symmetry)
+    g = ka_geom(o, entry_type, todev)
+    nB = length(bem.vertices)
+    X = reduce(hcat, bem.vertices); root = hcluster(X, collect(1:nB), leaf)
+    transforms = BeatEngineCore.symmetry_image_transforms(BeatEngineCore.normalized_symmetry_mode(symmetry))
+    imgV = [[BeatEngineCore.reflect_point(t, v) for v in bem.vertices] for t in transforms]
+    admA = _hmat_admissible(imgV, 0.0)
+    t_A = @elapsed (HA, _, _) = hbuild_gpu(o, g, todev, root, (a, b) -> admA(a, b, eta), tol, nB)
+    return o, g, root, transforms, HA, t_A
+end
+
 """
     hmatrix_bem_solver(; tol=1e-6, eta=1.0, leaf=48, rtol=1e-9, maxiter=300, entry_type=Float64,
                        todev=identity, device="cpu", batch=8, solves=nothing)
@@ -537,20 +563,45 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
         isnothing(memlog_buffer) || empty!(memlog_buffer)
         mlog = hmat_memlog_enabled() ? ((phase; extra...) -> hmat_memlog(memlog_buffer, phase; device=dev, device_pkg=device_pkg, k=k, extra...)) :
             nothing
+        # The previous frequency's system was released by the driver, but its garbage is still on the
+        # heap (Julia live 12.5 GB at the next frequency_start in the warm-up, issue #47): collect it
+        # before this frequency's builds instead of stacking the new allocations on top of it.
+        released = release!(mlog, "previous_frequency")
+        # Baseline of the size balance below: the live Julia heap after a full GC, before this frequency's
+        # builds (with BLAB_HMAT_RELEASE=0 the GC runs here, only while the log is on).
+        baseline_live = if !isnothing(mlog)
+            released.gc == "full" || GC.gc(true)
+            Base.gc_live_bytes()
+        else
+            0
+        end
         isnothing(mlog) || mlog("frequency_start"; bem_vertices=length(bem.vertices))
         t_op = @elapsed op = fmm_burton_miller_operator(bem, p1, dp0, k, rule;
             identity_p1_p1=prepared.identity_p1_p1, identity_p1_dp0=prepared.identity_p1_dp0,
             singular_order=context.singular_order, symmetry_mode=symmetry, eps=1e-10)
         isnothing(mlog) || mlog("operator_done")
-        o = FastOracle(bem, p1, dp0, k, rule, op, symmetry)
-        g = ka_geom(o, entry_type, todev)
         nB = length(bem.vertices)
-        X = reduce(hcat, bem.vertices); root = hcluster(X, collect(1:nB), leaf)
-        transforms = BeatEngineCore.symmetry_image_transforms(BeatEngineCore.normalized_symmetry_mode(symmetry))
-        imgV = [[BeatEngineCore.reflect_point(t, v) for v in bem.vertices] for t in transforms]
-        admA = _hmat_admissible(imgV, 0.0)
-        t_A = @elapsed (HA, _, _) = hbuild_gpu(o, g, todev, root, (a, b) -> admA(a, b, eta), tol, nB)
+        # The build runs in its own function, so its temporaries that nothing else references are garbage
+        # once it returns (issue #47: built inline, the Metal build kept ~7 GB more live heap than the CPU
+        # build until the hook returned). The data it returns (oracle, geometry, cluster tree, transforms,
+        # H(A)) stay reachable for H(C) and the solves. It also ends one shared variable: inline, the
+        # coordinate matrix and exterior_solve's result were the same captured `X` (PR #52 review). Same
+        # calls, same order: same H(A) (h245 on Metal bit-identical to f2c04c6, live heap after H(A) unchanged).
+        (o, g, root, transforms, HA, t_A) = _hmat_build_A(bem, p1, dp0, k, rule, op, symmetry, entry_type,
+            todev, leaf, eta, tol)
         isnothing(mlog) || mlog("H_A_done"; H_A_entries=hstorage(HA))
+        # Which objects hold the live heap right after the H(A) build (issue #47: 13.9 GB live after a
+        # full GC, of which H(A) is about 2 GB). Base.summarysize walks the objects; only with the log on.
+        # The five sizes are counted from each object separately, so data they share (the oracle keeps
+        # op.correction, hmat_fast.jl) appear in more than one; the balance is the joint size `joint_GB`
+        # (each object once) against the gain of the live heap over `baseline_live_GB` (after a full GC
+        # at frequency start, before the builds; garbage of the builds is not yet collected here,
+        # released_after_H_A follows).
+        isnothing(mlog) || mlog("H_A_sizes"; op_GB=Base.summarysize(op) / 1e9,
+            oracle_GB=Base.summarysize(o) / 1e9, geometry_GB=Base.summarysize(g) / 1e9,
+            H_A_GB=Base.summarysize(HA) / 1e9, prepared_GB=Base.summarysize(prepared) / 1e9,
+            joint_GB=Base.summarysize((op, o, g, HA, prepared)) / 1e9, baseline_live_GB=baseline_live / 1e9,
+            live_gain_GB=(Int(Base.gc_live_bytes()) - Int(baseline_live)) / 1e9)
         release!(mlog, "H_A")
         dofof = [el.dp0_dof for el in op.elements]
         # H(C) and its DP0 columns once `factorize` has built them (per frequency, like this closure).
