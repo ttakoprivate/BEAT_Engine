@@ -14,6 +14,7 @@ include(joinpath(JL_ROOT, "src", "BeatEngineInterfaceRadiation.jl")); using .Bea
 include(joinpath(JL_ROOT, "src", "BeatEngineFmm.jl")); using .BeatEngineFmm
 include(joinpath(JL_ROOT, "hmatrix_dev", "hmat_engine_solver.jl"))
 using Test, SparseArrays, LinearAlgebra
+import Random
 import JSON
 
 # Pointwise complex relative error over nonzero reference entries; exact reference zeros separately
@@ -505,6 +506,47 @@ with_baseline_cpu_coupled() do
                 variants=((96, true, 1e-10), (96, false, 1e-8)))
             @test r["blr_t96_eq_1.0e-10_eq_residual_refined"] < 1e-8
             @test r["blr_t96_eq_1.0e-10_ratio"] <= 1 && haskey(r, "blr_t96_raw_1.0e-8_rel_residual")
+            @test length(r["blr_t96_eq_1.0e-10_eq_residual_steps"]) == r["blr_refine_steps"] + 1 == 4
+            @test r["blr_t96_eq_1.0e-10_eq_residual_steps"][2] == r["blr_t96_eq_1.0e-10_eq_residual_refined"]
+            @test length(r["blr_t96_eq_1.0e-10_eq_residual_steps_per_rhs"][1]) == 2
+        end
+        @testset "BLR probe: tile/tols, failing variants, several refinement steps (ChatGPT review on #47)" begin
+            # Exchange matrix [0 I8; I8 0] (kappa 1): the 8-tile diagonal blocks are exactly zero, so the
+            # tile-pivoted LU of that variant throws; the 16-tile variant is one dense tile and exact.
+            n = 16
+            Zx = zeros(ComplexF64, n, n)
+            for i in 1:8
+                Zx[i, i + 8] = Zx[i + 8, i] = 1
+            end
+            cx = Dict(i => [Float64(i), 0.0, 0.0] for i in 1:n)
+            rt = hmat_z_blr_probe(Zx, collect(1:n), cx; tile=8, tols=(1e-5,), nrhs=2)
+            blr_keys = filter(k -> startswith(k, "blr_t"), collect(keys(rt)))
+            @test !isempty(blr_keys) && all(k -> startswith(k, "blr_t8_eq_1.0e-5_"), blr_keys)
+            @test_throws ArgumentError hmat_z_blr_probe(Zx, collect(1:n), cx; tile=8, tols=(1e-5,), variants=((8, true, 1e-5),))
+            @test_throws ArgumentError hmat_z_blr_probe(Zx, collect(1:n), cx; tile=8)
+            @test_throws ArgumentError hmat_z_blr_probe(Zx, collect(1:n), cx; tols=(1e-5,))
+            @test_throws ArgumentError hmat_z_blr_probe(Zx, collect(1:n), cx; tile=8, tols=())
+            rv = hmat_z_blr_probe(Zx, collect(1:n), cx; nrhs=2, variants=((8, true, 1e-5), (16, true, 1e-5)))
+            @test haskey(rv, "blr_t8_eq_1.0e-5_error") && !haskey(rv, "blr_t8_eq_1.0e-5_rel_residual")
+            @test !haskey(rv, "blr_t16_eq_1.0e-5_error")
+            @test rv["blr_t16_eq_1.0e-5_rel_residual"] <= 1e-14
+            # ChatGPT's 32x32 control matrix: the residual drops after one step and grows afterwards; the
+            # probe must show this in the consecutive residuals instead of implying contraction.
+            Zc = Matrix{ComplexF64}(I, 32, 32)
+            for (j, p) in ((1, 31), (9, 31), (17, 40))
+                Zc[j, j + 1] = Zc[j + 1, j] = 1
+                Zc[j + 1, j + 1] = 1 + 2.0^(-p)
+            end
+            Zc[2, 10] = Zc[10, 2] = Zc[26, 18] = 2.0^(-30)
+            cc = Dict(i => [Float64(i), 0.0, 0.0] for i in 1:32)
+            Random.seed!(47)
+            rc = hmat_z_blr_probe(Zc, collect(1:32), cc; nrhs=2, refine_steps=3, variants=((8, true, 1e-8),))
+            k = "blr_t8_eq_1.0e-8"
+            @test !haskey(rc, k * "_error")
+            st = rc[k * "_eq_residual_steps"]
+            @test length(st) == 4 && length(rc[k * "_eq_residual_steps_per_rhs"]) == 4
+            @test st[2] < st[1] && st[3] > st[2]
+            @test rc[k * "_eq_max_step_ratio"] > 1
         end
         @testset "Float32 border block of the preconditioner (issue #47)" begin
             nb, ns = 40, 30

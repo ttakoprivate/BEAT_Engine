@@ -603,15 +603,39 @@ function hmat_z_probe(Z::AbstractMatrix, S2, coordof::AbstractDict; leaf::Int=64
     return res
 end
 """
-    hmat_z_blr_probe(Z, S2, coordof; tile=512, tols=(1e-8, 1e-10), nrhs=4)
+    hmat_z_blr_probe(Z, S2, coordof; nrhs=4, refine_steps=3, variants=HMAT_Z_BLR_VARIANTS)
+    hmat_z_blr_probe(Z, S2, coordof; tile, tols, equilibrate=true, nrhs=4, refine_steps=3)
 
 Block low-rank LU of Z (hmat_blr.jl) as a feasibility probe (`BLAB_HMAT_Z_BLR_PROBE=1`, issue #47): per
-tolerance the factor's storage against dense, the factorization time and the relative residual
-||Z x - b|| / ||b|| of its solve for `nrhs` random right-hand sides. Reads Z only; numbers only.
+variant `(tile, equilibrate, tol[, eta])` the factor's storage against dense, the factorization time and
+the relative residual ||Z x - b|| / ||b|| (raw and row-equilibrated) of its solve for `nrhs` random
+right-hand sides, after 0, 1, ..., `refine_steps` steps of iterative refinement `x += F \\ (b - Z x)`,
+aggregated and per right-hand side. Contraction is read from these consecutive residuals, never
+extrapolated from one step. `tile`/`tols` (given together, not with `variants`) build the variants
+`(tile, equilibrate, tol)` for each `tol`. A variant whose factorization or solve throws is recorded
+under `<key>_error` (exception type and message) and the probe continues with the next variant.
+Reads Z only; numbers only.
 """
-function hmat_z_blr_probe(Z::AbstractMatrix, S2, coordof::AbstractDict; tile::Int=512, tols=(1e-8, 1e-10),
-        nrhs::Int=4, variants=((1024, true, 1e-8, Inf), (2048, true, 1e-8, Inf), (1024, true, 1e-8, 3.0),
-            (2048, true, 1e-10, Inf)))
+const HMAT_Z_BLR_VARIANTS = ((1024, true, 1e-8, Inf), (2048, true, 1e-8, Inf), (1024, true, 1e-8, 3.0),
+    (2048, true, 1e-10, Inf))
+
+function hmat_z_blr_variants(; tile=nothing, tols=nothing, equilibrate::Bool=true, variants=nothing)
+    if tile === nothing && tols === nothing
+        return variants === nothing ? HMAT_Z_BLR_VARIANTS : Tuple(variants)
+    end
+    variants === nothing || throw(ArgumentError("hmat_z_blr_probe: give either `variants` or `tile`/`tols`, not both"))
+    (tile === nothing || tols === nothing) &&
+        throw(ArgumentError("hmat_z_blr_probe: `tile` and `tols` must be given together (or use `variants`)"))
+    (tile isa Integer && tile > 0) || throw(ArgumentError("hmat_z_blr_probe: `tile` must be a positive integer, got $(repr(tile))"))
+    isempty(tols) && throw(ArgumentError("hmat_z_blr_probe: `tols` is empty"))
+    all(t -> t isa Real && t > 0, tols) || throw(ArgumentError("hmat_z_blr_probe: every tolerance must be positive, got $(repr(tols))"))
+    return Tuple((Int(tile), equilibrate, Float64(t), Inf) for t in tols)
+end
+
+function hmat_z_blr_probe(Z::AbstractMatrix, S2, coordof::AbstractDict; tile=nothing, tols=nothing,
+        equilibrate::Bool=true, nrhs::Int=4, refine_steps::Int=3, variants=nothing)
+    refine_steps >= 1 || throw(ArgumentError("hmat_z_blr_probe: refine_steps must be >= 1"))
+    vars = hmat_z_blr_variants(; tile, tols, equilibrate, variants)
     m = length(S2)
     X = zeros(3, m); far = 0.0
     for (i, d) in enumerate(S2)
@@ -621,27 +645,48 @@ function hmat_z_blr_probe(Z::AbstractMatrix, S2, coordof::AbstractDict; tile::In
         haskey(coordof, d) || (X[:, i] .= 10 * (far + 1))
     end
     b = randn(ComplexF64, m, nrhs)
+    # Residuals raw and in row-equilibrated form (rows of Z can differ by many orders of magnitude;
+    # the equilibrated residual is the one comparable with the tolerance).
+    rsc = [1 / max(maximum(abs, @view Z[i, :]), floatmin()) for i in 1:m]
+    nb = norm(b); nbs = norm(rsc .* b)
+    colnorm(A) = [norm(@view A[:, j]) for j in 1:size(A, 2)]
+    nbc = colnorm(b); nbsc = colnorm(rsc .* b)
     res = Dict{String,Any}()
-    # Each variant (tile size, equilibration, tolerance): factor storage, time, relative residual of the
-    # solve, and after one step of iterative refinement with Z (a preconditioner only needs contraction).
-    for v in variants
+    res["blr_refine_steps"] = refine_steps
+    for v in vars
         tl_size, eq, tl = v[1], v[2], v[3]; eta = length(v) >= 4 ? v[4] : Inf
-        perm, ranges = blr_ordering(X, collect(1:m), tl_size)
-        t = @elapsed F = blr_lu(Z, perm, ranges; tol=tl, equilibrate=eq, X=X, eta=eta)
-        # Residuals raw and in row-equilibrated form (rows of Z can differ by many orders of magnitude;
-        # the equilibrated residual is the one comparable with the tolerance).
-        rsc = [1 / max(maximum(abs, @view Z[i, :]), floatmin()) for i in 1:m]
-        rres(x) = (norm(Z * x - b) / norm(b), norm(rsc .* (Z * x - b)) / norm(rsc .* b))
-        x = F \ b; r0, e0 = rres(x)
-        x .+= F \ (b - Z * x); r1, e1 = rres(x)
         key = "blr_t$(tl_size)_$(eq ? "eq" : "raw")_$(tl)" * (isfinite(eta) ? "_eta$(eta)" : "")
-        res[key * "_GB_CF64"] = round(16 * blr_entries(F) / 1e9; digits=3)
-        res[key * "_ratio"] = round(blr_entries(F) / m^2; digits=4)
-        res[key * "_factor_s"] = round(t; digits=1)
-        res[key * "_rel_residual"] = r0
-        res[key * "_rel_residual_refined"] = r1
-        res[key * "_eq_residual"] = e0
-        res[key * "_eq_residual_refined"] = e1
+        F = nothing
+        try
+            perm, ranges = blr_ordering(X, collect(1:m), tl_size)
+            t = @elapsed F = blr_lu(Z, perm, ranges; tol=tl, equilibrate=eq, X=X, eta=eta)
+            res[key * "_GB_CF64"] = round(16 * blr_entries(F) / 1e9; digits=3)
+            res[key * "_ratio"] = round(blr_entries(F) / m^2; digits=4)
+            res[key * "_factor_s"] = round(t; digits=1)
+            # Step 0 is the plain solve; steps 1.. are refinement steps with the same factor.
+            raw = Float64[]; eqr = Float64[]; rawc = Vector{Float64}[]; eqc = Vector{Float64}[]
+            x = F \ b
+            for s in 0:refine_steps
+                s > 0 && (x .+= F \ (b - Z * x))
+                r = Z * x - b; rs = rsc .* r
+                push!(raw, norm(r) / nb); push!(eqr, norm(rs) / nbs)
+                push!(rawc, colnorm(r) ./ nbc); push!(eqc, colnorm(rs) ./ nbsc)
+            end
+            res[key * "_rel_residual"] = raw[1]
+            res[key * "_rel_residual_refined"] = raw[2]
+            res[key * "_eq_residual"] = eqr[1]
+            res[key * "_eq_residual_refined"] = eqr[2]
+            res[key * "_rel_residual_steps"] = raw
+            res[key * "_eq_residual_steps"] = eqr
+            res[key * "_eq_residual_steps_per_rhs"] = eqc
+            # Largest ratio of consecutive equilibrated residuals over all steps and right-hand sides:
+            # < 1 means every observed step contracted for every right-hand side.
+            res[key * "_eq_max_step_ratio"] = maximum(eqc[s+1][j] / max(eqc[s][j], floatmin())
+                for s in 1:refine_steps for j in 1:nrhs)
+        catch e
+            e isa InterruptException && rethrow()
+            res[key * "_error"] = string(nameof(typeof(e))) * ": " * first(sprint(showerror, e), 300)
+        end
         F = nothing; GC.gc()
     end
     return res
