@@ -692,8 +692,29 @@ function hmat_z_blr_probe(Z::AbstractMatrix, S2, coordof::AbstractDict; tile=not
     return res
 end
 
+"""
+    hmat_border_format()
+
+`BLAB_HMAT_BORDER_FORMAT`: `dense` (default) keeps the dense border block Z and its LU; `blr` forms Z by tile
+columns into a block low-rank LU (hmat_blr.jl, issue #47) with `BLAB_HMAT_BORDER_BLR` = "tile:tol:eta:refine"
+(default "1024:1e-8:inf:1"; eta `inf` = compress every off-diagonal tile, e.g. 3 keeps near tiles dense:
+faster, more memory).
+"""
+function hmat_border_format()
+    v = lowercase(get(ENV, "BLAB_HMAT_BORDER_FORMAT", "dense"))
+    v in ("dense", "blr") || error("BLAB_HMAT_BORDER_FORMAT must be dense or blr (got $(repr(v))).")
+    return Symbol(v)
+end
+function hmat_border_blr_params()
+    f = split(get(ENV, "BLAB_HMAT_BORDER_BLR", "1024:1e-8:inf:1"), ":")
+    length(f) == 4 || error("BLAB_HMAT_BORDER_BLR must be tile:tol:eta:refine")
+    return (tile=parse(Int, f[1]), tol=parse(Float64, f[2]),
+            eta=lowercase(f[3]) == "inf" ? Inf : parse(Float64, f[3]), refine=parse(Int, f[4]))
+end
+
 hmat_z_probe_enabled() = get(ENV, "BLAB_HMAT_Z_PROBE", "0") in ("1", "true", "yes")
 const HMAT_Z_PROBE = Dict{String,Any}[]
+const HMAT_BORDER_BLR_STATS = NamedTuple[]
 const HMAT_Z_BLR_DONE = Ref(false)
 
 function _hmat_build_A(bem, p1, dp0, k, rule, op, symmetry, entry_type, todev, leaf, eta, tol)
@@ -831,8 +852,8 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             # The oracle and its device geometry serve the builds only (flux_operator_mul and
             # exterior_solve use op, H(A) and H(C)): let them go before the preconditioner's dense block.
             # Interface-flux columns' positions (centroid of their DP0 faces) for the opt-in Z probe.
-            zprobe = nothing
-            if hmat_z_probe_enabled()
+            zprobe = nothing; zbuilder = nothing
+            if hmat_z_probe_enabled() || hmat_border_format() === :blr
                 cent = Dict(dofof[fc] => vec(sum(o.pts[1][fc], dims=2)) ./ size(o.pts[1][fc], 2)
                             for fc in eachindex(op.elements))
                 coordof = Dict{Int,Vector{Float64}}()
@@ -852,7 +873,26 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
                 for (r, (v, c)) in acc
                     coordof[r] = v ./ c
                 end
-                zprobe = (Z, S2) -> begin
+                if hmat_border_format() === :blr
+                    bp = hmat_border_blr_params()
+                    zbuilder = (PSS, PSB, PBS, fa, S2) -> begin
+                        m = length(S2); Xs = zeros(3, m); far = 0.0
+                        for (i, d) in enumerate(S2)
+                            haskey(coordof, d) && (Xs[:, i] .= coordof[d]; far = max(far, maximum(abs, coordof[d])))
+                        end
+                        for (i, d) in enumerate(S2)
+                            haskey(coordof, d) || (Xs[:, i] .= 10 * (far + 1))
+                        end
+                        t = @elapsed Bz = border_blr(PSS, PSB, PBS, fa, Xs; tile=bp.tile, tol=bp.tol, eta=bp.eta,
+                                                     refine=bp.refine)
+                        push!(HMAT_BORDER_BLR_STATS, (border_blr_s=t, border_blr_GB=16 * blr_entries(Bz.F) / 1e9,
+                            border_dense_GB=16 * m^2 / 1e9, tiles=length(Bz.F.ranges), bp...))
+                        isnothing(mlog) || mlog("border_blr_done"; seconds=round(t; digits=1),
+                            GB=16 * blr_entries(Bz.F) / 1e9)
+                        Bz
+                    end
+                end
+                zprobe = !hmat_z_probe_enabled() ? nothing : (Z, S2) -> begin
                     r = hmat_z_probe(Z, S2, coordof; leaf=leaf, eta=eta)
                     # The BLR variants are expensive (minutes each): once per process, i.e. in the first
                     # warm-up frequency, unless BLAB_HMAT_Z_BLR_PROBE=all.
@@ -875,7 +915,7 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             o = nothing; g = nothing
             release!(mlog, "H_C")
             t_P = @elapsed base = FmmCoupledSolve(op, rest, B, Qr, Mr, flux, motion; rtol=rtol, maxiter=maxiter,
-                memlog=mlog, border_type=hmat_border_type(), z_probe=zprobe)
+                memlog=mlog, border_type=hmat_border_type(), z_probe=zprobe, border_builder=zbuilder)
             isnothing(mlog) || mlog("preconditioner_done"; B=length(base.B), S2=length(base.precond.S2))
             build = (operator_s=t_op, build_A_s=t_A, build_C_s=t_C, preconditioner_s=t_P,
                      storage_A=hstorage(HA) / nB^2, storage_C=hstorage(HC) / (nB * length(cols)),
@@ -1015,6 +1055,10 @@ function hmatrix_external_bem_solver(; device::AbstractString="cpu", options...)
             d["gmres_s"] = [s.seconds for s in S.stats]
             d["gmres_apply_s"] = sum(s.apply_s for s in S.stats; init=0.0)
             d["gmres_precond_s"] = sum(s.precond_s for s in S.stats; init=0.0)
+        end
+        if !isempty(HMAT_BORDER_BLR_STATS)
+            d["border_blr"] = [Dict{String,Any}(String(k) => v for (k, v) in pairs(r)) for r in HMAT_BORDER_BLR_STATS]
+            empty!(HMAT_BORDER_BLR_STATS)
         end
         if !isempty(HMAT_Z_PROBE)
             d["z_probe"] = copy(HMAT_Z_PROBE)

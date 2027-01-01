@@ -97,7 +97,7 @@ Tile Z[perm, perm] by `ranges`, compress off-diagonal tiles at `tol * ||Z||_F` a
 """
 function blr_lu(Z::AbstractMatrix, perm::Vector{Int}, ranges::Vector{UnitRange{Int}}; tol::Float64=1e-8,
         equilibrate::Bool=false, X::Union{Nothing,AbstractMatrix}=nothing, eta::Float64=1.0)
-    T = length(ranges); m = size(Z, 1)
+    m = size(Z, 1)
     # Optional row/column equilibration (max-norm): pivoting stays inside diagonal tiles, so rows of very
     # different scale in one tile can make the tile LU unstable; scaling first is cheap and exact.
     rs = ones(m); cs = ones(m)
@@ -117,28 +117,46 @@ function blr_lu(Z::AbstractMatrix, perm::Vector{Int}, ranges::Vector{UnitRange{I
     for j in 1:m, i in 1:m
         scale += abs2(rs[i] * Z[i, j] * cs[j])
     end
-    scale = sqrt(scale); abstol = tol * scale
+    return blr_lu_panels(cols -> Matrix{ComplexF64}(Z[:, cols]), m, perm, ranges, rs, cs, sqrt(scale);
+        tol=tol, X=X, eta=eta)
+end
+
+"""
+    blr_lu_panels(panel, m, perm, ranges, rs, cs, scale; tol, X, eta) -> BLRLU
+
+BLR LU of an m x m matrix that is only available by column panels: `panel(cols)` returns the dense columns
+`cols` (all m rows). Tiles are cut from one tile column's panel at a time, scaled by `rs`/`cs` and
+compressed at `tol * scale` (`scale` ~ ||diag(rs) Z diag(cs)||_F); the full matrix is never held.
+"""
+function blr_lu_panels(panel, m::Int, perm::Vector{Int}, ranges::Vector{UnitRange{Int}}, rs::Vector{Float64},
+        cs::Vector{Float64}, scale::Float64; tol::Float64=1e-8, X::Union{Nothing,AbstractMatrix}=nothing,
+        eta::Float64=1.0)
+    T = length(ranges)
+    abstol = tol * scale
     tiles = Matrix{BLRTile}(undef, T, T)
-    # With positions X, only geometrically admissible tile pairs (min diam <= eta * dist of the bounding
-    # boxes) are tried for compression; near pairs are kept dense right away (they rarely pay off, and the
-    # failed sketches cost most of the compression time).
     boxes = isnothing(X) ? nothing : [(vec(minimum(X[:, perm[r]]; dims=2)), vec(maximum(X[:, perm[r]]; dims=2)))
                                       for r in ranges]
+    # With positions X, near tile pairs (min diam > eta * dist of their bounding boxes) stay dense: their
+    # compression rarely pays off and the failed sketches cost most of the compression time.
     near(i, j) = !isnothing(boxes) && begin
         (la, ha), (lb, hb) = boxes[i], boxes[j]
         d = sqrt(sum(max.(0.0, max.(la .- hb, lb .- ha)) .^ 2))
         min(norm(ha - la), norm(hb - lb)) > eta * d
     end
-    Threads.@threads for ij in [(i, j) for j in 1:T for i in 1:T]
-        i, j = ij
-        ri = perm[ranges[i]]; cj = perm[ranges[j]]
-        A = Matrix{ComplexF64}(Z[ri, cj]) .* rs[ri] .* transpose(cs[cj])
-        if i == j || near(i, j)
-            tiles[i, j] = BLRTile(A)
-        else
-            c = _blr_compress(A, abstol)
-            tiles[i, j] = isnothing(c) ? BLRTile(A) : BLRTile(nothing, c[1], c[2])
+    for j in 1:T
+        cj = perm[ranges[j]]
+        Pj = panel(cj)                                   # m x |tile j|
+        Threads.@threads for i in 1:T
+            ri = perm[ranges[i]]
+            A = Pj[ri, :] .* rs[ri] .* transpose(cs[cj])
+            if i == j || near(i, j)
+                tiles[i, j] = BLRTile(A)
+            else
+                c = _blr_compress(A, abstol)
+                tiles[i, j] = isnothing(c) ? BLRTile(A) : BLRTile(nothing, c[1], c[2])
+            end
         end
+        Pj = nothing
     end
     # Low-rank updates are accumulated (U/V concatenated) and recompressed only when the accumulated rank
     # doubles or the tile enters a panel: fewer QR+SVD than recompressing after every Schur step.
@@ -245,3 +263,50 @@ function LinearAlgebra.ldiv!(F::BLRLU, B::AbstractVecOrMat)
 end
 Base.:\(F::BLRLU, B::AbstractVecOrMat) = ldiv!(F, Matrix{ComplexF64}(B isa AbstractVector ? reshape(B, :, 1) : B)) |>
     (X -> B isa AbstractVector ? vec(X) : X)
+
+# ---- The border block Z of the bordered preconditioner in BLR form (issue #47) ----------------------------
+# Z = P_SS - P_SB An⁻¹ P_BS is formed one tile column at a time and compressed on the fly; the dense Z never
+# exists. `\` applies the BLR factor with `refine` steps of iterative refinement against the exact Z
+# (Z x = P_SS x - P_SB (An \ (P_BS x)), all sparse), so the preconditioner stays close to the dense one.
+struct BorderBLR
+    F::BLRLU
+    PSS::Any
+    PSB::Any
+    PBS::Any
+    fa::Any
+    refine::Int
+end
+Base.eltype(::BorderBLR) = ComplexF64
+_border_zmul(Bz::BorderBLR, X) = Bz.PSS * X - Bz.PSB * (Bz.fa \ Matrix(Bz.PBS * X))
+function Base.:\(Bz::BorderBLR, X::AbstractVecOrMat)
+    x = Bz.F \ X
+    for _ in 1:Bz.refine
+        r = X - _border_zmul(Bz, x)
+        x = x + Bz.F \ r
+    end
+    return x
+end
+
+"""
+    border_blr(PSS, PSB, PBS, fa, X; tile=1024, tol=1e-8, eta=Inf, refine=1, probes=16) -> BorderBLR
+
+BLR factor of the border block Z from its parts. Row and column scaling come from `probes` random
+products with Z and Zᵀ (2-norm estimates; the max-norm equilibration would need all of Z), `X` holds the
+positions of the S2 dofs in S2 order (columns of NaN-free coordinates), `eta` the near-tile rule.
+"""
+function border_blr(PSS, PSB, PBS, fa, X::AbstractMatrix; tile::Int=1024, tol::Float64=1e-8, eta::Float64=Inf,
+        refine::Int=1, probes::Int=16)
+    m = size(PSS, 1)
+    zmul(Y) = PSS * Y - PSB * (fa \ Matrix(PBS * Y))
+    ztmul(Y) = transpose(PSS) * Y - transpose(PBS) * (transpose(fa) \ Matrix(transpose(PSB) * Y))
+    G = randn(ComplexF64, m, probes)
+    rn = vec(sqrt.(sum(abs2, zmul(G); dims=2) ./ probes))
+    rs = [x > 0 ? 1 / x : 1.0 for x in rn]
+    cn = vec(sqrt.(sum(abs2, ztmul(rs .* randn(ComplexF64, m, probes)); dims=2) ./ probes))
+    cs = [x > 0 ? 1 / x : 1.0 for x in cn]
+    scale = norm(rs .* zmul(cs .* G)) / sqrt(probes)
+    perm, ranges = blr_ordering(X, collect(1:m), tile)
+    panel(cols) = Matrix{ComplexF64}(PSS[:, cols]) - PSB * (fa \ Matrix(PBS[:, cols]))
+    F = blr_lu_panels(panel, m, perm, ranges, rs, cs, scale; tol=tol, X=X, eta=eta)
+    return BorderBLR(F, PSS, PSB, PBS, fa, refine)
+end

@@ -548,6 +548,31 @@ with_baseline_cpu_coupled() do
             @test st[2] < st[1] && st[3] > st[2]
             @test rc[k * "_eq_max_step_ratio"] > 1
         end
+        @testset "border block Z as BLR from panels (issue #47)" begin
+            nb, ns = 300, 400
+            An = sparse(8.0I, nb, nb) + sprand(ComplexF64, nb, nb, 0.02)
+            PBS = sprand(ComplexF64, nb, ns, 0.02); PSB = sprand(ComplexF64, ns, nb, 0.02)
+            P = [[cos(2pi * i / ns), sin(2pi * i / ns), 0.0] for i in 1:ns]
+            K = [i == j ? 0.0im : exp(im * 3 * norm(P[i] - P[j])) / (30 * norm(P[i] - P[j])) for i in 1:ns, j in 1:ns]
+            PSS = sparse(Diagonal(fill(4.0 + 0im, ns))) + sparse(K .* (abs.(K) .> 0.05))
+            fa = lu(An)
+            Zd = Matrix(PSS) - PSB * (fa \ Matrix(PBS))
+            X = reduce(hcat, P)
+            Bz = border_blr(PSS, PSB, PBS, fa, X; tile=64, tol=1e-10, refine=1)
+            r = randn(ComplexF64, ns, 3)
+            @test norm(Bz \ r - Zd \ r) <= 1e-8 * norm(Zd \ r)
+            @test eltype(Bz) == ComplexF64 && blr_entries(Bz.F) <= ns^2
+            withenv("BLAB_HMAT_BORDER_FORMAT" => "blr", "BLAB_HMAT_BORDER_BLR" => "512:1e-9:3:2") do
+                @test hmat_border_format() === :blr
+                @test hmat_border_blr_params() == (tile=512, tol=1e-9, eta=3.0, refine=2)
+            end
+            withenv("BLAB_HMAT_BORDER_FORMAT" => nothing) do
+                @test hmat_border_format() === :dense
+            end
+            withenv("BLAB_HMAT_BORDER_FORMAT" => "h") do
+                @test_throws ErrorException hmat_border_format()
+            end
+        end
         @testset "Float32 border block of the preconditioner (issue #47)" begin
             nb, ns = 40, 30
             An = sparse(10.0I, nb, nb) + sprand(ComplexF64, nb, nb, 0.1)
