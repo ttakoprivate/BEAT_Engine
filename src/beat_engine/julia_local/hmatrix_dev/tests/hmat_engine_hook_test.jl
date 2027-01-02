@@ -739,3 +739,54 @@ with_baseline_cpu_coupled() do
         end
     end
 end
+
+# ChatGPT review on 90f6bf6 (#53): diagnostic counter after the ACA release, panel bound for leaves of
+# coincident positions up to `tile` dofs, and a failed heap snapshot that must not use up the attempt.
+include(joinpath(JL_ROOT, "tests", "fmm_test_meshes.jl"))
+@testset "#53 review 90f6bf6" begin
+    # 0. hbuild_gpu (KernelAbstractions CPU backend) reports the admissible block count from the built
+    # operator, not from the emptied ACA state list ("8 of 0" before).
+    let mesh = _fmm_icosphere(0.1, 0), k = 2pi * 700 / 343
+        p1 = build_p1_space(mesh); dp0 = build_dp0_space(mesh); rule = triangle_rule(Float64, 2)
+        Ipp = assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :p1; symmetry_mode=:off)
+        Ipd = assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :dp0; symmetry_mode=:off)
+        op = fmm_burton_miller_operator(mesh, p1, dp0, k, rule; identity_p1_p1=Ipp, identity_p1_dp0=Ipd,
+                                        symmetry_mode=:off, eps=1e-10)
+        pipe = Pipe(); local HA
+        redirect_stderr(pipe) do
+            (_, _, _, _, HA, _) = _hmat_build_A(mesh, p1, dp0, k, rule, op, :off, Float64, identity, 3, 1.0, 1e-8)
+        end
+        close(pipe.in); msg = read(pipe, String)
+        m = match(r"needing exact near fixup: (\d+) of (\d+)", msg)
+        @test m !== nothing && parse(Int, m[2]) == length(HA.lr) > 0 && parse(Int, m[1]) <= length(HA.lr)
+    end
+    # 1. Two groups of coincident positions (15 + 16 and 16 + 15 with tile 16, 63 + 64 with tile 64):
+    # no range above the promised tile + max(8, tile ÷ 4) - 1, and the identity factor stays exact.
+    for (tile, a, b) in ((16, 15, 16), (16, 16, 15), (64, 63, 64), (16, 9, 16), (16, 16, 16))
+        npts = a + b; X = zeros(3, npts); X[1, a+1:end] .= 1
+        maxw = tile + max(8, tile ÷ 4) - 1
+        perm, ranges = blr_ordering(X, collect(1:npts), tile)
+        @test sort(perm) == collect(1:npts) && all(length(r) <= maxw for r in ranges)
+        @test all(last(ranges[i]) + 1 == first(ranges[i+1]) for i in 1:length(ranges)-1)
+        widths = Int[]; Zi = Matrix{ComplexF64}(I, npts, npts)
+        F = blr_lu_panels(cols -> (push!(widths, length(cols)); Zi[:, cols]), npts, perm, ranges, ones(npts),
+                          ones(npts), sqrt(npts); tol=1e-8, X=X, eta=Inf)
+        @test maximum(widths) <= maxw && blr_entries(F) <= maxw * npts
+        B = randn(ComplexF64, npts, 2); @test F \ B == B
+    end
+    X = zeros(3, 31); X[1, 16:end] .= 1
+    @test length.(blr_ordering(X, collect(1:31), 16)[2]) == [15, 16]
+    # 3. A snapshot into a missing directory fails visibly and keeps the attempt; the next valid prefix writes.
+    mktempdir() do dir
+        HMAT_HEAPSNAP_DONE[] = false
+        pipe = Pipe(); ok = redirect_stderr(pipe) do
+            _hmat_take_heap_snapshot(joinpath(dir, "missing", "snap"))
+        end
+        close(pipe.in); msg = read(pipe, String)
+        @test ok === false && !HMAT_HEAPSNAP_DONE[] && occursin("heap snapshot FAILED", msg)
+        pre = joinpath(dir, "snap")
+        @test redirect_stderr(devnull) do; _hmat_take_heap_snapshot(pre); end === true
+        @test HMAT_HEAPSNAP_DONE[] && isfile(pre * ".nodes") && isfile(pre * ".metadata.json")
+        HMAT_HEAPSNAP_DONE[] = false
+    end
+end

@@ -77,7 +77,13 @@ end
 
 # Tile ranges: leaves of a cluster tree over the positions, merged in tree order up to `tile` dofs.
 function blr_ordering(X::AbstractMatrix, idx::Vector{Int}, tile::Int)
-    root = hcluster(X, idx, max(8, tile ÷ 4))
+    leafmax = max(8, tile ÷ 4)
+    # Promised panel bound: leaves are merged until a range reaches `tile`, so a range started below `tile`
+    # grows by at most one normal leaf (<= leafmax dofs): maxw = tile + leafmax - 1. An unsplittable leaf
+    # of coincident positions may hold up to `tile` dofs; before appending any leaf that would push the
+    # open range past maxw, the open range is closed first (#53, ChatGPT: 15 + 16 coincident -> 31 > 23).
+    maxw = tile + leafmax - 1
+    root = hcluster(X, idx, leafmax)
     leaves = Vector{Int}[]
     walk(c) = isempty(c.kids) ? push!(leaves, c.idx) : foreach(walk, c.kids)
     walk(root)
@@ -99,6 +105,7 @@ function blr_ordering(X::AbstractMatrix, idx::Vector{Int}, tile::Int)
             end
             continue
         end
+        cur > 0 && cur + length(l) > maxw && (push!(ranges, start:length(perm)); start = length(perm) + 1; cur = 0)
         append!(perm, l); cur += length(l)
         if cur >= tile
             push!(ranges, start:length(perm)); start = length(perm) + 1; cur = 0

@@ -27,10 +27,8 @@ def _run(tmp_path, warmup, worker_knows_flag):
     (wt / "scripts").mkdir(parents=True, exist_ok=True)
     parser = 'parser.add_argument("--warmup-frequencies")\n' if worker_knows_flag else 'parser.add_argument("--out")\n'
     (wt / "scripts" / "benchmark_worker.py").write_text(parser, encoding="utf-8")
-    prelude = (
-        'die() { echo "DIE: $*"; exit 3; }\n'
-        f'WT="{wt.as_posix()}"; BRANCH=test; SHA=abc\n'
-        + ("" if warmup is None else f"WARMUP={warmup}\n")
+    prelude = f'die() {{ echo "DIE: $*"; exit 3; }}\nWT="{wt.as_posix()}"; BRANCH=test; SHA=abc\n' + (
+        "" if warmup is None else f"WARMUP={warmup}\n"
     )
     tail = '\necho "ARGS:${WARG[*]+${WARG[*]}}"\n'
     return subprocess.run(["bash", "-c", prelude + _warmup_block() + tail], capture_output=True, text=True)

@@ -755,6 +755,22 @@ end
 hmat_z_probe_enabled() = get(ENV, "BLAB_HMAT_Z_PROBE", "0") in ("1", "true", "yes")
 const HMAT_Z_PROBE = Dict{String,Any}[]
 const HMAT_HEAPSNAP_DONE = Ref(false)
+
+# The once-per-process marker is set only after the snapshot was written: a failed write (missing
+# directory, full disk) is reported on stderr and does not use up the single attempt (#53, ChatGPT).
+# A diagnostic never aborts the solve, so the error is reported and not rethrown.
+function _hmat_take_heap_snapshot(snap::AbstractString)
+    try
+        @eval Main import Profile
+        t = @elapsed Base.invokelatest(Main.Profile.take_heap_snapshot, snap; streaming=true)
+        HMAT_HEAPSNAP_DONE[] = true
+        println(stderr, "[hmat-mem] heap snapshot written to ", snap, " in ", round(t; digits=1), " s")
+        return true
+    catch err
+        println(stderr, "[hmat-mem] heap snapshot FAILED for ", snap, ": ", sprint(showerror, err))
+        return false
+    end
+end
 const HMAT_BORDER_BLR_STATS = NamedTuple[]
 const HMAT_Z_BLR_DONE = Ref(false)
 
@@ -875,12 +891,7 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
         # Opt-in diagnostic (issue #47): a Julia heap snapshot right after the H(A) release, once per process,
         # to find what keeps the Metal build's live surplus reachable. Only type statistics are read from it.
         snap = get(ENV, "BLAB_HMAT_HEAPSNAPSHOT", "")
-        if !isempty(snap) && !HMAT_HEAPSNAP_DONE[]
-            HMAT_HEAPSNAP_DONE[] = true
-            @eval Main import Profile
-            t = @elapsed Base.invokelatest(Main.Profile.take_heap_snapshot, snap; streaming=true)
-            println(stderr, "[hmat-mem] heap snapshot written to ", snap, " in ", round(t; digits=1), " s")
-        end
+        isempty(snap) || HMAT_HEAPSNAP_DONE[] || _hmat_take_heap_snapshot(snap)
         dofof = [el.dp0_dof for el in op.elements]
         # H(C) and its DP0 columns once `factorize` has built them (per frequency, like this closure).
         hc_ref = Ref{Any}(nothing)

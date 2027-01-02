@@ -340,7 +340,7 @@ function hbuild_gpu(o, g::KAGeom, todev, root::HCluster, adm, tol::Float64, n::I
     finally
         LinearAlgebra.BLAS.set_num_threads(nb)
     end
-    @printf(stderr, "   admissible blocks needing exact near fixup: %d of %d\n", nnear, length(states))
+    @printf(stderr, "   admissible blocks needing exact near fixup: %d of %d\n", nnear, length(lr))
     @printf(stderr, "   gpu build: near exact %.1fs, dense %.1fs, ACA %.1fs (%d rounds, device %.1fs), recompress %.1fs\n", tn, td, ta, rounds, tdev, tr)
     return HMat{ComplexF64}(n, n, lr, dn), td + tn, ta + tr
 end
