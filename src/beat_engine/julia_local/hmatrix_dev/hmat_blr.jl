@@ -84,6 +84,21 @@ function blr_ordering(X::AbstractMatrix, idx::Vector{Int}, tile::Int)
     perm = Int[]; ranges = UnitRange{Int}[]; start = 1
     cur = 0
     for l in leaves
+        if length(l) > tile
+            # A leaf the tree cannot split (coincident positions, e.g. dofs without coordinates that all get
+            # the same substitute point): close the open range, then cut the leaf in index order into ranges
+            # of `tile` dofs, so no panel and no dense diagonal tile grows past the configured width (#53).
+            cur > 0 && (push!(ranges, start:length(perm)); start = length(perm) + 1; cur = 0)
+            for c in Iterators.partition(l, tile)
+                append!(perm, c)
+                if length(c) == tile
+                    push!(ranges, start:length(perm)); start = length(perm) + 1
+                else
+                    cur = length(c)
+                end
+            end
+            continue
+        end
         append!(perm, l); cur += length(l)
         if cur >= tile
             push!(ranges, start:length(perm)); start = length(perm) + 1; cur = 0
@@ -284,7 +299,11 @@ struct BorderBLR
     refine::Int
 end
 Base.eltype(::BorderBLR) = ComplexF64
-_border_zmul(Bz::BorderBLR, X) = Bz.PSS * X - Bz.PSB * (Bz.fa \ Matrix(Bz.PBS * X))
+# Dense copy of a sparse product that keeps its shape: a vector stays a vector (single right-hand side,
+# `P \\ b`), a matrix a matrix (the batched GMRES); `Matrix(::Vector)` has no method (#53 review).
+_border_dense(Y::AbstractVector) = Vector{ComplexF64}(Y)
+_border_dense(Y::AbstractMatrix) = Matrix{ComplexF64}(Y)
+_border_zmul(Bz::BorderBLR, X) = Bz.PSS * X - Bz.PSB * (Bz.fa \ _border_dense(Bz.PBS * X))
 function Base.:\(Bz::BorderBLR, X::AbstractVecOrMat)
     x = Bz.F \ X
     for _ in 1:Bz.refine

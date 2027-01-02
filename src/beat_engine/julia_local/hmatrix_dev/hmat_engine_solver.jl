@@ -735,11 +735,21 @@ function hmat_border_format()
     v in ("dense", "blr") || error("BLAB_HMAT_BORDER_FORMAT must be dense or blr (got $(repr(v))).")
     return Symbol(v)
 end
+# Every field is checked when read (#53 review): tile a positive integer, tol positive and finite, eta
+# positive (finite or `inf`; NaN, -inf and 0 are rejected, so the report names the near rule that ran),
+# refine a non-negative integer. An invalid value is an ArgumentError naming the variable and the field.
 function hmat_border_blr_params()
-    f = split(get(ENV, "BLAB_HMAT_BORDER_BLR", "1024:1e-8:inf:1"), ":")
-    length(f) == 4 || error("BLAB_HMAT_BORDER_BLR must be tile:tol:eta:refine")
-    return (tile=parse(Int, f[1]), tol=parse(Float64, f[2]),
-            eta=lowercase(f[3]) == "inf" ? Inf : parse(Float64, f[3]), refine=parse(Int, f[4]))
+    v = get(ENV, "BLAB_HMAT_BORDER_BLR", "1024:1e-8:inf:1")
+    bad(what) = throw(ArgumentError("BLAB_HMAT_BORDER_BLR=$(repr(v)): $what (expected tile:tol:eta:refine, " *
+                                    "e.g. 1024:1e-8:inf:1)"))
+    f = split(v, ":")
+    length(f) == 4 || bad("needs exactly four fields")
+    tile = tryparse(Int, f[1]); (tile isa Int && tile > 0) || bad("tile must be a positive integer")
+    tol = tryparse(Float64, f[2]); (tol isa Float64 && isfinite(tol) && tol > 0) || bad("tol must be positive and finite")
+    eta = lowercase(f[3]) == "inf" ? Inf : tryparse(Float64, f[3])
+    (eta isa Float64 && !isnan(eta) && eta > 0) || bad("eta must be positive or inf")
+    refine = tryparse(Int, f[4]); (refine isa Int && refine >= 0) || bad("refine must be a non-negative integer")
+    return (tile=tile, tol=tol, eta=eta, refine=refine)
 end
 
 hmat_z_probe_enabled() = get(ENV, "BLAB_HMAT_Z_PROBE", "0") in ("1", "true", "yes")
@@ -805,7 +815,8 @@ the exterior solve is factored once per frequency and kept for all its calls. On
 """
 function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48, rtol::Float64=1e-9,
         maxiter::Int=300, entry_type::Type=Float64, todev=identity, device::AbstractString="cpu", batch::Int=8,
-        solves=nothing, exterior_stats=nothing, memlog_buffer=nothing, device_pkg=_hmat_device_pkg(device))
+        solves=nothing, exterior_stats=nothing, memlog_buffer=nothing, device_pkg=_hmat_device_pkg(device),
+        border_stats=HMAT_BORDER_BLR_STATS, z_probe_stats=HMAT_Z_PROBE)
     dev = String(device)
     release!(mlog, phase) = hmat_release_memory!(mlog, phase; device=dev, pkg=device_pkg)
     return context -> begin
@@ -939,7 +950,7 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
                         end
                         t = @elapsed (Bz, tm) = border_blr(PSS, PSB, PBS, fa, Xs; tile=bp.tile, tol=bp.tol,
                                                            eta=bp.eta, refine=bp.refine)
-                        push!(HMAT_BORDER_BLR_STATS, (border_blr_s=t, border_blr_GB=16 * blr_entries(Bz.F) / 1e9,
+                        push!(border_stats, (border_blr_s=t, border_blr_GB=16 * blr_entries(Bz.F) / 1e9,
                             border_dense_GB=16 * m^2 / 1e9, tiles=length(Bz.F.ranges), tile=bp.tile, tol=bp.tol,
                             eta=isfinite(bp.eta) ? bp.eta : "inf", refine=bp.refine))   # JSON has no Inf
                         isnothing(mlog) || mlog("border_blr_done"; seconds=round(t; digits=1),
@@ -950,7 +961,7 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
                 zprobe = !hmat_z_probe_enabled() ? nothing : (Z, S2) -> begin
                     r = hmat_z_probe(Z, S2, coordof; leaf=leaf, eta=eta)
                     hmat_z_blr_maybe_probe!(r, Z, S2, coordof)
-                    push!(HMAT_Z_PROBE, r)
+                    push!(z_probe_stats, r)
                     isnothing(mlog) || mlog("z_probe"; (Symbol(k) => v for (k, v) in r)...)
                     println(stderr, "[hmat-zprobe] ", r)
                 end
@@ -1081,13 +1092,16 @@ function hmatrix_external_bem_solver(; device::AbstractString="cpu", options...)
     solves = HMatCoupledSolve[]
     exterior = NamedTuple[]
     records = NamedTuple[]         # this instance's memory log (BLAB_HMAT_MEMLOG=1), one frequency at a time
+    borders = NamedTuple[]         # this instance's BLR border records (not the process-wide buffer, #53)
+    zprobes = Dict{String,Any}[]   # this instance's Z-probe records
     kernel = hmatrix_device_kernel(device)
     hook = hmatrix_bem_solver(; options..., device=device, entry_type=kernel.entry_type, todev=kernel.todev,
-                              solves=solves, exterior_stats=exterior, memlog_buffer=records)
+                              solves=solves, exterior_stats=exterior, memlog_buffer=records,
+                              border_stats=borders, z_probe_stats=zprobes)
     diagnostics = () -> begin
         # Only a frequency this instance started has records; the closing record carries its wavenumber.
         isempty(records) || hmat_memlog(records, "frequency_diagnostics"; device=device, k=records[end].k)
-        isempty(solves) && isempty(exterior) && isempty(records) && return nothing
+        isempty(solves) && isempty(exterior) && isempty(records) && isempty(borders) && isempty(zprobes) && return nothing
         d = Dict{String,Any}("solver" => "hmatrix")
         if !isempty(solves)
             S = solves[end]
@@ -1099,13 +1113,13 @@ function hmatrix_external_bem_solver(; device::AbstractString="cpu", options...)
             d["gmres_apply_s"] = sum(s.apply_s for s in S.stats; init=0.0)
             d["gmres_precond_s"] = sum(s.precond_s for s in S.stats; init=0.0)
         end
-        if !isempty(HMAT_BORDER_BLR_STATS)
-            d["border_blr"] = [Dict{String,Any}(String(k) => v for (k, v) in pairs(r)) for r in HMAT_BORDER_BLR_STATS]
-            empty!(HMAT_BORDER_BLR_STATS)
+        if !isempty(borders)
+            d["border_blr"] = [Dict{String,Any}(String(k) => v for (k, v) in pairs(r)) for r in borders]
+            empty!(borders)
         end
-        if !isempty(HMAT_Z_PROBE)
-            d["z_probe"] = copy(HMAT_Z_PROBE)
-            empty!(HMAT_Z_PROBE)
+        if !isempty(zprobes)
+            d["z_probe"] = copy(zprobes)
+            empty!(zprobes)
         end
         if !isempty(records)
             d["memlog"] = [Dict{String,Any}(String(k) => v for (k, v) in pairs(r)) for r in records]

@@ -622,6 +622,93 @@ with_baseline_cpu_coupled() do
             end
             HMAT_Z_BLR_DONE[] = false
         end
+        @testset "BLR border: vector RHS, oversized leaves, per-instance records, eta check (PR #53 review)" begin
+            # 1. A single right-hand side keeps its shape through the refinement against the exact Z.
+            nb, ns = 120, 160
+            Random.seed!(53)
+            An = sparse(8.0I, nb, nb) + sprand(ComplexF64, nb, nb, 0.03)
+            PBS = sprand(ComplexF64, nb, ns, 0.03); PSB = sprand(ComplexF64, ns, nb, 0.03)
+            Pt = [[cos(2pi * i / ns), sin(2pi * i / ns), 0.0] for i in 1:ns]
+            K = [i == j ? 0.0im : exp(im * 3 * norm(Pt[i] - Pt[j])) / (30 * norm(Pt[i] - Pt[j])) for i in 1:ns, j in 1:ns]
+            PSS = sparse(Diagonal(fill(4.0 + 0im, ns))) + sparse(K .* (abs.(K) .> 0.05))
+            fa = lu(An); Zd = Matrix(PSS) - PSB * (fa \ Matrix(PBS))
+            for refine in (0, 1, 2)
+                Bz, _ = border_blr(PSS, PSB, PBS, fa, reduce(hcat, Pt); tile=32, tol=1e-10, refine=refine)
+                for b in (randn(ComplexF64, ns), randn(ComplexF64, ns))
+                    x = Bz \ b
+                    @test x isa Vector{ComplexF64}
+                    @test x ≈ vec(Bz \ reshape(b, :, 1))
+                    xd = Zd \ b
+                    @test maximum(abs.(x .- xd) ./ abs.(xd)) <= 1e-6
+                end
+                # The whole bordered preconditioner with the BLR builder: P \ b against the dense one.
+                S = collect(nb+1:nb+ns); Bi = collect(1:nb)
+                Pb = fmm_bordered_preconditioner(An, PBS, PSB, PSS, Bi, S; border_builder=(a...) -> Bz)
+                Pd = fmm_bordered_preconditioner(An, PBS, PSB, Matrix(PSS), Bi, S)
+                r = randn(ComplexF64, nb + ns)
+                yb = Pb \ r; yd = Pd \ r
+                @test yb isa Vector{ComplexF64} && maximum(abs.(yb .- yd) ./ abs.(yd)) <= 1e-6
+                Rm = [r randn(ComplexF64, nb + ns)]
+                @test _hmat_precond_ldiv(Pb, Rm)[:, 1] ≈ yb
+            end
+            # 2. A leaf of coincident positions wider than the tile is cut in index order: no panel and no
+            # diagonal tile wider than `tile` (ChatGPT's cases: 256 equal points; 64 distinct + 192 equal).
+            for (npts, ndistinct) in ((256, 0), (256, 64), (256, 256), (100, 0))
+                X = zeros(3, npts)
+                for i in 1:ndistinct
+                    X[:, i] .= (cos(2pi * i / ndistinct), sin(2pi * i / ndistinct), 0.0)
+                end
+                X[:, ndistinct+1:end] .= 10.0
+                perm, ranges = blr_ordering(X, collect(1:npts), 16)
+                @test sort(perm) == collect(1:npts)
+                # Normal leaves (<= max(8, tile ÷ 4) = 8 dofs) are still merged up to >= tile as before, so a
+                # range is at most tile + 7 wide; the coincident block is cut into ranges of exactly `tile`.
+                @test all(length(r) <= 16 + 7 for r in ranges) && first(ranges[1]) == 1 && last(ranges[end]) == npts
+                ndistinct == 0 && @test all(length(r) == 16 for r in ranges[1:end-1]) && length(ranges[end]) <= 16
+                @test all(last(ranges[i]) + 1 == first(ranges[i+1]) for i in 1:length(ranges)-1)
+                widths = Int[]
+                Zi = Matrix{ComplexF64}(I, npts, npts)
+                F = blr_lu_panels(cols -> (push!(widths, length(cols)); Zi[:, cols]), npts, perm, ranges, ones(npts),
+                                  ones(npts), sqrt(npts); tol=1e-8, X=X, eta=Inf)
+                @test maximum(widths) <= 16 + 7 && sort(widths) == sort(length.(ranges))
+                # Identity: off-diagonal tiles are rank 0, only the diagonal tiles are stored.
+                @test blr_entries(F) == sum(length(r)^2 for r in ranges) <= (16 + 7) * npts
+                ndistinct == 0 && @test blr_entries(F) <= 16 * npts
+                b = randn(ComplexF64, npts); @test F \ b ≈ b
+            end
+            # The ordering for trees that split normally is unchanged: leaves merged up to `tile`.
+            Xn = reduce(hcat, Pt)
+            pn, rn = blr_ordering(Xn, collect(1:ns), 32)
+            @test sort(pn) == collect(1:ns) && all(length(r) >= 32 for r in rn[1:end-1])
+            # 3. BLAB_HMAT_BORDER_BLR: NaN, -inf, 0 and malformed fields are rejected when read.
+            for bad in ("1024:1e-8:nan:1", "1024:1e-8:-inf:1", "1024:1e-8:0:1", "1024:1e-8:-3:1", "0:1e-8:inf:1",
+                        "1024:nan:inf:1", "1024:inf:inf:1", "1024:-1e-8:inf:1", "1024:1e-8:inf:-1", "x:1e-8:inf:1",
+                        "1024:1e-8:inf")
+                withenv("BLAB_HMAT_BORDER_BLR" => bad) do
+                    e = try; hmat_border_blr_params(); nothing; catch err; err; end
+                    @test e isa ArgumentError && occursin(repr(bad), e.msg)
+                end
+            end
+            withenv("BLAB_HMAT_BORDER_BLR" => "64:1e-8:INF:0") do
+                @test hmat_border_blr_params() == (tile=64, tol=1e-8, eta=Inf, refine=0)
+            end
+            # 4. Two solver instances, real 500 Hz solves with eta 3 and 5: each reports only its own record,
+            # in any read order; the process-wide buffer stays empty.
+            empty!(HMAT_BORDER_BLR_STATS)
+            s1 = hmatrix_external_bem_solver(; tol=HOOK_TOL, rtol=1e-9)
+            s2 = hmatrix_external_bem_solver(; tol=HOOK_TOL, rtol=1e-9)
+            withenv("BLAB_HMAT_BORDER_FORMAT" => "blr", "BLAB_HMAT_BORDER_BLR" => "64:1e-8:3:1") do
+                build(500.0; bem_solver=s1.bem_solver)
+            end
+            withenv("BLAB_HMAT_BORDER_FORMAT" => "blr", "BLAB_HMAT_BORDER_BLR" => "64:1e-8:5:1") do
+                build(500.0; bem_solver=s2.bem_solver)
+            end
+            @test isempty(HMAT_BORDER_BLR_STATS)
+            d2 = s2.diagnostics(); d1 = s1.diagnostics()
+            @test [r["eta"] for r in d2["border_blr"]] == [5.0]
+            @test [r["eta"] for r in d1["border_blr"]] == [3.0]
+            @test s1.diagnostics() === nothing && s2.diagnostics() === nothing
+        end
         @testset "Float32 border block of the preconditioner (issue #47)" begin
             nb, ns = 40, 30
             An = sparse(10.0I, nb, nb) + sprand(ComplexF64, nb, nb, 0.1)

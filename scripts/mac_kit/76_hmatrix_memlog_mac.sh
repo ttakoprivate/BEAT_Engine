@@ -11,7 +11,8 @@
 # VARIANTS="plain gc" (csak plain|gc|f32|cpu, más értékkel a szkript az első futás előtt leáll) (gc: teljes GC minden feljegyzés előtt, csak diagnózis;
 # f32: a peremblokk Z Float32-ben, BLAB_HMAT_BORDER_PRECISION=float32; cpu: H(A)/H(C) a CPU-n épül,
 # BLAB_HMATRIX_DEVICE=cpu, lassabb). A bemelegítés feljegyzései is
-# bekerülnek: <futás>.memlog.txt (BLAB_HMAT_MEMLOG_FILE).
+# bekerülnek: <futás>.memlog.txt (BLAB_HMAT_MEMLOG_FILE). WARMUP=0|1|2 (alap 2; 0/1 csak olyan BRANCH-csel, amelynek
+# workere ismeri a --warmup-frequencies kapcsolót, különben a szkript az első futás előtt leáll).
 # A modellek adatai (kérés, háló, eredmények) csak ezen a gépen maradnak.
 source "$(dirname "$0")/_common.sh"
 MODELS="${MODELS:-h245}"; F="${F:-20000}"; VARIANTS="${VARIANTS:-plain gc}"
@@ -27,6 +28,16 @@ WT="$KIT/wt/hmatmemlog"
 git -C "$B" fetch https://github.com/ttakoprivate/BEAT_Engine.git "$BRANCH" || die "branch $BRANCH nem tölthető le"
 rm -rf "$WT"; git -C "$B" worktree prune; git -C "$B" worktree add --detach "$WT" FETCH_HEAD || die "worktree"
 SHA=$(git -C "$WT" rev-parse --short HEAD)
+# Bemelegítés: WARMUP üresen vagy 2-vel a jelzőt ki sem adjuk (a régebbi workerek, pl. claude/hmat-memlog, nem
+# ismerik, és a kapcsolót a parser elutasítja, #53 review); 0 vagy 1 csak olyan branchcsel, amelynek workere ismeri.
+WARG=()
+case "${WARMUP:-2}" in
+  2) ;;
+  0|1) grep -q -- '--warmup-frequencies' "$WT/scripts/benchmark_worker.py" \
+         || die "WARMUP=$WARMUP: a $BRANCH ($SHA) workere nem ismeri a --warmup-frequencies kapcsolót (BRANCH=claude/hmat-border-blr)"
+       WARG=(--warmup-frequencies "$WARMUP") ;;
+  *) die "WARMUP=$WARMUP: csak 0, 1 vagy 2" ;;
+esac
 RES="$KIT/results/$(date +%Y%m%d-%H%M)-hmat-memlog"; mkdir -p "$RES"; cd "$RES"
 echo "commit $SHA tol $TOL variants $VARIANTS" | tee meta.txt
 [ -d "$KIT/fmm/env" ] || die "hiányzik a H-mátrix csomagkörnyezet: $KIT/fmm/env"
@@ -52,7 +63,7 @@ for M in $MODELS; do
       BLAB_HMAT_MEMLOG_FILE="$OUT.memlog.txt" JULIA_LOAD_PATH="@:$KIT/fmm/env:@stdlib" \
       "${PY[@]}" "$WT/scripts/benchmark_worker.py" --request "$RES/${M}_request.json" --backend cpu \
       --precision float64 --frequencies "$F" --threads "$CORES" --label "hmat-memlog $V $HDEV tol=$TOL $M" \
-      --warmup-frequencies "${WARMUP:-2}" --out "$OUT.json" >"$OUT.log" 2>&1 || { echo "HIBA $V $M (lásd log)"; FAILED=1; }
+      ${WARG[@]+"${WARG[@]}"} --out "$OUT.json" >"$OUT.log" 2>&1 || { echo "HIBA $V $M (lásd log)"; FAILED=1; }
     tail -1 "$OUT.log"
     [ -f "$OUT.json" ] && "${PY[@]}" "$WT/scripts/mac_kit/hmat_memlog_report.py" "$OUT.json" --log "$OUT.memlog.txt" \
       | tee "$OUT.txt"
