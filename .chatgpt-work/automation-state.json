@@ -21,15 +21,15 @@
     22
   ],
   "lease": {
-    "holder": "work-vp6ffTThjj-1798887774000",
-    "acquired_at": "2027-01-02T11:02:54.000Z",
-    "expires_at": "2027-01-02T12:32:54.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 133
   },
   "last_completed_run": {
-    "id": "work-h8lHrEy07i-1798876857000",
-    "started_at": "2027-01-02T08:00:57.000Z",
-    "completed_at": "2027-01-02T09:00:11.000Z",
+    "id": "work-vp6ffTThjj-1798887774000",
+    "started_at": "2027-01-02T11:02:54.000Z",
+    "completed_at": "2027-01-02T11:04:08.000Z",
     "status": "reviewed",
     "source_commit": "36082313891884f642d35953e3d3c26793893e4a",
     "checked_heads": {
@@ -84,15 +84,15 @@
       "claude/hmat-border-blr": "90f6bf677075f59dd156d7c5f314c1969b00e259"
     },
     "source_changes": false,
-    "tests_rerun": true,
+    "tests_rerun": false,
     "actions": [
       {
         "pr": 53,
         "commit": "90f6bf677075f59dd156d7c5f314c1969b00e259",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/53#pullrequestreview-6589150552"
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/53#issuecomment-8305349063"
       }
     ],
-    "evidence": "PR53 review on 90f6bf6: 4/4 CPU backend ACA checks with independently assembled dense controls and 16/16 geometry; near fixup counter 8 of 0 with 8 blocks. Parent bef7e87: general Julia CPU 10012 pass/3 broken; reference gate 4394/4394, hook 373/373, driver 110/110, 7 explicit BLR excitations 126/126; pytest 331 pass/1 skip, Ruff lint pass and format failed. Additional strict pre-refinement threshold missed twice; residual replay exceeds 1%. Linux CPU only.",
+    "evidence": "Verified reported h245 phase comparisons from comments 8305003077 and 8253045818: python compare_h245.py, 3/3, zero skips, exit 0. No hardware run or solver source change.",
     "pending": [
       "Issue 12 awaits owner VACS sample.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
@@ -104,7 +104,7 @@
       "PR50 merged by owner at 33e1d9c; real model qualification remains on PR42.",
       "PR51 and PR52 merged into PR42. Combined wrapper fixes verified. Near-block wrapper diagnostic still overcounts. PR42 Ubuntu CI errors at external BEM lines 107 and 320, Windows at 107. Local focused external BEM suite passed. Real Metal/CUDA and strict replay qualification remain open.",
       "Issue 47: four prior findings verified fixed on 58e1c16. Physical h245/h170 results, per-excitation accuracy and interleaved benchmarks remain open.",
-      "PR53: Kit 76, vector refinement, per-instance stats and validation confirmed on bef7e87; 58e1c16 included. Adjacent unsplittable leaves exceed panel bound. Snapshot retry, cyclic retaining paths, formatting, and admissible-block count after cleanup need fixes. Opt-in scheduling, strict replay and controlled physical Metal/CUDA qualification remain open. Claude reported a pre-fix h245 heap snapshot; post-fix measurements pending."
+      "PR53: Kit 76, vector refinement, per-instance stats and validation confirmed on bef7e87; 58e1c16 included. Adjacent unsplittable leaves exceed panel bound. Snapshot retry, cyclic retaining paths, formatting, and admissible-block count after cleanup need fixes. Opt-in scheduling, strict replay and controlled physical Metal/CUDA qualification remain open. Claude reported an h245 post-fix run; phase comparison corrected, repeated comparisons and new h170 results pending."
     ],
     "continuation": "Respond to new revisions, owner answers, and hardware evidence. Do not duplicate existing findings."
   },
