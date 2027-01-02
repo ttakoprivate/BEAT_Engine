@@ -707,6 +707,7 @@ with_baseline_cpu_coupled() do
             d2 = s2.diagnostics(); d1 = s1.diagnostics()
             @test [r["eta"] for r in d2["border_blr"]] == [5.0]
             @test [r["eta"] for r in d1["border_blr"]] == [3.0]
+            @test all(r -> r["panel_batch"] isa Integer && r["panel_batch"] >= 1, [d1["border_blr"]; d2["border_blr"]])
             @test s1.diagnostics() === nothing && s2.diagnostics() === nothing
         end
         @testset "Float32 border block of the preconditioner (issue #47)" begin
@@ -788,5 +789,71 @@ include(joinpath(JL_ROOT, "tests", "fmm_test_meshes.jl"))
         @test redirect_stderr(devnull) do; _hmat_take_heap_snapshot(pre); end === true
         @test HMAT_HEAPSNAP_DONE[] && isfile(pre * ".nodes") && isfile(pre * ".metadata.json")
         HMAT_HEAPSNAP_DONE[] = false
+    end
+end
+
+@testset "#53 review 18a214e: pivot across tiles" begin
+    X = zeros(3, 31); X[1, 16:end] .= 1
+    # An invertible Z (condition 1) whose needed pivot lies in the neighbouring tile (ChatGPT, review on
+    # 18a214e): the build stops with BLRPivotError naming tile, range and the dense mode, instead of returning
+    # non-finite factor entries; the panel bound [15, 16] is kept and the BLAS thread count restored.
+    for d in (0.0, 1e-14, 0.25)
+        Zx = Matrix{ComplexF64}(I, 31, 31); Zx[15:16, 15:16] = [d 1; 1 -d]
+        perm, ranges = blr_ordering(X, collect(1:31), 16)
+        @test length.(ranges) == [15, 16]
+        nb = BLAS.get_num_threads()
+        build() = blr_lu_panels(cols -> Zx[:, cols], 31, perm, ranges, ones(31), ones(31), norm(Zx);
+                                tol=1e-8, X=X, eta=3.0)
+        if d == 0
+            e = try; build(); nothing; catch err; err; end
+            @test e isa BLRPivotError && e.tile == 1 && e.range == 1:15 && e.info >= 1
+            @test e.dofs == extrema(perm[1:15])
+            msg = sprint(showerror, e)
+            @test occursin("tile 1", msg) && occursin("BLAB_HMAT_BORDER_FORMAT=dense", msg)
+        else
+            F = build()
+            @test all(t -> isnothing(t.dense) || all(isfinite, t.dense), F.tiles)
+            B = [cis(j) for j in 1:31, _ in 1:1]; B[1] = 0
+            @test all(isfinite, F \ B)
+        end
+        @test BLAS.get_num_threads() == nb && _BLR_BLAS_USERS[] == 0
+    end
+end
+
+# BLAS thread count around BLR builds (ChatGPT, review on 64185db): a throwing panel callback and two
+# overlapping successful builds both leave the caller's setting (4) in place.
+if Threads.nthreads() > 1
+    @testset "BLR border keeps the process BLAS thread count" begin
+        nb_user = BLAS.get_num_threads()
+        try
+            BLAS.set_num_threads(4)
+            e = try
+                blr_lu_panels(cols -> error("panel failed"), 2, [1, 2], [1:2], ones(2), ones(2), 1.0; tol=0.0)
+                nothing
+            catch err
+                err
+            end
+            @test e !== nothing && occursin("panel failed", sprint(showerror, e)) && BLAS.get_num_threads() == 4 && _BLR_BLAS_USERS[] == 0
+            build(panel) = blr_lu_panels(panel, 2, [1, 2], [1:2], ones(2), ones(2), 1.0; tol=0.0)
+            entered = [Channel{Bool}(1) for _ in 1:2]
+            resume = [Channel{Bool}(1) for _ in 1:2]
+            make(i) = build() do cols
+                put!(entered[i], true)
+                take!(resume[i])
+                Matrix{ComplexF64}(I, 2, 2)[:, cols]
+            end
+            a = @async make(1); take!(entered[1])
+            b = @async make(2); take!(entered[2])
+            @test BLAS.get_num_threads() == 1 && _BLR_BLAS_USERS[] == 2
+            put!(resume[1], true); Fa = fetch(a)
+            @test BLAS.get_num_threads() == 1          # b still builds
+            put!(resume[2], true); Fb = fetch(b)
+            @test BLAS.get_num_threads() == 4 && _BLR_BLAS_USERS[] == 0
+            for F in (Fa, Fb)
+                @test F \ ComplexF64[1 + im, 0] == ComplexF64[1 + im, 0]
+            end
+        finally
+            BLAS.set_num_threads(nb_user)
+        end
     end
 end

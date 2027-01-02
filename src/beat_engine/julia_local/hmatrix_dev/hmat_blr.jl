@@ -29,6 +29,56 @@ struct BLRLU
     cs::Vector{Float64}
 end
 
+# A diagonal tile whose local LU is singular or not finite. Pivoting does not cross tiles, so an invertible Z
+# can still have such a tile (e.g. a needed pivot in the neighbouring tile); the build stops here instead of
+# returning a factor that fails only when applied (#53, ChatGPT review on 18a214e).
+struct BLRPivotError <: Exception
+    tile::Int                      # tile number in the factorization order
+    range::UnitRange{Int}          # its dofs in the permuted (tiled) order
+    dofs::Tuple{Int,Int}           # smallest and largest original index among them
+    info::Int                      # LAPACK info (> 0: zero pivot at that local column), 0 when only non-finite
+end
+Base.showerror(io::IO, e::BLRPivotError) = print(io, "BLR border: diagonal tile ", e.tile, " (permuted dofs ",
+    e.range, ", original indices ", e.dofs[1], "..", e.dofs[2], ") has a ",
+    e.info > 0 ? "zero pivot at local column $(e.info)" : "non-finite LU",
+    "; pivoting does not cross tiles. Use the dense border (BLAB_HMAT_BORDER_FORMAT=dense) for this model.")
+
+# Process-wide BLAS thread count while BLR builds run (#53, ChatGPT review on 64185db). The first build to
+# enter records the caller's setting, every active build keeps BLAS single-threaded outside its diagonal
+# LU, and the last one to leave restores the recorded value, also when a build throws. A diagonal LU gets
+# the recorded thread count only while its build is the only active one.
+const _BLR_BLAS_LOCK = ReentrantLock()
+const _BLR_BLAS_USERS = Ref(0)
+const _BLR_BLAS_SAVED = Ref(1)
+function _blr_blas_enter()
+    lock(_BLR_BLAS_LOCK) do
+        _BLR_BLAS_USERS[] == 0 && (_BLR_BLAS_SAVED[] = BLAS.get_num_threads())
+        _BLR_BLAS_USERS[] += 1
+        Threads.nthreads() > 1 && BLAS.set_num_threads(1)
+    end
+    return nothing
+end
+function _blr_blas_leave()
+    lock(_BLR_BLAS_LOCK) do
+        _BLR_BLAS_USERS[] -= 1
+        _BLR_BLAS_USERS[] == 0 && Threads.nthreads() > 1 && BLAS.set_num_threads(_BLR_BLAS_SAVED[])
+    end
+    return nothing
+end
+function _blr_blas_critical(f)
+    Threads.nthreads() > 1 || return f()
+    lock(_BLR_BLAS_LOCK) do
+        _BLR_BLAS_USERS[] == 1 && BLAS.set_num_threads(_BLR_BLAS_SAVED[])
+    end
+    try
+        return f()
+    finally
+        lock(_BLR_BLAS_LOCK) do
+            _BLR_BLAS_USERS[] >= 1 && BLAS.set_num_threads(1)
+        end
+    end
+end
+
 # Truncated low-rank form of a dense block, or nothing when it does not pay off. Adaptive randomized range
 # finder (cost O(p q r) instead of a full SVD's O(p q min(p,q))): the sketch width doubles until the rank
 # found stays below it and a posterior estimate of ||A - Q Q' A|| (8 probe vectors) is below `abstol`.
@@ -156,6 +206,15 @@ compressed at `tol * scale` (`scale` ~ ||diag(rs) Z diag(cs)||_F); the full matr
 function blr_lu_panels(panel, m::Int, perm::Vector{Int}, ranges::Vector{UnitRange{Int}}, rs::Vector{Float64},
         cs::Vector{Float64}, scale::Float64; tol::Float64=1e-8, X::Union{Nothing,AbstractMatrix}=nothing,
         eta::Float64=1.0, timings::Union{Nothing,Dict{String,Float64}}=nothing, batch::Int=1)
+    _blr_blas_enter()
+    try
+        return _blr_lu_panels(panel, m, perm, ranges, rs, cs, scale, tol, X, eta, timings, batch)
+    finally
+        _blr_blas_leave()
+    end
+end
+
+function _blr_lu_panels(panel, m, perm, ranges, rs, cs, scale, tol, X, eta, timings, batch)
     t_tiles = time()
     T = length(ranges)
     abstol = tol * scale
@@ -171,8 +230,7 @@ function blr_lu_panels(panel, m::Int, perm::Vector{Int}, ranges::Vector{UnitRang
     end
     # Tile columns in batches of `batch` (issue #47): their panels are formed in parallel (`panel(cols, slot)`,
     # slot = 1..batch, so each slot can use its own solver workspace), then all their tiles are compressed
-    # in parallel. Peak extra memory: `batch` panels of m x tile.
-    nb0 = BLAS.get_num_threads(); Threads.nthreads() > 1 && BLAS.set_num_threads(1)
+    # in parallel. Peak extra memory: `batch` panels of m x tile. BLAS is single-threaded (_blr_blas_enter).
     for j0 in 1:batch:T
         js = j0:min(j0 + batch - 1, T)
         Ps = Vector{Matrix{ComplexF64}}(undef, length(js))
@@ -193,7 +251,6 @@ function blr_lu_panels(panel, m::Int, perm::Vector{Int}, ranges::Vector{UnitRang
         end
         Ps = nothing
     end
-    BLAS.set_num_threads(nb0)
     isnothing(timings) || (timings["tiles_s"] = time() - t_tiles)
     t_factor = time()
     # Low-rank updates are accumulated (U/V concatenated) and recompressed only when the accumulated rank
@@ -206,13 +263,14 @@ function blr_lu_panels(panel, m::Int, perm::Vector{Int}, ranges::Vector{UnitRang
         end
     end
     piv = Vector{Vector{Int}}(undef, T)
-    nb = BLAS.get_num_threads(); par = Threads.nthreads() > 1
     for k in 1:T
-        # The diagonal LU is on the critical path: all BLAS threads for it; the tile loops around it run
-        # on Julia threads with single-threaded BLAS (no oversubscription).
-        par && BLAS.set_num_threads(nb)
-        F = lu!(tiles[k, k].dense; check=false)
-        par && BLAS.set_num_threads(1)
+        # The diagonal LU is on the critical path: all BLAS threads for it (when no other build runs); the
+        # tile loops around it run on Julia threads with single-threaded BLAS (no oversubscription).
+        F = _blr_blas_critical(() -> lu!(tiles[k, k].dense; check=false))
+        if F.info > 0 || !all(isfinite, F.factors)
+            r = ranges[k]
+            throw(BLRPivotError(k, r, extrema(view(perm, r)), max(F.info, 0)))
+        end
         piv[k] = F.p
         Lkk = UnitLowerTriangular(F.factors); Ukk = UpperTriangular(F.factors)
         # Row panel: U_kj = L_kk \ P_k A_kj
@@ -269,7 +327,6 @@ function blr_lu_panels(panel, m::Int, perm::Vector{Int}, ranges::Vector{UnitRang
             end
         end
     end
-    BLAS.set_num_threads(nb)
     isnothing(timings) || (timings["factor_s"] = time() - t_factor)
     return BLRLU(perm, ranges, tiles, piv, tol, scale, rs, cs)
 end
