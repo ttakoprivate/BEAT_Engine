@@ -635,6 +635,32 @@ function hmat_z_blr_variants(; tile=nothing, tols=nothing, equilibrate::Bool=tru
     return Tuple((Int(tile), equilibrate, Float64(t), Inf) for t in tols)
 end
 
+"""
+    hmat_z_blr_parse_variants(spec) -> Tuple or nothing
+
+`BLAB_HMAT_Z_BLR_VARIANTS="tile:tol:eta,..."` (eta `inf` = no near-tile skip) as probe variants
+`(tile, true, tol, eta)`; empty -> `nothing` (default variants). Every entry must have exactly three
+fields (positive integer tile, positive tol, positive or `inf` eta), otherwise an `ArgumentError` naming
+the entry.
+"""
+function hmat_z_blr_parse_variants(spec::AbstractString)
+    isempty(strip(spec)) && return nothing
+    vs = Tuple{Int,Bool,Float64,Float64}[]
+    for entry in split(spec, ",")
+        f = split(strip(entry), ":")
+        bad(why) = throw(ArgumentError("BLAB_HMAT_Z_BLR_VARIANTS: entry $(repr(String(entry))) $why " *
+                                       "(expected tile:tol:eta, e.g. 1024:1e-8:inf)"))
+        length(f) == 3 || bad("has $(length(f)) field(s), not 3")
+        tile = tryparse(Int, f[1]); tol = tryparse(Float64, f[2])
+        eta = lowercase(f[3]) == "inf" ? Inf : tryparse(Float64, f[3])
+        (tile isa Int && tile > 0) || bad("has no positive integer tile")
+        (tol isa Float64 && isfinite(tol) && tol > 0) || bad("has no positive tolerance")
+        (eta isa Float64 && eta > 0) || bad("has no positive eta (or inf)")
+        push!(vs, (tile, true, tol, eta))
+    end
+    return Tuple(vs)
+end
+
 function hmat_z_blr_probe(Z::AbstractMatrix, S2, coordof::AbstractDict; tile=nothing, tols=nothing,
         equilibrate::Bool=true, nrhs::Int=4, refine_steps::Int=3, variants=nothing)
     refine_steps >= 1 || throw(ArgumentError("hmat_z_blr_probe: refine_steps must be >= 1"))
@@ -681,6 +707,7 @@ function hmat_z_blr_probe(Z::AbstractMatrix, S2, coordof::AbstractDict; tile=not
             res[key * "_eq_residual_refined"] = eqr[2]
             res[key * "_rel_residual_steps"] = raw
             res[key * "_eq_residual_steps"] = eqr
+            res[key * "_rel_residual_steps_per_rhs"] = rawc
             res[key * "_eq_residual_steps_per_rhs"] = eqc
             # Largest ratio of consecutive equilibrated residuals over all steps and right-hand sides:
             # < 1 means every observed step contracted for every right-hand side.
@@ -719,6 +746,30 @@ hmat_z_probe_enabled() = get(ENV, "BLAB_HMAT_Z_PROBE", "0") in ("1", "true", "ye
 const HMAT_Z_PROBE = Dict{String,Any}[]
 const HMAT_BORDER_BLR_STATS = NamedTuple[]
 const HMAT_Z_BLR_DONE = Ref(false)
+
+"""
+    hmat_z_blr_maybe_probe!(r, Z, S2, coordof) -> r
+
+The BLR part of the Z probe callback. The variants are expensive (minutes each): once per process, i.e.
+in the first warm-up frequency, with `BLAB_HMAT_Z_BLR_PROBE=1`, for every frequency with `=all`. Variants
+from `BLAB_HMAT_Z_BLR_VARIANTS="tile:tol:eta,..."` (eta `inf` = no near-tile skip). An invalid setting is
+recorded as `blr_variants_error` and does not use up the once-per-process probe; the once-marker is set
+only after a completed probe.
+"""
+function hmat_z_blr_maybe_probe!(r::AbstractDict, Z, S2, coordof)
+    blr = get(ENV, "BLAB_HMAT_Z_BLR_PROBE", "0")
+    (blr == "all" || (blr in ("1", "true", "yes") && !HMAT_Z_BLR_DONE[])) || return r
+    vs = try
+        hmat_z_blr_parse_variants(get(ENV, "BLAB_HMAT_Z_BLR_VARIANTS", ""))
+    catch e
+        e isa ArgumentError || rethrow()
+        r["blr_variants_error"] = sprint(showerror, e)
+        return r
+    end
+    merge!(r, isnothing(vs) ? hmat_z_blr_probe(Z, S2, coordof) : hmat_z_blr_probe(Z, S2, coordof; variants=vs))
+    HMAT_Z_BLR_DONE[] = true
+    return r
+end
 
 function _hmat_build_A(bem, p1, dp0, k, rule, op, symmetry, entry_type, todev, leaf, eta, tol)
     o = FastOracle(bem, p1, dp0, k, rule, op, symmetry)
@@ -898,19 +949,7 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
                 end
                 zprobe = !hmat_z_probe_enabled() ? nothing : (Z, S2) -> begin
                     r = hmat_z_probe(Z, S2, coordof; leaf=leaf, eta=eta)
-                    # The BLR variants are expensive (minutes each): once per process, i.e. in the first
-                    # warm-up frequency, unless BLAB_HMAT_Z_BLR_PROBE=all.
-                    blr = get(ENV, "BLAB_HMAT_Z_BLR_PROBE", "0")
-                    if blr == "all" || (blr in ("1", "true", "yes") && !HMAT_Z_BLR_DONE[])
-                        HMAT_Z_BLR_DONE[] = true
-                        # BLAB_HMAT_Z_BLR_VARIANTS="tile:tol:eta,..." (eta "inf" = no near-tile skip)
-                        spec = get(ENV, "BLAB_HMAT_Z_BLR_VARIANTS", "")
-                        vs = isempty(spec) ? nothing : Tuple((parse(Int, f[1]), true, parse(Float64, f[2]),
-                            lowercase(f[3]) == "inf" ? Inf : parse(Float64, f[3]))
-                            for f in (split(v, ":") for v in split(spec, ",")))
-                        merge!(r, isnothing(vs) ? hmat_z_blr_probe(Z, S2, coordof) :
-                                  hmat_z_blr_probe(Z, S2, coordof; variants=vs))
-                    end
+                    hmat_z_blr_maybe_probe!(r, Z, S2, coordof)
                     push!(HMAT_Z_PROBE, r)
                     isnothing(mlog) || mlog("z_probe"; (Symbol(k) => v for (k, v) in r)...)
                     println(stderr, "[hmat-zprobe] ", r)

@@ -574,6 +574,54 @@ with_baseline_cpu_coupled() do
                 @test_throws ErrorException hmat_border_format()
             end
         end
+        @testset "BLR compression and probe settings (ChatGPT review on #47, 57161d2)" begin
+            # 1. Rank 0 must pass the posterior check: singular values 1.05, 0.9, ... at abstol 1 (the sketch
+            # can miss 1.05). Result: rank >= 1 or dense, never a dropped tile; error <= abstol either way.
+            A = Matrix{ComplexF64}(Diagonal([1.05; fill(0.9, 127)]))
+            for seed in (1, 7, 47, 181)
+                Random.seed!(seed)
+                c = _blr_compress(A, 1.0)
+                err = isnothing(c) ? 0.0 : opnorm(A - c[1] * c[2]')
+                @test err <= 1.0
+                @test isnothing(c) || size(c[1], 2) >= 1
+            end
+            @test _blr_compress(zeros(ComplexF64, 128, 128), 1.0) !== nothing   # exact zero tile: rank 0
+            # 2. Square tiles 65..81 (no room for the first sketch): direct SVD, low rank is kept.
+            for w in (65, 80, 81, 82, 96)
+                u = randn(ComplexF64, w); v = randn(ComplexF64, w)
+                c1 = _blr_compress(u * v', 1e-10); c0 = _blr_compress(zeros(ComplexF64, w, w), 1e-10)
+                @test c1 !== nothing && size(c1[1], 2) == 1 && norm(c1[1] * c1[2]' - u * v') <= 1e-8 * norm(u) * norm(v)
+                @test c0 !== nothing && size(c0[1], 2) == 0
+            end
+            # 3. The raw residual sequence per right-hand side is returned as well.
+            n = 16; Zi = Matrix{ComplexF64}(2I, n, n); ci = Dict(i => [Float64(i), 0.0, 0.0] for i in 1:n)
+            ri = hmat_z_blr_probe(Zi, collect(1:n), ci; nrhs=2, refine_steps=2, variants=((8, true, 1e-8),))
+            ks = "blr_t8_eq_1.0e-8_rel_residual_steps_per_rhs"
+            @test length(ri[ks]) == 3 && length(ri[ks][1]) == 2
+            @test maximum(ri[ks][1]) <= 1e-14
+            # 4. Variant settings: exactly three fields, the bad entry named, the once-marker kept unused.
+            @test hmat_z_blr_parse_variants("") === nothing
+            @test hmat_z_blr_parse_variants("8:1e-8:inf,16:1e-7:5") == ((8, true, 1e-8, Inf), (16, true, 1e-7, 5.0))
+            for bad in ("8:1e-8:inf,16:1e-7", "8:1e-8:inf:1", "x:1e-8:inf", "8:-1:inf", "8:1e-8:0", "0:1e-8:inf")
+                e = try; hmat_z_blr_parse_variants(bad); nothing; catch err; err; end
+                @test e isa ArgumentError
+                @test e isa ArgumentError && occursin(repr(String(last(split(bad, ",")))), e.msg)
+            end
+            HMAT_Z_BLR_DONE[] = false
+            withenv("BLAB_HMAT_Z_BLR_PROBE" => "1", "BLAB_HMAT_Z_BLR_VARIANTS" => "8:1e-8:inf,16:1e-7") do
+                r1 = hmat_z_blr_maybe_probe!(Dict{String,Any}(), Zi, collect(1:n), ci)
+                @test haskey(r1, "blr_variants_error") && occursin("16:1e-7", r1["blr_variants_error"])
+                @test !HMAT_Z_BLR_DONE[]
+            end
+            withenv("BLAB_HMAT_Z_BLR_PROBE" => "1", "BLAB_HMAT_Z_BLR_VARIANTS" => "8:1e-8:inf,16:1e-7:5") do
+                r2 = hmat_z_blr_maybe_probe!(Dict{String,Any}(), Zi, collect(1:n), ci)
+                @test haskey(r2, "blr_t8_eq_1.0e-8_rel_residual") && haskey(r2, "blr_t16_eq_1.0e-7_eta5.0_rel_residual")
+                @test HMAT_Z_BLR_DONE[]
+                r3 = hmat_z_blr_maybe_probe!(Dict{String,Any}(), Zi, collect(1:n), ci)
+                @test isempty(r3)
+            end
+            HMAT_Z_BLR_DONE[] = false
+        end
         @testset "Float32 border block of the preconditioner (issue #47)" begin
             nb, ns = 40, 30
             An = sparse(10.0I, nb, nb) + sprand(ComplexF64, nb, nb, 0.1)

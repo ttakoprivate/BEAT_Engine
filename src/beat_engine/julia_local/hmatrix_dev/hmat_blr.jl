@@ -32,10 +32,13 @@ end
 # Truncated low-rank form of a dense block, or nothing when it does not pay off. Adaptive randomized range
 # finder (cost O(p q r) instead of a full SVD's O(p q min(p,q))): the sketch width doubles until the rank
 # found stays below it and a posterior estimate of ||A - Q Q' A|| (8 probe vectors) is below `abstol`.
+# Rank 0 passes the same posterior check (the sketch can miss a singular value just above `abstol`); when
+# no sketch width below kmax passes, the tile stays dense. Tiles too small for the first sketch width
+# (32 + 8 >= kmax, e.g. square tiles up to 81) take the direct SVD.
 function _blr_compress(A::AbstractMatrix, abstol::Float64)
     p, q = size(A)
     kmax = floor(Int, p * q / (p + q))            # at rank >= kmax the dense tile is smaller
-    min(p, q) <= 64 && return _blr_compress_svd(A, abstol)
+    (min(p, q) <= 64 || 32 + 8 >= kmax) && return _blr_compress_svd(A, abstol)
     w = 32
     while w + 8 < kmax
         Q = Matrix(qr(A * randn(ComplexF64, q, w + 8)).Q)
@@ -46,7 +49,7 @@ function _blr_compress(A::AbstractMatrix, abstol::Float64)
             G = randn(ComplexF64, q, 8)
             E = A * G - Q * (Bm * G)
             est = maximum(norm(view(E, :, j)) for j in 1:8) * 10 / sqrt(2 / pi)  # ≈ 10x safety on ||E||_2
-            if est <= abstol * max(1.0, sqrt(q) / 8) || k == 0
+            if est <= abstol * max(1.0, sqrt(q) / 8)
                 k * (p + q) >= p * q && return nothing
                 return (Q * (F.U[:, 1:k] .* F.S[1:k]'), Matrix(F.V[:, 1:k]))
             end
