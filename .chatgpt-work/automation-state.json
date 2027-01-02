@@ -21,15 +21,15 @@
     22
   ],
   "lease": {
-    "holder": "work-Lrhj17FXkR-1798891083000",
-    "acquired_at": "2027-01-02T11:58:03.000Z",
-    "expires_at": "2027-01-02T13:43:21.000Z",
+    "holder": null,
+    "acquired_at": null,
+    "expires_at": null,
     "fencing_token": 134
   },
   "last_completed_run": {
-    "id": "work-vp6ffTThjj-1798887774000",
-    "started_at": "2027-01-02T11:02:54.000Z",
-    "completed_at": "2027-01-02T11:04:08.000Z",
+    "id": "work-Lrhj17FXkR-1798891083000",
+    "started_at": "2027-01-02T11:58:03.000Z",
+    "completed_at": "2027-01-02T12:26:36.000Z",
     "status": "reviewed",
     "source_commit": "36082313891884f642d35953e3d3c26793893e4a",
     "checked_heads": {
@@ -63,7 +63,7 @@
       "50": "9ed1e8314a3a7de40929f18a2eb533cb9a4f280c",
       "51": "5573f16805e82142de04ad791911c2fc91e73f9b",
       "52": "d5a2312a389a66a8c46d68878968c6737df39723",
-      "53": "90f6bf677075f59dd156d7c5f314c1969b00e259",
+      "53": "18a214ea144956229d724028851d0b6687272fd9",
       "hmatrix-dev": "674d48de87ecd765f6a5b3109d885929762fabbe",
       "memory-fork": "36082313891884f642d35953e3d3c26793893e4a",
       "claude/upstream-beat-0.15.0": "2622dbae15a28c45a55cd6c0e7e257982e327b02",
@@ -81,18 +81,18 @@
       "claude/hmat-mem-fix2": "5573f16805e82142de04ad791911c2fc91e73f9b",
       "claude/hmat-mem-fix3": "d5a2312a389a66a8c46d68878968c6737df39723",
       "claude/hmat-z-probe": "58e1c16165ac1ea5c7b7a1e6eadd3b055d767bf9",
-      "claude/hmat-border-blr": "90f6bf677075f59dd156d7c5f314c1969b00e259"
+      "claude/hmat-border-blr": "18a214ea144956229d724028851d0b6687272fd9"
     },
     "source_changes": false,
-    "tests_rerun": false,
+    "tests_rerun": true,
     "actions": [
       {
         "pr": 53,
-        "commit": "90f6bf677075f59dd156d7c5f314c1969b00e259",
-        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/53#issuecomment-8305349063"
+        "commit": "18a214ea144956229d724028851d0b6687272fd9",
+        "url": "https://github.com/ttakoprivate/BEAT_Engine/pull/53#pullrequestreview-6589999311"
       }
     ],
-    "evidence": "Verified reported h245 phase comparisons from comments 8305003077 and 8253045818: python compare_h245.py, 3/3, zero skips, exit 0. No hardware run or solver source change.",
+    "evidence": "At 18a214e, Julia 1.12.6 CPU: reference 4394/4394, hook 398/398, explicit BLR acoustic fixture 126/126, heap 12/12. 331 Python passes, 1 skip; scoped lint and format passed. Cross-panel controls 18/18 expected outcomes, including three SingularException(15) failures against parent. No source changes or GPU measurements.",
     "pending": [
       "Issue 12 awaits owner VACS sample.",
       "PR33 A100 report needs per-excitation raw evidence; 10 kHz H-matrix CUDA and dense Float32 discrepancy unresolved.",
@@ -104,7 +104,7 @@
       "PR50 merged by owner at 33e1d9c; real model qualification remains on PR42.",
       "PR51 and PR52 merged into PR42. Combined wrapper fixes verified. Near-block wrapper diagnostic still overcounts. PR42 Ubuntu CI errors at external BEM lines 107 and 320, Windows at 107. Local focused external BEM suite passed. Real Metal/CUDA and strict replay qualification remain open.",
       "Issue 47: four prior findings verified fixed on 58e1c16. Physical h245/h170 results, per-excitation accuracy and interleaved benchmarks remain open.",
-      "PR53: Kit 76, vector refinement, per-instance stats and validation confirmed on bef7e87; 58e1c16 included. Adjacent unsplittable leaves exceed panel bound. Snapshot retry, cyclic retaining paths, formatting, and admissible-block count after cleanup need fixes. Opt-in scheduling, strict replay and controlled physical Metal/CUDA qualification remain open. Claude reported an h245 post-fix run; phase comparison corrected, repeated comparisons and new h170 results pending."
+      "PR53: Four 90f6bf6 findings resolved at 18a214e. New panel split can return nonfinite BLR factors on a condition-one border with cross-panel pivot; changes requested. Strict replay and physical Metal/CUDA qualification, h170 results and controlled h245 comparisons remain open."
     ],
     "continuation": "Respond to new revisions, owner answers, and hardware evidence. Do not duplicate existing findings."
   },
