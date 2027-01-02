@@ -754,6 +754,7 @@ end
 
 hmat_z_probe_enabled() = get(ENV, "BLAB_HMAT_Z_PROBE", "0") in ("1", "true", "yes")
 const HMAT_Z_PROBE = Dict{String,Any}[]
+const HMAT_HEAPSNAP_DONE = Ref(false)
 const HMAT_BORDER_BLR_STATS = NamedTuple[]
 const HMAT_Z_BLR_DONE = Ref(false)
 
@@ -871,6 +872,15 @@ function hmatrix_bem_solver(; tol::Float64=1e-6, eta::Float64=1.0, leaf::Int=48,
             joint_GB=Base.summarysize((op, o, g, HA, prepared)) / 1e9, baseline_live_GB=baseline_live / 1e9,
             live_gain_GB=(Int(Base.gc_live_bytes()) - Int(baseline_live)) / 1e9)
         release!(mlog, "H_A")
+        # Opt-in diagnostic (issue #47): a Julia heap snapshot right after the H(A) release, once per process,
+        # to find what keeps the Metal build's live surplus reachable. Only type statistics are read from it.
+        snap = get(ENV, "BLAB_HMAT_HEAPSNAPSHOT", "")
+        if !isempty(snap) && !HMAT_HEAPSNAP_DONE[]
+            HMAT_HEAPSNAP_DONE[] = true
+            @eval Main import Profile
+            t = @elapsed Base.invokelatest(Main.Profile.take_heap_snapshot, snap; streaming=true)
+            println(stderr, "[hmat-mem] heap snapshot written to ", snap, " in ", round(t; digits=1), " s")
+        end
         dofof = [el.dp0_dof for el in op.elements]
         # H(C) and its DP0 columns once `factorize` has built them (per frequency, like this closure).
         hc_ref = Ref{Any}(nothing)
