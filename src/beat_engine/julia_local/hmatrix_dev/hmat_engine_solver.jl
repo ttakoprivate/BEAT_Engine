@@ -164,6 +164,9 @@ function hmat_release_memory!(mlog, phase::AbstractString; device::AbstractStrin
         # Finish this instance's device queue first: pending command buffers keep the host arrays of their
         # kernel arguments rooted, so a GC before the queue drains could not free them (issue #47).
         sync = gpu ? _hmat_device_call!(pkg, :synchronize) : "not_applicable"
+        for _ in 1:3                         # let device completion callbacks drop their references
+            yield(); sleep(0.001)
+        end
         GC.gc(true)
         GC.gc(true)                          # finalizers released by the first pass free their memory
         reclaim = gpu ? _hmat_pool_reclaim!(pkg) : "not_applicable"

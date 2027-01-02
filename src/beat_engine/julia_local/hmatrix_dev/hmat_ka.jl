@@ -206,6 +206,11 @@ every round evaluates the pending row (or column) of every active block in one d
 function aca_batched(states::Vector{ACAState}, entries, tol::Float64)
     rounds = 0; tdev = 0.0
     while true
+        # Let the event loop run once per round: GPU packages release the host/device arrays of finished
+        # kernel launches from completion callbacks that only run when the task yields. Without it the
+        # whole build keeps every round's argument arrays alive until the hook returns (issue #47: live
+        # heap after H(A) 13.9 GB on h245 / 55.7 GB on h170 with Metal vs 7.2 GB on the CPU build).
+        yield()
         active = [s for s in states if s.phase != :done]
         isempty(active) && break
         rounds += 1
@@ -298,6 +303,7 @@ function hbuild_gpu(o, g::KAGeom, todev, root::HCluster, adm, tol::Float64, n::I
         dn[t] = DenseBlk(I, J, B)
     end
     re = nothing; im_ = nothing; EI = nothing; EJ = nothing
+    yield()                                  # see aca_batched: completion callbacks of the dense launch
     # batched ACA
     P = (nearEx .!= 0) .| (o.Ipp .!= 0)
     states = Vector{ACAState}(undef, length(adm_pairs))
