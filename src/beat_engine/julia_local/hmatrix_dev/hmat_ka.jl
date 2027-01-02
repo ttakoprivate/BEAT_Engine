@@ -169,6 +169,16 @@ mutable struct ACAState
     hasnear::Bool      # block contains near-correction or identity entries (needs the exact fixup)
     scale::Float64     # power of two from the first non-zero row (0: not set); U is unscaled at the end
 end
+# Drop a finished state's ACA vectors once its LowRank block is built (issue #47): the heap snapshot after
+# the Metal H(A) build showed 25 357 ACAStates still reachable with 3.1 M ComplexF64 vectors (12.2 GiB of
+# the 13 GiB live heap on h245), i.e. the unrecompressed U/V of every admissible block. I and J are kept
+# (the LowRank block shares them).
+function _release_aca_state!(s::ACAState)
+    s.U = Vector{ComplexF64}[]; s.V = Vector{ComplexF64}[]
+    s.r = ComplexF64[]; s.usedr = falses(0)
+    return s
+end
+
 ACAState(I, J, hn = true) = ACAState(I, J, Vector{ComplexF64}[], Vector{ComplexF64}[], falses(length(I)), 1, 0, 0.0,
                           ComplexF64[], 0im, :row, 0, hn, 0.0)
 
@@ -324,7 +334,9 @@ function hbuild_gpu(o, g::KAGeom, todev, root::HCluster, adm, tol::Float64, n::I
             V = k == 0 ? zeros(ComplexF64, length(s.J), 0) : reduce(hcat, s.V)
             U, V = recompress(U, V, tol)
             lr[t] = LowRank(s.I, s.J, U, V)
+            _release_aca_state!(s)
         end
+        empty!(states)
     finally
         LinearAlgebra.BLAS.set_num_threads(nb)
     end
