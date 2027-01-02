@@ -7,7 +7,7 @@
 # low-rank panels, and Schur updates that are recompressed after each step. Pivoting does not cross tiles,
 # so the factor is an approximation even at tol -> 0 only where a diagonal tile is ill-conditioned; the
 # probe below measures how well it solves against the dense LU.
-using LinearAlgebra
+using LinearAlgebra, SparseArrays
 
 mutable struct BLRTile
     dense::Union{Nothing,Matrix{ComplexF64}}
@@ -142,7 +142,7 @@ function blr_lu(Z::AbstractMatrix, perm::Vector{Int}, ranges::Vector{UnitRange{I
     for j in 1:m, i in 1:m
         scale += abs2(rs[i] * Z[i, j] * cs[j])
     end
-    return blr_lu_panels(cols -> Matrix{ComplexF64}(Z[:, cols]), m, perm, ranges, rs, cs, sqrt(scale);
+    return blr_lu_panels((cols, _) -> Matrix{ComplexF64}(Z[:, cols]), m, perm, ranges, rs, cs, sqrt(scale);
         tol=tol, X=X, eta=eta)
 end
 
@@ -155,7 +155,7 @@ compressed at `tol * scale` (`scale` ~ ||diag(rs) Z diag(cs)||_F); the full matr
 """
 function blr_lu_panels(panel, m::Int, perm::Vector{Int}, ranges::Vector{UnitRange{Int}}, rs::Vector{Float64},
         cs::Vector{Float64}, scale::Float64; tol::Float64=1e-8, X::Union{Nothing,AbstractMatrix}=nothing,
-        eta::Float64=1.0, timings::Union{Nothing,Dict{String,Float64}}=nothing)
+        eta::Float64=1.0, timings::Union{Nothing,Dict{String,Float64}}=nothing, batch::Int=1)
     t_tiles = time()
     T = length(ranges)
     abstol = tol * scale
@@ -169,12 +169,21 @@ function blr_lu_panels(panel, m::Int, perm::Vector{Int}, ranges::Vector{UnitRang
         d = sqrt(sum(max.(0.0, max.(la .- hb, lb .- ha)) .^ 2))
         min(norm(ha - la), norm(hb - lb)) > eta * d
     end
-    for j in 1:T
-        cj = perm[ranges[j]]
-        Pj = panel(cj)                                   # m x |tile j|
-        Threads.@threads for i in 1:T
-            ri = perm[ranges[i]]
-            A = Pj[ri, :] .* rs[ri] .* transpose(cs[cj])
+    # Tile columns in batches of `batch` (issue #47): their panels are formed in parallel (`panel(cols, slot)`,
+    # slot = 1..batch, so each slot can use its own solver workspace), then all their tiles are compressed
+    # in parallel. Peak extra memory: `batch` panels of m x tile.
+    nb0 = BLAS.get_num_threads(); Threads.nthreads() > 1 && BLAS.set_num_threads(1)
+    for j0 in 1:batch:T
+        js = j0:min(j0 + batch - 1, T)
+        Ps = Vector{Matrix{ComplexF64}}(undef, length(js))
+        Threads.@threads for q in eachindex(js)
+            cols = perm[ranges[js[q]]]                   # m x |tile j|
+            Ps[q] = applicable(panel, cols, q) ? panel(cols, q) : panel(cols)
+        end
+        Threads.@threads for iq in [(i, q) for q in eachindex(js) for i in 1:T]
+            i, q = iq; j = js[q]
+            ri = perm[ranges[i]]; cj = perm[ranges[j]]
+            A = Ps[q][ri, :] .* rs[ri] .* transpose(cs[cj])
             if i == j || near(i, j)
                 tiles[i, j] = BLRTile(A)
             else
@@ -182,8 +191,9 @@ function blr_lu_panels(panel, m::Int, perm::Vector{Int}, ranges::Vector{UnitRang
                 tiles[i, j] = isnothing(c) ? BLRTile(A) : BLRTile(nothing, c[1], c[2])
             end
         end
-        Pj = nothing
+        Ps = nothing
     end
+    BLAS.set_num_threads(nb0)
     isnothing(timings) || (timings["tiles_s"] = time() - t_tiles)
     t_factor = time()
     # Low-rank updates are accumulated (U/V concatenated) and recompressed only when the accumulated rank
@@ -342,11 +352,19 @@ function border_blr(PSS, PSB, PBS, fa, X::AbstractMatrix; tile::Int=1024, tol::F
     scale = norm(rs .* zmul(cs .* G)) / sqrt(probes)
     tm["scaling_s"] = time() - t0
     perm, ranges = blr_ordering(X, collect(1:m), tile)
-    tpanel = Ref(0.0)
-    panel(cols) = (t1 = time(); P = Matrix{ComplexF64}(PSS[:, cols]) - PSB * (fa \ Matrix(PBS[:, cols]));
-                   tpanel[] += time() - t1; P)
-    F = blr_lu_panels(panel, m, perm, ranges, rs, cs, scale; tol=tol, X=X, eta=eta, timings=tm)
-    tm["panels_s"] = tpanel[]
-    tm["compress_s"] = tm["tiles_s"] - tpanel[]
+    # Panels in parallel: one solver object per slot, sharing the numeric factor but with its own workspace
+    # (UMFPACK's `copy`), since a factor's solves are serialised by its lock. BLAS single-threaded meanwhile.
+    # BLAB_HMAT_BORDER_BLR_BATCH (default 1): panels formed at once. Each costs a dense near-solve RHS of
+    # n x tile, so memory rises by about batch x n x tile x 16 bytes; measure before raising the default.
+    batch = max(1, min(something(tryparse(Int, get(ENV, "BLAB_HMAT_BORDER_BLR_BATCH", "1")), 1),
+                       Threads.nthreads(), length(ranges)))
+    fas = fa isa SparseArrays.UMFPACK.UmfpackLU ? [q == 1 ? fa : copy(fa) for q in 1:batch] : fill(fa, batch)
+    batch = fa isa SparseArrays.UMFPACK.UmfpackLU ? batch : 1
+    tpanel = Threads.Atomic{Float64}(0.0)
+    panel(cols, q) = (t1 = time(); P = Matrix{ComplexF64}(PSS[:, cols]) - PSB * (fas[q] \ Matrix(PBS[:, cols]));
+                      Threads.atomic_add!(tpanel, time() - t1); P)
+    F = blr_lu_panels(panel, m, perm, ranges, rs, cs, scale; tol=tol, X=X, eta=eta, timings=tm, batch=batch)
+    tm["panels_thread_s"] = tpanel[]; tm["panel_batch"] = batch
+    tm["compress_and_panels_s"] = tm["tiles_s"]
     return BorderBLR(F, PSS, PSB, PBS, fa, refine), tm
 end
