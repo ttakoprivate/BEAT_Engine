@@ -443,6 +443,13 @@ def main():
     )
     parser.add_argument("--repeats", type=int, default=1, help="timed sweeps in the one warm worker")
     parser.add_argument(
+        "--warmup-frequencies",
+        type=int,
+        default=2,
+        choices=(0, 1, 2),
+        help="warm-up solves before the sweep (0 skips the warm-up, e.g. for a long memory run on a large model)",
+    )
+    parser.add_argument(
         "--out", type=Path, required=True, help="run JSON; with --repeats N > 1, one file per sweep as <out>_r<i>.json"
     )
     args = parser.parse_args()
@@ -486,15 +493,18 @@ def main():
                 "metal", {"available": True, "reason": "", "phasor_conventions": ["exp(-i omega t)"]}
             )
         freqs = list(args.frequencies)
-        picks = [len(freqs) // 4, 3 * len(freqs) // 4]
+        picks = [len(freqs) // 4, 3 * len(freqs) // 4][: args.warmup_frequencies]
         warm = None if positions is None else [positions[k] for k in picks]
         # The warm-up is measured separately from the sweep (process footprint and machine swap), so a
         # warm-up that already exhausts memory is visible and not hidden behind the sweep's numbers.
         phase = "warmup"
         warm_memory = PeakMemory(worker._process.pid)
         warm_before_mb = warm_memory.current_mb()
-        with warm_memory:
-            warmup_s, warm_rows = submit(worker, build([freqs[k] for k in picks], warm), scratch / "warmup.json")
+        if picks:
+            with warm_memory:
+                warmup_s, warm_rows = submit(worker, build([freqs[k] for k in picks], warm), scratch / "warmup.json")
+        else:  # --warmup-frequencies 0: the sweep's first frequency pays the one-off costs (compilation)
+            warmup_s, warm_rows = 0.0, []
         warmup_memory = {
             "before_mb": warm_before_mb,
             "peak_mb": warm_memory.peak_mb,

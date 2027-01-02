@@ -548,6 +548,32 @@ with_baseline_cpu_coupled() do
             @test st[2] < st[1] && st[3] > st[2]
             @test rc[k * "_eq_max_step_ratio"] > 1
         end
+        @testset "border block Z as BLR from panels (issue #47)" begin
+            nb, ns = 300, 400
+            An = sparse(8.0I, nb, nb) + sprand(ComplexF64, nb, nb, 0.02)
+            PBS = sprand(ComplexF64, nb, ns, 0.02); PSB = sprand(ComplexF64, ns, nb, 0.02)
+            P = [[cos(2pi * i / ns), sin(2pi * i / ns), 0.0] for i in 1:ns]
+            K = [i == j ? 0.0im : exp(im * 3 * norm(P[i] - P[j])) / (30 * norm(P[i] - P[j])) for i in 1:ns, j in 1:ns]
+            PSS = sparse(Diagonal(fill(4.0 + 0im, ns))) + sparse(K .* (abs.(K) .> 0.05))
+            fa = lu(An)
+            Zd = Matrix(PSS) - PSB * (fa \ Matrix(PBS))
+            X = reduce(hcat, P)
+            Bz, tm = border_blr(PSS, PSB, PBS, fa, X; tile=64, tol=1e-10, refine=1)
+            @test all(haskey(tm, k) for k in ("scaling_s", "panels_thread_s", "compress_and_panels_s", "factor_s"))
+            r = randn(ComplexF64, ns, 3)
+            @test norm(Bz \ r - Zd \ r) <= 1e-8 * norm(Zd \ r)
+            @test eltype(Bz) == ComplexF64 && blr_entries(Bz.F) <= ns^2
+            withenv("BLAB_HMAT_BORDER_FORMAT" => "blr", "BLAB_HMAT_BORDER_BLR" => "512:1e-9:3:2") do
+                @test hmat_border_format() === :blr
+                @test hmat_border_blr_params() == (tile=512, tol=1e-9, eta=3.0, refine=2)
+            end
+            withenv("BLAB_HMAT_BORDER_FORMAT" => nothing) do
+                @test hmat_border_format() === :dense
+            end
+            withenv("BLAB_HMAT_BORDER_FORMAT" => "h") do
+                @test_throws ErrorException hmat_border_format()
+            end
+        end
         @testset "BLR compression and probe settings (ChatGPT review on #47, 57161d2)" begin
             # 1. Rank 0 must pass the posterior check: singular values 1.05, 0.9, ... at abstol 1 (the sketch
             # can miss 1.05). Result: rank >= 1 or dense, never a dropped tile; error <= abstol either way.
@@ -596,6 +622,94 @@ with_baseline_cpu_coupled() do
             end
             HMAT_Z_BLR_DONE[] = false
         end
+        @testset "BLR border: vector RHS, oversized leaves, per-instance records, eta check (PR #53 review)" begin
+            # 1. A single right-hand side keeps its shape through the refinement against the exact Z.
+            nb, ns = 120, 160
+            Random.seed!(53)
+            An = sparse(8.0I, nb, nb) + sprand(ComplexF64, nb, nb, 0.03)
+            PBS = sprand(ComplexF64, nb, ns, 0.03); PSB = sprand(ComplexF64, ns, nb, 0.03)
+            Pt = [[cos(2pi * i / ns), sin(2pi * i / ns), 0.0] for i in 1:ns]
+            K = [i == j ? 0.0im : exp(im * 3 * norm(Pt[i] - Pt[j])) / (30 * norm(Pt[i] - Pt[j])) for i in 1:ns, j in 1:ns]
+            PSS = sparse(Diagonal(fill(4.0 + 0im, ns))) + sparse(K .* (abs.(K) .> 0.05))
+            fa = lu(An); Zd = Matrix(PSS) - PSB * (fa \ Matrix(PBS))
+            for refine in (0, 1, 2)
+                Bz, _ = border_blr(PSS, PSB, PBS, fa, reduce(hcat, Pt); tile=32, tol=1e-10, refine=refine)
+                for b in (randn(ComplexF64, ns), randn(ComplexF64, ns))
+                    x = Bz \ b
+                    @test x isa Vector{ComplexF64}
+                    @test x ≈ vec(Bz \ reshape(b, :, 1))
+                    xd = Zd \ b
+                    @test maximum(abs.(x .- xd) ./ abs.(xd)) <= 1e-6
+                end
+                # The whole bordered preconditioner with the BLR builder: P \ b against the dense one.
+                S = collect(nb+1:nb+ns); Bi = collect(1:nb)
+                Pb = fmm_bordered_preconditioner(An, PBS, PSB, PSS, Bi, S; border_builder=(a...) -> Bz)
+                Pd = fmm_bordered_preconditioner(An, PBS, PSB, Matrix(PSS), Bi, S)
+                r = randn(ComplexF64, nb + ns)
+                yb = Pb \ r; yd = Pd \ r
+                @test yb isa Vector{ComplexF64} && maximum(abs.(yb .- yd) ./ abs.(yd)) <= 1e-6
+                Rm = [r randn(ComplexF64, nb + ns)]
+                @test _hmat_precond_ldiv(Pb, Rm)[:, 1] ≈ yb
+            end
+            # 2. A leaf of coincident positions wider than the tile is cut in index order: no panel and no
+            # diagonal tile wider than `tile` (ChatGPT's cases: 256 equal points; 64 distinct + 192 equal).
+            for (npts, ndistinct) in ((256, 0), (256, 64), (256, 256), (100, 0))
+                X = zeros(3, npts)
+                for i in 1:ndistinct
+                    X[:, i] .= (cos(2pi * i / ndistinct), sin(2pi * i / ndistinct), 0.0)
+                end
+                X[:, ndistinct+1:end] .= 10.0
+                perm, ranges = blr_ordering(X, collect(1:npts), 16)
+                @test sort(perm) == collect(1:npts)
+                # Normal leaves (<= max(8, tile ÷ 4) = 8 dofs) are still merged up to >= tile as before, so a
+                # range is at most tile + 7 wide; the coincident block is cut into ranges of exactly `tile`.
+                @test all(length(r) <= 16 + 7 for r in ranges) && first(ranges[1]) == 1 && last(ranges[end]) == npts
+                ndistinct == 0 && @test all(length(r) == 16 for r in ranges[1:end-1]) && length(ranges[end]) <= 16
+                @test all(last(ranges[i]) + 1 == first(ranges[i+1]) for i in 1:length(ranges)-1)
+                widths = Int[]
+                Zi = Matrix{ComplexF64}(I, npts, npts)
+                F = blr_lu_panels(cols -> (push!(widths, length(cols)); Zi[:, cols]), npts, perm, ranges, ones(npts),
+                                  ones(npts), sqrt(npts); tol=1e-8, X=X, eta=Inf)
+                @test maximum(widths) <= 16 + 7 && sort(widths) == sort(length.(ranges))
+                # Identity: off-diagonal tiles are rank 0, only the diagonal tiles are stored.
+                @test blr_entries(F) == sum(length(r)^2 for r in ranges) <= (16 + 7) * npts
+                ndistinct == 0 && @test blr_entries(F) <= 16 * npts
+                b = randn(ComplexF64, npts); @test F \ b ≈ b
+            end
+            # The ordering for trees that split normally is unchanged: leaves merged up to `tile`.
+            Xn = reduce(hcat, Pt)
+            pn, rn = blr_ordering(Xn, collect(1:ns), 32)
+            @test sort(pn) == collect(1:ns) && all(length(r) >= 32 for r in rn[1:end-1])
+            # 3. BLAB_HMAT_BORDER_BLR: NaN, -inf, 0 and malformed fields are rejected when read.
+            for bad in ("1024:1e-8:nan:1", "1024:1e-8:-inf:1", "1024:1e-8:0:1", "1024:1e-8:-3:1", "0:1e-8:inf:1",
+                        "1024:nan:inf:1", "1024:inf:inf:1", "1024:-1e-8:inf:1", "1024:1e-8:inf:-1", "x:1e-8:inf:1",
+                        "1024:1e-8:inf")
+                withenv("BLAB_HMAT_BORDER_BLR" => bad) do
+                    e = try; hmat_border_blr_params(); nothing; catch err; err; end
+                    @test e isa ArgumentError && occursin(repr(bad), e.msg)
+                end
+            end
+            withenv("BLAB_HMAT_BORDER_BLR" => "64:1e-8:INF:0") do
+                @test hmat_border_blr_params() == (tile=64, tol=1e-8, eta=Inf, refine=0)
+            end
+            # 4. Two solver instances, real 500 Hz solves with eta 3 and 5: each reports only its own record,
+            # in any read order; the process-wide buffer stays empty.
+            empty!(HMAT_BORDER_BLR_STATS)
+            s1 = hmatrix_external_bem_solver(; tol=HOOK_TOL, rtol=1e-9)
+            s2 = hmatrix_external_bem_solver(; tol=HOOK_TOL, rtol=1e-9)
+            withenv("BLAB_HMAT_BORDER_FORMAT" => "blr", "BLAB_HMAT_BORDER_BLR" => "64:1e-8:3:1") do
+                build(500.0; bem_solver=s1.bem_solver)
+            end
+            withenv("BLAB_HMAT_BORDER_FORMAT" => "blr", "BLAB_HMAT_BORDER_BLR" => "64:1e-8:5:1") do
+                build(500.0; bem_solver=s2.bem_solver)
+            end
+            @test isempty(HMAT_BORDER_BLR_STATS)
+            d2 = s2.diagnostics(); d1 = s1.diagnostics()
+            @test [r["eta"] for r in d2["border_blr"]] == [5.0]
+            @test [r["eta"] for r in d1["border_blr"]] == [3.0]
+            @test all(r -> r["panel_batch"] isa Integer && r["panel_batch"] >= 1, [d1["border_blr"]; d2["border_blr"]])
+            @test s1.diagnostics() === nothing && s2.diagnostics() === nothing
+        end
         @testset "Float32 border block of the preconditioner (issue #47)" begin
             nb, ns = 40, 30
             An = sparse(10.0I, nb, nb) + sprand(ComplexF64, nb, nb, 0.1)
@@ -623,6 +737,123 @@ with_baseline_cpu_coupled() do
             hook = hmatrix_bem_solver()
             @test_throws ErrorException hook((bem_mesh=bem, prepared=nothing, wavenumber=1.0, singular_order=1,
                 symmetry_mode=:off, scalar_type=Float32))
+        end
+    end
+end
+
+# ChatGPT review on 90f6bf6 (#53): diagnostic counter after the ACA release, panel bound for leaves of
+# coincident positions up to `tile` dofs, and a failed heap snapshot that must not use up the attempt.
+include(joinpath(JL_ROOT, "tests", "fmm_test_meshes.jl"))
+@testset "#53 review 90f6bf6" begin
+    # 0. hbuild_gpu (KernelAbstractions CPU backend) reports the admissible block count from the built
+    # operator, not from the emptied ACA state list ("8 of 0" before).
+    let mesh = _fmm_icosphere(0.1, 0), k = 2pi * 700 / 343
+        p1 = build_p1_space(mesh); dp0 = build_dp0_space(mesh); rule = triangle_rule(Float64, 2)
+        Ipp = assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :p1; symmetry_mode=:off)
+        Ipd = assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :dp0; symmetry_mode=:off)
+        op = fmm_burton_miller_operator(mesh, p1, dp0, k, rule; identity_p1_p1=Ipp, identity_p1_dp0=Ipd,
+                                        symmetry_mode=:off, eps=1e-10)
+        pipe = Pipe(); local HA
+        redirect_stderr(pipe) do
+            (_, _, _, _, HA, _) = _hmat_build_A(mesh, p1, dp0, k, rule, op, :off, Float64, identity, 3, 1.0, 1e-8)
+        end
+        close(pipe.in); msg = read(pipe, String)
+        m = match(r"needing exact near fixup: (\d+) of (\d+)", msg)
+        @test m !== nothing && parse(Int, m[2]) == length(HA.lr) > 0 && parse(Int, m[1]) <= length(HA.lr)
+    end
+    # 1. Two groups of coincident positions (15 + 16 and 16 + 15 with tile 16, 63 + 64 with tile 64):
+    # no range above the promised tile + max(8, tile ÷ 4) - 1, and the identity factor stays exact.
+    for (tile, a, b) in ((16, 15, 16), (16, 16, 15), (64, 63, 64), (16, 9, 16), (16, 16, 16))
+        npts = a + b; X = zeros(3, npts); X[1, a+1:end] .= 1
+        maxw = tile + max(8, tile ÷ 4) - 1
+        perm, ranges = blr_ordering(X, collect(1:npts), tile)
+        @test sort(perm) == collect(1:npts) && all(length(r) <= maxw for r in ranges)
+        @test all(last(ranges[i]) + 1 == first(ranges[i+1]) for i in 1:length(ranges)-1)
+        widths = Int[]; Zi = Matrix{ComplexF64}(I, npts, npts)
+        F = blr_lu_panels(cols -> (push!(widths, length(cols)); Zi[:, cols]), npts, perm, ranges, ones(npts),
+                          ones(npts), sqrt(npts); tol=1e-8, X=X, eta=Inf)
+        @test maximum(widths) <= maxw && blr_entries(F) <= maxw * npts
+        B = randn(ComplexF64, npts, 2); @test F \ B == B
+    end
+    X = zeros(3, 31); X[1, 16:end] .= 1
+    @test length.(blr_ordering(X, collect(1:31), 16)[2]) == [15, 16]
+    # 3. A snapshot into a missing directory fails visibly and keeps the attempt; the next valid prefix writes.
+    mktempdir() do dir
+        HMAT_HEAPSNAP_DONE[] = false
+        pipe = Pipe(); ok = redirect_stderr(pipe) do
+            _hmat_take_heap_snapshot(joinpath(dir, "missing", "snap"))
+        end
+        close(pipe.in); msg = read(pipe, String)
+        @test ok === false && !HMAT_HEAPSNAP_DONE[] && occursin("heap snapshot FAILED", msg)
+        pre = joinpath(dir, "snap")
+        @test redirect_stderr(devnull) do; _hmat_take_heap_snapshot(pre); end === true
+        @test HMAT_HEAPSNAP_DONE[] && isfile(pre * ".nodes") && isfile(pre * ".metadata.json")
+        HMAT_HEAPSNAP_DONE[] = false
+    end
+end
+
+@testset "#53 review 18a214e: pivot across tiles" begin
+    X = zeros(3, 31); X[1, 16:end] .= 1
+    # An invertible Z (condition 1) whose needed pivot lies in the neighbouring tile (ChatGPT, review on
+    # 18a214e): the build stops with BLRPivotError naming tile, range and the dense mode, instead of returning
+    # non-finite factor entries; the panel bound [15, 16] is kept and the BLAS thread count restored.
+    for d in (0.0, 1e-14, 0.25)
+        Zx = Matrix{ComplexF64}(I, 31, 31); Zx[15:16, 15:16] = [d 1; 1 -d]
+        perm, ranges = blr_ordering(X, collect(1:31), 16)
+        @test length.(ranges) == [15, 16]
+        nb = BLAS.get_num_threads()
+        build() = blr_lu_panels(cols -> Zx[:, cols], 31, perm, ranges, ones(31), ones(31), norm(Zx);
+                                tol=1e-8, X=X, eta=3.0)
+        if d == 0
+            e = try; build(); nothing; catch err; err; end
+            @test e isa BLRPivotError && e.tile == 1 && e.range == 1:15 && e.info >= 1
+            @test e.dofs == extrema(perm[1:15])
+            msg = sprint(showerror, e)
+            @test occursin("tile 1", msg) && occursin("BLAB_HMAT_BORDER_FORMAT=dense", msg)
+        else
+            F = build()
+            @test all(t -> isnothing(t.dense) || all(isfinite, t.dense), F.tiles)
+            B = [cis(j) for j in 1:31, _ in 1:1]; B[1] = 0
+            @test all(isfinite, F \ B)
+        end
+        @test BLAS.get_num_threads() == nb && _BLR_BLAS_USERS[] == 0
+    end
+end
+
+# BLAS thread count around BLR builds (ChatGPT, review on 64185db): a throwing panel callback and two
+# overlapping successful builds both leave the caller's setting (4) in place.
+if Threads.nthreads() > 1
+    @testset "BLR border keeps the process BLAS thread count" begin
+        nb_user = BLAS.get_num_threads()
+        try
+            BLAS.set_num_threads(4)
+            e = try
+                blr_lu_panels(cols -> error("panel failed"), 2, [1, 2], [1:2], ones(2), ones(2), 1.0; tol=0.0)
+                nothing
+            catch err
+                err
+            end
+            @test e !== nothing && occursin("panel failed", sprint(showerror, e)) && BLAS.get_num_threads() == 4 && _BLR_BLAS_USERS[] == 0
+            build(panel) = blr_lu_panels(panel, 2, [1, 2], [1:2], ones(2), ones(2), 1.0; tol=0.0)
+            entered = [Channel{Bool}(1) for _ in 1:2]
+            resume = [Channel{Bool}(1) for _ in 1:2]
+            make(i) = build() do cols
+                put!(entered[i], true)
+                take!(resume[i])
+                Matrix{ComplexF64}(I, 2, 2)[:, cols]
+            end
+            a = @async make(1); take!(entered[1])
+            b = @async make(2); take!(entered[2])
+            @test BLAS.get_num_threads() == 1 && _BLR_BLAS_USERS[] == 2
+            put!(resume[1], true); Fa = fetch(a)
+            @test BLAS.get_num_threads() == 1          # b still builds
+            put!(resume[2], true); Fb = fetch(b)
+            @test BLAS.get_num_threads() == 4 && _BLR_BLAS_USERS[] == 0
+            for F in (Fa, Fb)
+                @test F \ ComplexF64[1 + im, 0] == ComplexF64[1 + im, 0]
+            end
+        finally
+            BLAS.set_num_threads(nb_user)
         end
     end
 end

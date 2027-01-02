@@ -555,7 +555,7 @@ _memlog_stored(A::SparseArrays.AbstractSparseArray) = nnz(A)
 _memlog_stored(A::AbstractArray) = length(A)
 
 function fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block::Int=256, consume_pss::Bool=false,
-        memlog=nothing, z_probe=nothing)
+        memlog=nothing, z_probe=nothing, border_builder=nothing)
     ZT = eltype(PSS) <: Complex{Float32} ? ComplexF32 : ComplexF64
     # Diagnostic arguments are evaluated only when a logger is given (dense and sparse inputs alike).
     log = !isnothing(memlog)
@@ -563,6 +563,13 @@ function fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; block::Int=256, c
     fa = lu(An)
     m = length(S2)
     log && memlog("precond_near_lu_done"; S2=m)
+    # A border builder replaces the dense Z and its LU (issue #47): it gets the sparse P_SS, the border
+    # blocks and the near-field factor and returns an object with `\` and `eltype`; Z is never formed here.
+    if !isnothing(border_builder)
+        fz = border_builder(PSS, PSB, PBS, fa)
+        log && memlog("precond_Z_factored"; border="builder")
+        return FmmBorderedPreconditioner(fa, fz, PBS, PSB, collect(B), collect(S2))
+    end
     Z = consume_pss && PSS isa Matrix{ZT} ? PSS : Matrix{ZT}(PSS)
     log && memlog("precond_Z_allocated"; Z_eltype=string(eltype(Z)), Z_GB=sizeof(Z) / 1e9)
     for c0 in 1:block:m
@@ -650,7 +657,8 @@ function _dense_submatrix(A::SparseMatrixCSC{T}, S::AbstractVector{<:Integer}, :
 end
 
 function FmmCoupledSolve(op::FmmBurtonMillerOperator, rest::AbstractMatrix, B, Q, M, flux, motion_flux;
-        rtol::Float64=1e-8, maxiter::Int=500, memlog=nothing, border_type::Type=ComplexF64, z_probe=nothing)
+        rtol::Float64=1e-8, maxiter::Int=500, memlog=nothing, border_type::Type=ComplexF64, z_probe=nothing,
+        border_builder=nothing)
     n = size(rest, 1)
     B = collect(B); Q = collect(Q); M = collect(M)
     # No copy when the caller already hands a ComplexF64 CSC (the H-matrix hook does): `rest` is the
@@ -664,12 +672,16 @@ function FmmCoupledSolve(op::FmmBurtonMillerOperator, rest::AbstractMatrix, B, Q
     PBS = spzeros(ComplexF64, length(B), length(S2))
     isempty(Q) || (PBS[:, [pos[j] for j in Q]] = -(Rn * flux))
     isempty(M) || (PBS[:, [pos[j] for j in M]] = -(Rn * motion_flux))
-    PSB = rest[S2, B]; PSS = _dense_submatrix(rest, S2, border_type)
+    PSB = rest[S2, B]
+    # With a border builder P_SS stays sparse (the builder forms Z by panels); otherwise the dense Z starts
+    # as P_SS and is updated in place.
+    PSS = isnothing(border_builder) ? _dense_submatrix(rest, S2, border_type) : rest[S2, S2]
     isnothing(memlog) || memlog("coupled_border_blocks_done"; B=length(B), S2=length(S2), Q=length(Q), M=length(M),
         PBS_nnz=_memlog_stored(PBS), PSB_nnz=_memlog_stored(PSB))
     # PSS is a fresh copy used only here: the preconditioner forms and factors Z in its storage.
     precond = fmm_bordered_preconditioner(An, PBS, PSB, PSS, B, S2; consume_pss=true, memlog=memlog,
-        z_probe=isnothing(z_probe) ? nothing : (Z -> z_probe(Z, S2)))
+        z_probe=isnothing(z_probe) ? nothing : (Z -> z_probe(Z, S2)),
+        border_builder=isnothing(border_builder) ? nothing : ((PSS, PSB, PBS, fa) -> border_builder(PSS, PSB, PBS, fa, S2)))
     PSS = nothing
     # row norms of the near system (what the preconditioner sees)
     row_scale = zeros(n)

@@ -169,6 +169,16 @@ mutable struct ACAState
     hasnear::Bool      # block contains near-correction or identity entries (needs the exact fixup)
     scale::Float64     # power of two from the first non-zero row (0: not set); U is unscaled at the end
 end
+# Drop a finished state's ACA vectors once its LowRank block is built (issue #47): the heap snapshot after
+# the Metal H(A) build showed 25 357 ACAStates still reachable with 3.1 M ComplexF64 vectors (12.2 GiB of
+# the 13 GiB live heap on h245), i.e. the unrecompressed U/V of every admissible block. I and J are kept
+# (the LowRank block shares them).
+function _release_aca_state!(s::ACAState)
+    s.U = Vector{ComplexF64}[]; s.V = Vector{ComplexF64}[]
+    s.r = ComplexF64[]; s.usedr = falses(0)
+    return s
+end
+
 ACAState(I, J, hn = true) = ACAState(I, J, Vector{ComplexF64}[], Vector{ComplexF64}[], falses(length(I)), 1, 0, 0.0,
                           ComplexF64[], 0im, :row, 0, hn, 0.0)
 
@@ -206,6 +216,11 @@ every round evaluates the pending row (or column) of every active block in one d
 function aca_batched(states::Vector{ACAState}, entries, tol::Float64)
     rounds = 0; tdev = 0.0
     while true
+        # Let the event loop run once per round: GPU packages release the host/device arrays of finished
+        # kernel launches from completion callbacks that only run when the task yields. Without it the
+        # whole build keeps every round's argument arrays alive until the hook returns (issue #47: live
+        # heap after H(A) 13.9 GB on h245 / 55.7 GB on h170 with Metal vs 7.2 GB on the CPU build).
+        yield()
         active = [s for s in states if s.phase != :done]
         isempty(active) && break
         rounds += 1
@@ -298,6 +313,7 @@ function hbuild_gpu(o, g::KAGeom, todev, root::HCluster, adm, tol::Float64, n::I
         dn[t] = DenseBlk(I, J, B)
     end
     re = nothing; im_ = nothing; EI = nothing; EJ = nothing
+    yield()                                  # see aca_batched: completion callbacks of the dense launch
     # batched ACA
     P = (nearEx .!= 0) .| (o.Ipp .!= 0)
     states = Vector{ACAState}(undef, length(adm_pairs))
@@ -318,11 +334,13 @@ function hbuild_gpu(o, g::KAGeom, todev, root::HCluster, adm, tol::Float64, n::I
             V = k == 0 ? zeros(ComplexF64, length(s.J), 0) : reduce(hcat, s.V)
             U, V = recompress(U, V, tol)
             lr[t] = LowRank(s.I, s.J, U, V)
+            _release_aca_state!(s)
         end
+        empty!(states)
     finally
         LinearAlgebra.BLAS.set_num_threads(nb)
     end
-    @printf(stderr, "   admissible blocks needing exact near fixup: %d of %d\n", nnear, length(states))
+    @printf(stderr, "   admissible blocks needing exact near fixup: %d of %d\n", nnear, length(lr))
     @printf(stderr, "   gpu build: near exact %.1fs, dense %.1fs, ACA %.1fs (%d rounds, device %.1fs), recompress %.1fs\n", tn, td, ta, rounds, tdev, tr)
     return HMat{ComplexF64}(n, n, lr, dn), td + tn, ta + tr
 end

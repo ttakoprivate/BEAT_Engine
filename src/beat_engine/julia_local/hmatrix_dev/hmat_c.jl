@@ -105,7 +105,9 @@ function hbuild_c_gpu(o, op, g::KAGeom, todev, rowroot::HCluster, colroot::HClus
             U = kk == 0 ? zeros(ComplexF64, length(s.I), 0) : reduce(hcat, s.U)
             V = kk == 0 ? zeros(ComplexF64, length(s.J), 0) : reduce(hcat, s.V)
             U, V = recompress(U, V, tol); lr[t] = LowRank(s.I, s.J, U, V)
+            _release_aca_state!(s)
         end
+        empty!(states)
     finally
         LinearAlgebra.BLAS.set_num_threads(nb)
     end
