@@ -2101,10 +2101,14 @@ a block that overlaps an earlier one throws instead of silently overwriting it.
 """
 struct _SparseBlockAssembly{S}
     n::Int
-    blocks::Vector{Tuple{Vector{Int},Vector{Int},SparseMatrixCSC{S,Int}}}
+    # A dense `Matrix` block is kept by reference and read only in `_assembled_sparse` (issue #47: the
+    # dense FEM Schur block, |Γ|² entries, was copied to CSC here and once more by `copy`, about 2 × 24 B
+    # per entry on top of the dense block, before the merge made a third copy). It must not change
+    # before `_assembled_sparse`; the condensed layout writes each block once and never touches it again.
+    blocks::Vector{Tuple{Vector{Int},Vector{Int},Union{SparseMatrixCSC{S,Int},Matrix}}}
 end
 _SparseBlockAssembly{S}(n::Integer) where {S} =
-    _SparseBlockAssembly{S}(Int(n), Tuple{Vector{Int},Vector{Int},SparseMatrixCSC{S,Int}}[])
+    _SparseBlockAssembly{S}(Int(n), Tuple{Vector{Int},Vector{Int},Union{SparseMatrixCSC{S,Int},Matrix}}[])
 
 Base.size(assembly::_SparseBlockAssembly) = (assembly.n, assembly.n)
 Base.eltype(::Type{_SparseBlockAssembly{S}}) where {S} = S
@@ -2128,7 +2132,7 @@ function Base.setindex!(
     # SparseMatrixCSC{S} applies) and drop exact zeros on an own copy. `sparse(map(...))` is not
     # enough: mapping over a lazy sparse view (e.g. `X'`) can keep explicit zeros, and a value may
     # only become zero in the conversion to `S` (review REVIEW-23-f599cbb).
-    local_block = dropzeros!(copy(SparseMatrixCSC{S,Int}(sparse(block))))
+    local_block = block isa Matrix ? block : dropzeros!(copy(SparseMatrixCSC{S,Int}(sparse(block))))
     push!(assembly.blocks, (collect(Int, rows), collect(Int, columns), local_block))
     return assembly
 end
@@ -2146,12 +2150,16 @@ function _assembled_sparse(assembly::_SparseBlockAssembly{S}) where {S}
     for (block_index, (_, columns, _)) in enumerate(assembly.blocks), (local_column, column) in enumerate(columns)
         push!(writers[column], (block_index, local_column))
     end
+    # Stored entries of one block column: a dense block stores what is nonzero after conversion to `S`
+    # (what `setindex!` on a SparseMatrixCSC{S} and the CSC path above keep).
+    _stored(block::SparseMatrixCSC, j) = length(nzrange(block, j))
+    _stored(block::Matrix, j) = count(v -> !iszero(convert(S, v)), view(block, :, j))
     colptr = Vector{Int}(undef, n + 1)
     colptr[1] = 1
     for column in 1:n
         count = 0
         for (block_index, local_column) in writers[column]
-            count += length(nzrange(assembly.blocks[block_index][3], local_column))
+            count += _stored(assembly.blocks[block_index][3], local_column)
         end
         colptr[column + 1] = colptr[column] + count
     end
@@ -2162,12 +2170,22 @@ function _assembled_sparse(assembly::_SparseBlockAssembly{S}) where {S}
         position = colptr[column]
         for (block_index, local_column) in writers[column]
             rows, _, block = assembly.blocks[block_index]
-            block_rows = rowvals(block)
-            block_values = nonzeros(block)
-            for k in nzrange(block, local_column)
-                rowval[position] = rows[block_rows[k]]
-                nzval[position] = block_values[k]
-                position += 1
+            if block isa Matrix
+                for i in axes(block, 1)
+                    v = convert(S, block[i, local_column])
+                    iszero(v) && continue
+                    rowval[position] = rows[i]
+                    nzval[position] = v
+                    position += 1
+                end
+            else
+                block_rows = rowvals(block)
+                block_values = nonzeros(block)
+                for k in nzrange(block, local_column)
+                    rowval[position] = rows[block_rows[k]]
+                    nzval[position] = block_values[k]
+                    position += 1
+                end
             end
         end
         range = colptr[column]:(colptr[column + 1] - 1)

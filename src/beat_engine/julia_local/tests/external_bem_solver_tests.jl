@@ -392,6 +392,14 @@ end
     @test_throws BoundsError (overlapping[n:(n + 1), 5:5] = ones(ComplexF64, 2, 1))
     @test_throws ArgumentError (overlapping[[5, 5], 5:5] = ones(ComplexF64, 2, 1))
     @test merged(Assembly{ComplexF64}(n)) == spzeros(ComplexF64, n, n)
+    # A dense block is kept by reference until the merge (issue #47: no CSC copies of the dense Schur
+    # block), and a value that becomes zero only in the conversion to S is not stored (dense blocks).
+    dense = ComplexF64[1.0e-50 2; 0 3 + 1im]
+    kept = Assembly{ComplexF32}(2); kept[1:2, 1:2] = dense
+    @test kept.blocks[1][3] === dense
+    reference = spzeros(ComplexF32, 2, 2); reference[1:2, 1:2] = dense
+    result = merged(kept)
+    @test result == reference && result.rowval == reference.rowval && nnz(result) == 2
 end
 
 @testset "external-BEM system: lazy sparse blocks store no zeros (REVIEW-23-f599cbb)" begin
